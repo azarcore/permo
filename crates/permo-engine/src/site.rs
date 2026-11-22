@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use permo_core::{ActivityId, HazardTag, SiteId, TimeWindow, WorkTypeId};
 use permo_pack::PackSet;
-use permo_spatial::{GeometryError, LevelTable, SpatialIndex};
+use permo_spatial::{Aabb, GeometryError, LevelTable, Shape, SpatialIndex};
 
 use crate::effects::{effect_volumes, reach_bounds};
 use crate::{Activity, IndexedActivity};
@@ -67,24 +67,7 @@ impl Site {
         }
         a.volume.validate().map_err(SiteError::InvalidGeometry)?;
         TimeWindow::new(a.window.start, a.window.end).map_err(|_| SiteError::InvalidWindow)?;
-        if let Some(wt) = &a.work_type
-            && self.packs.work_type(wt).is_none()
-        {
-            return Err(SiteError::UnknownWorkType(wt.clone()));
-        }
-        if let Some(tag) = a
-            .sensitive_to
-            .iter()
-            .find(|t| self.packs.hazard(t).is_none())
-        {
-            return Err(SiteError::UnknownHazard(tag.clone()));
-        }
-        let effects =
-            effect_volumes(&a.volume, &a.creates, &self.packs, &self.levels).map_err(|_| {
-                let missing = a.creates.iter().find(|t| self.packs.hazard(t).is_none());
-                SiteError::UnknownHazard(missing.cloned().unwrap_or_else(|| HazardTag::new("")))
-            })?;
-        let bounds = reach_bounds(&a.volume, &effects);
+        let (effects, bounds) = derive(&a, &self.packs, &self.levels)?;
         self.index.insert(a.id.clone(), bounds);
         self.activities.insert(
             a.id.clone(),
@@ -97,6 +80,31 @@ impl Site {
         Ok(())
     }
 
+    /// Activates a new pack set: re-validates every activity's work type and
+    /// hazard tags, recomputes its effects and reach bounds and rebuilds the
+    /// index. Atomic: the new state is built off to the side, so on the first
+    /// failing activity (in id order) the site is left unchanged.
+    pub fn replace_packs(&mut self, packs: PackSet) -> Result<(), SiteError> {
+        let mut activities = BTreeMap::new();
+        let mut index = SpatialIndex::new();
+        for (id, ia) in &self.activities {
+            let (effects, bounds) = derive(&ia.activity, &packs, &self.levels)?;
+            index.insert(id.clone(), bounds);
+            activities.insert(
+                id.clone(),
+                IndexedActivity {
+                    activity: ia.activity.clone(),
+                    effects,
+                    reach_bounds: bounds,
+                },
+            );
+        }
+        self.packs = packs;
+        self.activities = activities;
+        self.index = index;
+        Ok(())
+    }
+
     pub fn remove_activity(&mut self, id: &ActivityId) -> Option<Activity> {
         self.index.remove(id);
         self.activities.remove(id).map(|ia| ia.activity)
@@ -105,4 +113,28 @@ impl Site {
     pub fn activity(&self, id: &ActivityId) -> Option<&IndexedActivity> {
         self.activities.get(id)
     }
+}
+
+/// Validates an activity's work type (must be defined by a loaded pack) and
+/// hazard tags (every created and sensitive tag needs a hazard definition)
+/// against `packs`, and computes its effect volumes and reach bounds.
+fn derive(
+    a: &Activity,
+    packs: &PackSet,
+    levels: &LevelTable,
+) -> Result<(Vec<(HazardTag, Shape)>, Aabb), SiteError> {
+    if let Some(wt) = &a.work_type
+        && packs.work_type(wt).is_none()
+    {
+        return Err(SiteError::UnknownWorkType(wt.clone()));
+    }
+    if let Some(tag) = a.sensitive_to.iter().find(|t| packs.hazard(t).is_none()) {
+        return Err(SiteError::UnknownHazard(tag.clone()));
+    }
+    let effects = effect_volumes(&a.volume, &a.creates, packs, levels).map_err(|_| {
+        let missing = a.creates.iter().find(|t| packs.hazard(t).is_none());
+        SiteError::UnknownHazard(missing.cloned().unwrap_or_else(|| HazardTag::new("")))
+    })?;
+    let bounds = reach_bounds(&a.volume, &effects);
+    Ok((effects, bounds))
 }

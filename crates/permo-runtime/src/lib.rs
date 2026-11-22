@@ -48,22 +48,29 @@ pub struct SiteRuntime {
     pub engine: Engine,
     pub model: SiteModel,
     pub permits: PermitBook,
+    /// Every re-check performed, in order, until drained.
+    recheck_log: Vec<RecheckOutcome>,
+}
+
+fn build_engine(packs: &PackSet) -> Result<Engine, RuntimeError> {
+    let modules: Vec<Box<dyn Module>> = vec![
+        Box::new(ZonesModule),
+        Box::new(ConflictsModule),
+        Box::new(PermitsModule),
+    ];
+    Ok(ModuleRegistry::new(modules)?.build_engine(packs)?)
 }
 
 impl SiteRuntime {
     pub fn new(model: SiteModel, packs: PackSet) -> Result<SiteRuntime, RuntimeError> {
-        let modules: Vec<Box<dyn Module>> = vec![
-            Box::new(ZonesModule),
-            Box::new(ConflictsModule),
-            Box::new(PermitsModule),
-        ];
-        let engine = ModuleRegistry::new(modules)?.build_engine(&packs)?;
+        let engine = build_engine(&packs)?;
         let site = Site::new(model.site.clone(), packs, model.levels()?);
         Ok(SiteRuntime {
             site,
             engine,
             model,
             permits: PermitBook::new(),
+            recheck_log: Vec::new(),
         })
     }
 
@@ -83,10 +90,44 @@ impl SiteRuntime {
         self.engine.check(&self.site, &req, now)
     }
 
+    /// Applies re-check outcomes to the permit book and appends them to the
+    /// re-check log.
+    fn apply_rechecks(&mut self, outcomes: &[RecheckOutcome]) {
+        self.permits.apply_recheck(outcomes);
+        self.recheck_log.extend_from_slice(outcomes);
+    }
+
     fn recheck_over(&mut self, bounds: &Aabb, now: Timestamp) -> Vec<RecheckOutcome> {
         let outcomes = self.engine.recheck_affected(&self.site, bounds, now);
-        self.permits.apply_recheck(&outcomes);
+        self.apply_rechecks(&outcomes);
         outcomes
+    }
+
+    fn recheck_everything(&mut self, now: Timestamp) -> Vec<RecheckOutcome> {
+        let outcomes = self.engine.recheck_all(&self.site, now);
+        self.apply_rechecks(&outcomes);
+        outcomes
+    }
+
+    /// Activates a new pack set (spec §15.4: activating a pack version
+    /// triggers a site-wide re-check). The engine is built and the site's
+    /// activities recomputed before anything is swapped in, so on any error
+    /// the runtime is unchanged.
+    pub fn activate_packs(
+        &mut self,
+        packs: PackSet,
+        now: Timestamp,
+    ) -> Result<Vec<RecheckOutcome>, RuntimeError> {
+        let engine = build_engine(&packs)?;
+        self.site.replace_packs(packs)?;
+        self.engine = engine;
+        Ok(self.recheck_everything(now))
+    }
+
+    /// Drains the log of every re-check performed so far, in the order
+    /// performed.
+    pub fn take_recheck_log(&mut self) -> Vec<RecheckOutcome> {
+        std::mem::take(&mut self.recheck_log)
     }
 
     pub fn close_area(
@@ -179,8 +220,7 @@ impl SiteRuntime {
 
     pub fn tick(&mut self, now: Timestamp) -> Result<Vec<PermitId>, RuntimeError> {
         let expired = self.permits.tick(&mut self.site, now)?;
-        let outcomes = self.engine.recheck_all(&self.site, now);
-        self.permits.apply_recheck(&outcomes);
+        self.recheck_everything(now);
         Ok(expired)
     }
 }
@@ -595,5 +635,139 @@ mod tests {
             rt.permits.get(&pid("gas")).unwrap().state,
             PermitState::Active
         );
+    }
+
+    #[test]
+    fn sr_pmt_007_pack_activation_rechecks_site() {
+        let mut rt = runtime();
+        let (alice, bob, ivan) = (
+            actor("alice", "requester"),
+            actor("bob", "area-authority"),
+            actor("ivan", "issuer"),
+        );
+        let room = office(&rt);
+        rt.permit_create(
+            pid("hot"),
+            "facility-maintenance/hot-work",
+            ActorId::new("alice"),
+            room.clone(),
+            win(8, 12),
+        )
+        .unwrap();
+        rt.permit_create(
+            pid("gm"),
+            "facility-maintenance/general-maintenance",
+            ActorId::new("alice"),
+            room,
+            win(8, 12),
+        )
+        .unwrap();
+        for id in ["hot", "gm"] {
+            rt.permit_transition(&alice, &pid(id), Transition::Request, at(7, 0))
+                .unwrap();
+            rt.permit_transition(&bob, &pid(id), Transition::Approve, at(7, 30))
+                .unwrap();
+            rt.permit_transition(&ivan, &pid(id), Transition::Issue, at(8, 0))
+                .unwrap();
+        }
+        let gm = |rt: &SiteRuntime| rt.permits.get(&pid("gm")).unwrap().state.clone();
+        assert_eq!(gm(&rt), PermitState::Active);
+        assert_eq!(hot_state(&rt), PermitState::Active);
+
+        // A stricter copy of the pack: hot work forbids general maintenance.
+        let mut sources = permo_pack::read_pack_sources(Path::new(FACILITY)).unwrap();
+        let allowed = "a = \"hot-work\"\nb = \"general-maintenance\"\nverdict = \"allowed\"";
+        let forbidden = "a = \"hot-work\"\nb = \"general-maintenance\"\nverdict = \"forbidden\"";
+        assert!(sources["matrix.toml"].contains(allowed));
+        let matrix = sources["matrix.toml"].replace(allowed, forbidden);
+        sources.insert("matrix.toml".into(), matrix);
+        let vocab = load_vocabulary(Path::new(VOCAB)).unwrap();
+        let stricter = PackSet::new(
+            vec![permo_pack::load_pack_from_sources(&sources).unwrap()],
+            &vocab,
+            vec![],
+        )
+        .unwrap();
+
+        rt.take_recheck_log();
+        let outcomes = rt.activate_packs(stricter, at(9, 0)).unwrap();
+        let red: Vec<_> = outcomes
+            .iter()
+            .filter(|o| o.decision.verdict.is_red())
+            .map(|o| o.activity.as_str().to_string())
+            .collect();
+        assert_eq!(red, ["permit:gm", "permit:hot"]);
+        let PermitState::Suspended { by_system, .. } = gm(&rt) else {
+            panic!("expected Suspended, got {:?}", gm(&rt));
+        };
+        assert!(by_system);
+        assert!(matches!(
+            hot_state(&rt),
+            PermitState::Suspended {
+                by_system: true,
+                ..
+            }
+        ));
+        // The activation's re-checks are logged.
+        assert_eq!(rt.take_recheck_log(), outcomes);
+    }
+
+    #[test]
+    fn activate_packs_failure_leaves_runtime_unchanged() {
+        let mut rt = runtime();
+        hot_work_active(&mut rt);
+        rt.take_recheck_log();
+        // A pack set without facility-maintenance: the permit's work type is
+        // unknown, so activation must fail and change nothing.
+        let mut sources = permo_pack::read_pack_sources(Path::new(FACILITY)).unwrap();
+        let manifest = sources["pack.toml"].replace(
+            "id = \"facility-maintenance\"",
+            "id = \"other-maintenance\"",
+        );
+        assert_ne!(manifest, sources["pack.toml"]);
+        sources.insert("pack.toml".into(), manifest);
+        let vocab = load_vocabulary(Path::new(VOCAB)).unwrap();
+        let other = PackSet::new(
+            vec![permo_pack::load_pack_from_sources(&sources).unwrap()],
+            &vocab,
+            vec![],
+        )
+        .unwrap();
+        let before_refs = rt.site.packs().refs();
+        let before_activity = rt.site.activity(&ActivityId::new("permit:hot")).cloned();
+        let err = rt.activate_packs(other, at(9, 0)).unwrap_err();
+        assert!(
+            matches!(err, RuntimeError::Site(SiteError::UnknownWorkType(_))),
+            "{err:?}"
+        );
+        assert_eq!(rt.site.packs().refs(), before_refs);
+        assert_eq!(
+            rt.site.activity(&ActivityId::new("permit:hot")).cloned(),
+            before_activity
+        );
+        assert_eq!(hot_state(&rt), PermitState::Active);
+        assert!(rt.take_recheck_log().is_empty());
+        // The engine still works against the old packs.
+        let d = rt.check(
+            &WorkTypeId::new("facility-maintenance/hot-work"),
+            far_box(40.0),
+            win(9, 10),
+            at(9, 0),
+        );
+        assert!(!d.verdict.is_red(), "{d:?}");
+    }
+
+    #[test]
+    fn recheck_log_records_every_recheck() {
+        let mut rt = runtime();
+        hot_work_active(&mut rt);
+        // The approval and issue re-checks were logged; start clean.
+        assert!(!rt.take_recheck_log().is_empty());
+        close_plant_side(&mut rt);
+        let log = rt.take_recheck_log();
+        assert_eq!(log.len(), 1, "{log:?}");
+        assert_eq!(log[0].activity, ActivityId::new("permit:hot"));
+        assert!(log[0].decision.verdict.is_red());
+        assert!(rt.take_recheck_log().is_empty());
     }
 }

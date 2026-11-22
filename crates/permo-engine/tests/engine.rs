@@ -681,3 +681,92 @@ fn sr_cnf_006_site_rejects_unknown_work_type_and_sensitivity() {
     ok.sensitive_to = tags(&["x-hazard"]);
     s.add_activity(ok).unwrap();
 }
+
+/// The mini pack with `edit` applied to its in-memory sources.
+fn mini_edited(edit: impl Fn(&mut permo_pack::PackSources)) -> PackSet {
+    let vocab = load_vocabulary(Path::new(VOCAB)).unwrap();
+    let mut sources = permo_pack::read_pack_sources(Path::new(MINI)).unwrap();
+    edit(&mut sources);
+    let pack = permo_pack::load_pack_from_sources(&sources).unwrap();
+    PackSet::new(vec![pack], &vocab, vec![]).unwrap()
+}
+
+/// The mini pack with x-hazard reaching `horizontal` metres (y-hazard 0 m).
+fn mini_with_x_reach(horizontal: f64) -> PackSet {
+    mini_edited(|s| {
+        s.insert(
+            "hazards.toml".into(),
+            format!(
+                "[[hazard]]\ntag = \"x-hazard\"\nreach = {{ horizontal = {horizontal:.1} }}\n\n\
+                 [[hazard]]\ntag = \"y-hazard\"\nreach = {{ horizontal = 0.0 }}\n"
+            ),
+        );
+    })
+}
+
+#[test]
+fn replace_packs_is_atomic() {
+    let mut s = Site::new(SiteId::new("s1"), mini_with_x_reach(0.0), levels());
+    s.add_activity(activity("a", 0.0, window(0, 4), &["x-hazard"]))
+        .unwrap();
+    s.add_activity(gated("g", 50.0)).unwrap();
+    let before_refs = s.packs().refs();
+    let before_a = s.activity(&ActivityId::new("a")).unwrap().clone();
+    let before_g = s.activity(&ActivityId::new("g")).unwrap().clone();
+
+    // Same hazards but a different pack id: `mini/a` no longer exists, and
+    // "a" (recomputed first, id order) would otherwise grow to 10 m.
+    let renamed = mini_edited(|src| {
+        let manifest = src["pack.toml"].replace("id = \"mini\"", "id = \"other\"");
+        src.insert("pack.toml".into(), manifest);
+        src.insert(
+            "hazards.toml".into(),
+            "[[hazard]]\ntag = \"x-hazard\"\nreach = { horizontal = 10.0 }\n\n\
+             [[hazard]]\ntag = \"y-hazard\"\nreach = { horizontal = 0.0 }\n"
+                .into(),
+        );
+    });
+    assert!(renamed.work_type(&WorkTypeId::new("mini/a")).is_none());
+    assert!(matches!(
+        s.replace_packs(renamed),
+        Err(SiteError::UnknownWorkType(w)) if w == WorkTypeId::new("mini/a")
+    ));
+    assert_eq!(s.packs().refs(), before_refs);
+    assert_eq!(s.activity(&ActivityId::new("a")).unwrap(), &before_a);
+    assert_eq!(s.activity(&ActivityId::new("g")).unwrap(), &before_g);
+    // The index is unchanged too: 5 m away from "a" finds nothing.
+    assert!(echo_candidates(&s, &request("mini/b", 6.0)).is_empty());
+}
+
+#[test]
+fn replace_packs_recomputes_reach() {
+    let mut s = Site::new(SiteId::new("s1"), mini_with_x_reach(0.0), levels());
+    s.add_activity(activity("a", 0.0, window(0, 4), &["x-hazard"]))
+        .unwrap();
+    let before = s.activity(&ActivityId::new("a")).unwrap().reach_bounds;
+    assert_eq!(before, aabb_at(0.0));
+    // 5 m away (x 6..7) with a 0 m request effect: nothing reaches.
+    assert!(echo_candidates(&s, &request("mini/b", 6.0)).is_empty());
+
+    s.replace_packs(mini_with_x_reach(10.0)).unwrap();
+    let after = s.activity(&ActivityId::new("a")).unwrap().reach_bounds;
+    assert_eq!(
+        after,
+        Aabb {
+            min: Vec3 {
+                x: -10.0,
+                y: -10.0,
+                z: 0.0
+            },
+            max: Vec3 {
+                x: 11.0,
+                y: 11.0,
+                z: 1.0
+            },
+        }
+    );
+    assert_eq!(
+        echo_candidates(&s, &request("mini/b", 6.0)),
+        vec![ActivityId::new("a")]
+    );
+}

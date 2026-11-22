@@ -3,6 +3,7 @@ import { Navigate, Route, Routes, useLocation, useParams } from "react-router";
 
 import { useAuth } from "../api/auth";
 import { copy } from "../copy";
+import { MapScreen } from "../map/MapScreen";
 import { SignIn } from "../screens/SignIn";
 import { SitePicker } from "../screens/SitePicker";
 import { paths } from "./paths";
@@ -54,7 +55,7 @@ export function AppRoutes() {
         }
       >
         <Route index element={<Navigate to="map" replace />} />
-        <Route path="map" element={<Placeholder title={copy.shell.map} />} />
+        <Route path="map" element={<MapScreen />} />
         <Route path="permits" element={<Placeholder title={copy.shell.permits} />} />
         <Route path="permits/:permit" element={<Placeholder title={copy.shell.permits} />} />
         <Route path="check" element={<Placeholder title={copy.shell.check} />} />

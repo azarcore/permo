@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
@@ -153,7 +153,8 @@ describe("sign in", () => {
 
     releaseOld(json(401, { error: "unauthorized", message: "missing or invalid API token" }));
     await oldWhoami;
-    await new Promise((r) => setTimeout(r, 20));
+    // The map screen's own requests settle meanwhile: inside act.
+    await act(() => new Promise((r) => setTimeout(r, 20)));
 
     expect(sessionStorage.getItem(TOKEN_KEY)).toBe("tok-new");
     expect(screen.getByRole("heading", { name: "Map" })).toBeInTheDocument();

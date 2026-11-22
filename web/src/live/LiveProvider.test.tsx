@@ -318,7 +318,8 @@ describe("live site stream", () => {
     );
     server.streams[0]?.close();
     await settle();
-    expect(screen.getByRole("alert")).toHaveTextContent(copy.live.bannerUnavailable);
+    // The banner is announced (the map's own load errors are alerts too).
+    expect(screen.getByText(copy.live.bannerUnavailable).closest('[role="alert"]')).not.toBeNull();
     expect(screen.getByText(copy.live.unavailable)).toBeInTheDocument();
 
     // Still quarantined on the next attempt: stays unavailable.
@@ -332,7 +333,7 @@ describe("live site stream", () => {
     expect(server.streams).toHaveLength(2);
     expect(server.streams[1]?.url).toBe("/api/sites/s1/stream?from=1");
     expect(screen.getByText(copy.live.live)).toBeInTheDocument();
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByText(copy.live.bannerUnavailable)).not.toBeInTheDocument();
   });
 
   it("event_invalidates_matching_queries", async () => {

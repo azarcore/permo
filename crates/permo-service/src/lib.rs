@@ -33,7 +33,7 @@ use permo_events::{
     Command, CommandEnvelope, CommandRejected, ENGINE_VERSION, EventBody, MemoryResolver,
     OutcomeDto, PackPin, ReplayError, SITE_ADMIN, SiteState, decode, replay, truncate_micros,
 };
-use permo_mod_permits::Transition;
+use permo_mod_permits::{Permit, PermitBook, Transition};
 use permo_store::{ChainError, NewEvent, Store, StoreError};
 
 #[derive(Debug, thiserror::Error)]
@@ -146,6 +146,25 @@ async fn require_live_admin_left(
         }
     }
     Err(CommandRejected::LastLiveAdmin.into())
+}
+
+/// Whether two permit books hold the same permits, ignoring only the
+/// `evaluated_at` of each `last_decision`: every re-check stamps its decision
+/// with the tick time, so a literal comparison would record every tick of a
+/// site with a gated activity. Verdict, reasons, packs, controls and state
+/// all still count.
+fn same_permits(before: &PermitBook, after: &PermitBook) -> bool {
+    fn normalized(p: &Permit) -> Permit {
+        let mut p = p.clone();
+        if let Some(d) = &mut p.last_decision {
+            d.evaluated_at = Timestamp::UNIX_EPOCH;
+        }
+        p
+    }
+    before
+        .permits()
+        .map(normalized)
+        .eq(after.permits().map(normalized))
 }
 
 /// One open site.
@@ -273,10 +292,16 @@ impl SiteService {
 
     /// Executes `Command::Tick` (not attributed) at `now`, like
     /// [`SiteService::execute`], except that a tick which changed nothing —
-    /// no permit changed, no re-check ran and its outcome is `Ok` — is
-    /// discarded: nothing is appended and the state (including `seq` and
-    /// `last_now`) is unchanged, and `Ok(None)` is returned. Otherwise the
-    /// `Ticked` event is appended and returned.
+    /// outcome `Ok`, no permit in `changed`, and every permit equal to its
+    /// state before the tick (ignoring decision timestamps) — is discarded: nothing
+    /// is appended, the state (including `seq` and `last_now`) is unchanged
+    /// and `Ok(None)` is returned. Re-checks that reproduce the same
+    /// decisions do not force recording. Otherwise the `Ticked` event is
+    /// appended and returned.
+    ///
+    /// Replay stays exact: a discarded tick is neither applied live nor
+    /// replayed, and it changed no permit and no activity (a tick changes
+    /// activities only together with a permit state change).
     pub async fn execute_tick(
         &mut self,
         now: Timestamp,
@@ -290,14 +315,11 @@ impl SiteService {
         let mut next = self.state.clone();
         let body = next.execute(env, &self.resolver)?;
         if let EventBody::Ticked {
-            changed,
-            outcome,
-            rechecks,
-            ..
+            changed, outcome, ..
         } = &body
             && changed.is_empty()
-            && rechecks.is_empty()
             && *outcome == OutcomeDto::Ok
+            && same_permits(&self.state.runtime.permits, &next.runtime.permits)
         {
             return Ok(None);
         }

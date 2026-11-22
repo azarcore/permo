@@ -1008,6 +1008,39 @@ async fn noop_tick_not_recorded(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
+async fn tick_with_unchanged_rechecks_not_recorded(pool: PgPool) {
+    let store = store_of(pool).await;
+    let mut svc = created(&store).await;
+    staff(&mut svc).await;
+    run(
+        &mut svc,
+        Some("alice"),
+        at(7, 5),
+        create_permit("gas", "gas-line-work", space("L2-plant-room")),
+    )
+    .await
+    .unwrap();
+    issue(&mut svc, "gas", 7).await;
+    let (seq, last_now) = (svc.state().seq, svc.state().last_now);
+    // The Active permit is re-checked (same decision) and nothing expires.
+    assert_eq!(svc.execute_tick(at(9, 0)).await.unwrap(), None);
+    assert_eq!(svc.state().seq, seq);
+    assert_eq!(svc.state().last_now, last_now);
+    assert_eq!(store.head(&site()).await.unwrap().0, seq);
+    assert_eq!(permit_state(&svc, "gas"), "active");
+    // The discarded tick left nothing that replay would disagree with.
+    let reopened = open(&store).await;
+    assert_eq!(reopened.state().seq, seq);
+    assert_eq!(
+        reopened.state().runtime.permits.get(&PermitId::new("gas")),
+        svc.state().runtime.permits.get(&PermitId::new("gas"))
+    );
+    // A later effective tick is still recorded.
+    assert!(svc.execute_tick(at(12, 0)).await.unwrap().is_some());
+    assert_eq!(store.head(&site()).await.unwrap().0, seq + 1);
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
 async fn effective_tick_recorded(pool: PgPool) {
     let store = store_of(pool).await;
     let mut svc = created(&store).await;

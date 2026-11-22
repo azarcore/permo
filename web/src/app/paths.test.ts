@@ -1,0 +1,34 @@
+import { describe, expect, it } from "vitest";
+
+import { safeNext } from "./paths";
+
+const ORIGIN = "https://permo.example";
+
+describe("safeNext", () => {
+  it("safe_next_rejects_cross_origin", () => {
+    for (const bad of [
+      "//x",
+      "//evil.com/sites",
+      "/\\x",
+      "/\\\\evil.com",
+      "/\t/x",
+      "/\n/x",
+      "/\r/x",
+      "/\u007f/x",
+      "https://x",
+      "javascript:alert(1)",
+      "/sign-in?next=/sites/demo/map",
+      "/sign-in",
+      "",
+      "sites/demo",
+    ]) {
+      expect(safeNext(bad, ORIGIN), JSON.stringify(bad)).toBe("/");
+    }
+    expect(safeNext(null, ORIGIN)).toBe("/");
+  });
+
+  it("safe_next_keeps_same_app_paths", () => {
+    expect(safeNext("/sites/demo/map?x=1#y", ORIGIN)).toBe("/sites/demo/map?x=1#y");
+    expect(safeNext("/sites/a%20b/permits", ORIGIN)).toBe("/sites/a%20b/permits");
+  });
+});

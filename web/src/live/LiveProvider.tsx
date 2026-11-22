@@ -213,7 +213,7 @@ export function LiveProvider({ site, children }: { site: string; children: React
         }
         if (end.unauthorized) {
           setLink("connecting");
-          reportUnauthorized();
+          reportUnauthorized(token);
           return;
         }
         setLink(down);

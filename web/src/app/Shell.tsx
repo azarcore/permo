@@ -5,8 +5,9 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, NavLink, Outlet, useParams } from "react-router";
 
 import { useAuth } from "../api/auth";
-import { api, apiPath, userMessage, type SiteListItem, type SiteView } from "../api/client";
+import { api, apiPath, userMessage, type SiteView } from "../api/client";
 import { keys } from "../api/keys";
+import { useSites } from "../api/sites";
 import { copy } from "../copy";
 import { LiveIndicator, NotLiveBanner } from "../live/LiveIndicator";
 import { LiveProvider } from "../live/LiveProvider";
@@ -14,13 +15,6 @@ import { paths } from "./paths";
 
 /** Roles that may read the overrides report (the server re-checks). */
 const OVERRIDE_READERS = ["site-admin", "area-authority"];
-
-export function useSites() {
-  return useQuery({
-    queryKey: keys.sites(),
-    queryFn: ({ signal }) => api.get<SiteListItem[]>("/api/sites", { signal }),
-  });
-}
 
 function AccountMenu() {
   const { actor, signOut } = useAuth();

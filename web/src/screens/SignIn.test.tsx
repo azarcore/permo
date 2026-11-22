@@ -125,6 +125,41 @@ describe("sign in", () => {
     expect(await screen.findByRole("heading", { name: "Check here" })).toBeInTheDocument();
   });
 
+  it("stale_401_after_new_sign_in_keeps_session", async () => {
+    sessionStorage.setItem(TOKEN_KEY, "tok-old");
+    // The old session's whoami is held until after the user has signed out
+    // and in again, then answers 401 for that (now revoked) token.
+    let releaseOld: (res: Response) => void = () => undefined;
+    const oldWhoami = new Promise<Response>((resolve) => {
+      releaseOld = resolve;
+    });
+    mockFetch(
+      (req) =>
+        req.url === "/api/whoami" && req.headers.get("Authorization") === "Bearer tok-old"
+          ? oldWhoami
+          : undefined,
+      on("POST", "/api/auth/sign-out", () => json(204, null)),
+      on("POST", "/api/auth/token", () => json(201, { token_id: "tid-new", token: "tok-new" })),
+      ...memberOfS1,
+    );
+    renderApp("/sites/s1/map");
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByText("Account"));
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await submitSignIn("ana", PASSWORD);
+    expect(await screen.findByRole("heading", { name: "Map" })).toBeInTheDocument();
+    expect(sessionStorage.getItem(TOKEN_KEY)).toBe("tok-new");
+
+    releaseOld(json(401, { error: "unauthorized", message: "missing or invalid API token" }));
+    await oldWhoami;
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(sessionStorage.getItem(TOKEN_KEY)).toBe("tok-new");
+    expect(screen.getByRole("heading", { name: "Map" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Sign in" })).toBeNull();
+  });
+
   it("shell_shows_overrides_only_for_allowed_roles", async () => {
     sessionStorage.setItem(TOKEN_KEY, "tok");
     mockFetch(

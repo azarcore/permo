@@ -1,8 +1,8 @@
 import { Link, Navigate, useLocation } from "react-router";
 
 import { userMessage } from "../api/client";
+import { useSites } from "../api/sites";
 import { paths } from "../app/paths";
-import { useSites } from "../app/Shell";
 import { copy, roleLabel } from "../copy";
 import type { LeftSiteState } from "../live/LiveProvider";
 

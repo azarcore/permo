@@ -50,17 +50,55 @@ describe("api client", () => {
     expect(seen[0]?.body).toEqual({ a: 1 });
   });
 
-  it("client_401_calls_on_unauthorized", async () => {
+  it("unauthorized_code_always_signs_out", async () => {
     const onUnauthorized = configure("revoked");
     mockFetch(() => json(401, { error: "unauthorized", message: "missing or invalid API token" }));
 
     const err = await caught(api.get("/api/sites"));
     expect(err.status).toBe(401);
-    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    expect(err.code).toBe("unauthorized");
+    // Reported with the token the refused request carried.
+    expect(onUnauthorized).toHaveBeenLastCalledWith("revoked");
 
-    // The signing flow handles its own 401s.
-    await caught(api.post("/api/auth/token", {}, { signing: true }));
-    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    // Also on the auth endpoints: a dead token is dead wherever it shows up.
+    await caught(api.post("/api/auth/sign-out", undefined));
+    await caught(api.post("/api/auth/signing-ticket", { password: "pw" }));
+    expect(onUnauthorized).toHaveBeenCalledTimes(3);
+  });
+
+  it("reauthentication_required_does_not_sign_out", async () => {
+    const onUnauthorized = configure("tok");
+    mockFetch(
+      (req) =>
+        req.url === "/api/auth/token"
+          ? json(401, { error: "invalid_credentials", message: "invalid username or password" })
+          : undefined,
+      (req) =>
+        req.url === "/api/auth/signing-ticket"
+          ? json(401, { error: "invalid_credentials", message: "invalid username or password" })
+          : undefined,
+      () =>
+        json(401, {
+          error: "reauthentication_required",
+          message: "a valid signing ticket is required; re-authenticate and retry",
+        }),
+    );
+
+    const signIn = await caught(api.post("/api/auth/token", {}));
+    expect(signIn.code).toBe("invalid_credentials");
+    const ticket = await caught(api.post("/api/auth/signing-ticket", { password: "wrong" }));
+    expect(ticket.code).toBe("invalid_credentials");
+    const signed = await caught(api.post("/api/sites/s1/permits/p1/transitions", {}));
+    expect(signed.status).toBe(401);
+    expect(signed.code).toBe("reauthentication_required");
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
+  it("unauthorized_without_code_signs_out", async () => {
+    const onUnauthorized = configure("tok");
+    mockFetch(() => new Response("proxy says no", { status: 401 }));
+    await caught(api.get("/api/sites"));
+    expect(onUnauthorized).toHaveBeenCalledWith("tok");
   });
 
   it("client_429_exposes_retry_after", async () => {
@@ -72,7 +110,7 @@ describe("api client", () => {
         { "Retry-After": "120" },
       ),
     );
-    const err = await caught(api.post("/api/auth/token", {}, { signing: true }));
+    const err = await caught(api.post("/api/auth/token", {}));
     expect(err.status).toBe(429);
     expect(err.code).toBe("too_many_attempts");
     expect(err.retryAfter).toBe(120);

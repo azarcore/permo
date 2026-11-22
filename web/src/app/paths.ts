@@ -12,10 +12,34 @@ export const paths = {
   overrides: (site: string) => `/sites/${seg(site)}/overrides`,
 };
 
-/** Where to go after sign-in: only same-app paths (no `//host`, no URLs). */
-export function safeNext(next: string | null): string {
-  if (next === null || !next.startsWith("/") || next.startsWith("//") || next.includes("\\")) {
+/** C0 control characters or DEL (URL parsers silently strip some). */
+function hasControlChars(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c <= 0x1f || c === 0x7f) return true;
+  }
+  return false;
+}
+
+/**
+ * Where to go after sign-in: a path of this app only. The target must be
+ * a plain absolute path that resolves to the same origin; anything else
+ * (`//host`, `/\host`, control characters, schemes, the sign-in screen
+ * itself) falls back to the site picker.
+ */
+export function safeNext(next: string | null, origin: string = window.location.origin): string {
+  if (next === null || !next.startsWith("/") || next.includes("\\") || hasControlChars(next)) {
     return paths.sites;
   }
-  return next.startsWith(paths.signIn) ? paths.sites : next;
+  let url: URL;
+  try {
+    url = new URL(next, origin);
+  } catch {
+    return paths.sites;
+  }
+  if (url.origin !== new URL(origin).origin) return paths.sites;
+  if (url.pathname === paths.signIn || url.pathname.startsWith(`${paths.signIn}/`)) {
+    return paths.sites;
+  }
+  return url.pathname + url.search + url.hash;
 }

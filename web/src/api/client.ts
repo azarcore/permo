@@ -1,7 +1,8 @@
 // Typed fetch wrapper for the Permo API: attaches the bearer token, parses
 // the server's JSON errors (`{error, message}`) into ApiError, and reports a
-// 401 to the registered handler (except for calls in the signing flow, which
-// handle their own 401).
+// token 401 (`unauthorized`) to the registered handler. A 401 about a
+// password (`invalid_credentials`, `reauthentication_required`) is the
+// caller's to handle and never ends the session.
 
 import { copy } from "../copy";
 import type { components } from "./schema";
@@ -22,14 +23,28 @@ export class ApiError extends Error {
 }
 
 export interface RequestOptions {
-  /** Sign-in / signing calls: a 401 is the caller's to handle. */
-  signing?: boolean;
   signal?: AbortSignal;
 }
 
 interface ClientConfig {
   getToken: () => string | null;
-  onUnauthorized: () => void;
+  /** `tokenUsed`: the bearer the refused request carried (null: none). */
+  onUnauthorized: (tokenUsed: string | null) => void;
+}
+
+/**
+ * 401 codes about a password the user just typed (sign-in, signing ticket,
+ * signed command): the token is still good, so the session stays. Every
+ * other 401 (`unauthorized`: missing, invalid or revoked token) ends it.
+ */
+const PASSWORD_401_CODES: ReadonlySet<string> = new Set([
+  "invalid_credentials",
+  "reauthentication_required",
+]);
+
+/** True when a 401 means the token no longer works. */
+export function isSessionEnding(status: number, code: string | undefined): boolean {
+  return status === 401 && !(code !== undefined && PASSWORD_401_CODES.has(code));
 }
 
 let config: ClientConfig = {
@@ -42,9 +57,9 @@ export function configureApi(next: ClientConfig): void {
   config = next;
 }
 
-/** A 401 seen outside this client (the live stream): ends the session. */
-export function reportUnauthorized(): void {
-  config.onUnauthorized();
+/** A token 401 seen outside this client (the live stream): ends the session. */
+export function reportUnauthorized(tokenUsed: string | null): void {
+  config.onUnauthorized(tokenUsed);
 }
 
 function parseRetryAfter(value: string | null): number | undefined {
@@ -98,7 +113,7 @@ async function request<T>(
 
   if (!res.ok) {
     const err = await errorFrom(res);
-    if (res.status === 401 && !opts.signing) config.onUnauthorized();
+    if (isSessionEnding(res.status, err.code)) config.onUnauthorized(token);
     throw err;
   }
   if (res.status === 204) return undefined as T;

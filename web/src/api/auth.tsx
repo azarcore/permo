@@ -73,11 +73,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // Configured during render (idempotent), not in an effect: children's
   // effects run first and their first requests already need the token.
-  // Any 401 outside the signing flow drops the token; the route guard then
-  // sends the user to sign-in with the current route as `next`.
+  // A token 401 drops the token; the route guard then sends the user to
+  // sign-in with the current route as `next`. A 401 for a token that is no
+  // longer current (a request sent before sign-out or a new sign-in) is
+  // stale and must not end the fresh session.
   configureApi({
     getToken: () => tokenRef.current,
-    onUnauthorized: () => discard("session-ended"),
+    onUnauthorized: (tokenUsed) => {
+      if (tokenUsed === null || tokenUsed !== tokenRef.current) return;
+      discard("session-ended");
+    },
   });
 
   useEffect(() => {
@@ -100,7 +105,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const res = await api.post<TokenResponse>(
       "/api/auth/token",
       { username, password, label: TOKEN_LABEL },
-      { signing: true },
     );
     tokenRef.current = res.token;
     storeToken(res.token);
@@ -110,9 +114,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signOut = useCallback(async () => {
     try {
-      // Revokes this token on the server. Its own 401 (already revoked) must
-      // not count as a session ending.
-      await api.post<undefined>("/api/auth/sign-out", undefined, { signing: true });
+      // Revokes this token on the server (a 401 means it already was).
+      await api.post<undefined>("/api/auth/sign-out", undefined);
     } catch {
       // The token is discarded locally either way.
     } finally {

@@ -15,7 +15,8 @@ export interface SeenRequest {
   body: unknown;
 }
 
-export type Route = (req: SeenRequest) => Response | undefined;
+/** A held answer (a `Promise`) lets a test decide when the response lands. */
+export type Route = (req: SeenRequest) => Response | Promise<Response> | undefined;
 
 export function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   return new Response(status === 204 ? null : JSON.stringify(body), {

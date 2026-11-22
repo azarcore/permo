@@ -1,4 +1,5 @@
-import { Link, Navigate, useLocation } from "react-router";
+import { useEffect, useState } from "react";
+import { Link, Navigate, useLocation, useNavigate } from "react-router";
 
 import { userMessage } from "../api/client";
 import { useSites } from "../api/sites";
@@ -6,10 +7,20 @@ import { paths } from "../app/paths";
 import { copy, roleLabel } from "../copy";
 import type { LeftSiteState } from "../live/LiveProvider";
 
-/** Why the user was sent here from a site, if they were. */
+/**
+ * Why the user was sent here from a site, if they were. Kept for this visit
+ * only: the history entry's state is cleared so a reload does not repeat it.
+ */
 function useLeftSiteNotice(): string | null {
-  const state = useLocation().state as Partial<LeftSiteState> | null;
-  return state?.notice === "noAccess" ? copy.sites.noAccess : null;
+  const location = useLocation();
+  const navigate = useNavigate();
+  const state = location.state as Partial<LeftSiteState> | null;
+  const [notice] = useState(() => (state?.notice === "noAccess" ? copy.sites.noAccess : null));
+  const hasState = state !== null && state !== undefined;
+  useEffect(() => {
+    if (hasState) navigate(location.pathname + location.search, { replace: true, state: null });
+  }, [hasState, navigate, location.pathname, location.search]);
+  return notice;
 }
 
 export function SitePicker() {

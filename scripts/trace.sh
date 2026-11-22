@@ -22,9 +22,10 @@ count=0
 for id in $ids; do
   count=$((count + 1))
   prefix=$(printf '%s' "$id" | tr 'A-Z' 'a-z' | tr '-' '_')_
-  # Rust: a test fn; web: a Vitest/Playwright test name (it("sr_web_001_...")).
+  # Rust: a test fn; web: a Vitest/Playwright test name (it("sr_web_001_..."));
+  # skipped or todo web tests (it.skip, it.todo) do not count.
   if ! grep -rqE "^[[:space:]]*(pub[[:space:]]+)?(async[[:space:]]+)?fn ${prefix}" crates modules --include='*.rs' \
-    && ! { [ ${#web_dirs[@]} -gt 0 ] && grep -rqE "\b(it|test)(\.[a-z]+)?\([[:space:]]*[\"'\`]${prefix}" "${web_dirs[@]}" --include='*.ts' --include='*.tsx'; }; then
+    && ! { [ ${#web_dirs[@]} -gt 0 ] && grep -rqE "\b(it|test)(\.only)?\([[:space:]]*[\"'\`]${prefix}" "${web_dirs[@]}" --include='*.ts' --include='*.tsx'; }; then
     missing="$missing $id"
   fi
 done

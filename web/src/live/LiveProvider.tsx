@@ -37,8 +37,12 @@ export interface Live {
 export const STALE_AFTER_MS = 20_000;
 /** No frame for this long: the connection is dropped and reopened. */
 export const STALL_RECONNECT_MS = 30_000;
+/** A stream up this long counts as healthy: the backoff starts over. */
+export const HEALTHY_AFTER_MS = 10_000;
 const BACKOFF_MIN_MS = 1_000;
 const BACKOFF_MAX_MS = 30_000;
+/** Each delay is spread ±20 % so many clients do not reconnect in step. */
+const JITTER = 0.2;
 
 /** Location state for the site picker after leaving a site. */
 export interface LeftSiteState {
@@ -47,8 +51,11 @@ export interface LeftSiteState {
 
 const LiveContext = createContext<Live | null>(null);
 
-function backoff(attempt: number): number {
-  return Math.min(BACKOFF_MIN_MS * 2 ** attempt, BACKOFF_MAX_MS);
+/** Delay before reconnect attempt `attempt` (0-based); `random` in [0, 1). */
+export function backoffDelay(attempt: number, random: () => number): number {
+  const base = Math.min(BACKOFF_MIN_MS * 2 ** attempt, BACKOFF_MAX_MS);
+  const factor = 1 - JITTER + 2 * JITTER * random();
+  return Math.round(Math.min(base * factor, BACKOFF_MAX_MS));
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -69,21 +76,43 @@ function lastSeqOf(data: unknown): number | null {
   return typeof seq === "number" && Number.isSafeInteger(seq) && seq >= 0 ? seq : null;
 }
 
-/** Invalidates the queries an event of `kind` can change. */
-function invalidateFor(client: QueryClient, site: string, kind: string): void {
-  const invalidate = (...queryKeys: (readonly unknown[])[]) => {
-    for (const queryKey of queryKeys) void client.invalidateQueries({ queryKey });
-  };
-  if (kind === "check_recorded" || kind === "site_created") return;
+/** The query keys an event of `kind` can change; "all" = every site query. */
+function affectedBy(site: string, kind: string): (readonly unknown[])[] | "all" {
+  if (kind === "check_recorded" || kind === "site_created") return [];
   if (kind.startsWith("permit_") || kind === "control_confirmed" || kind === "ticked") {
-    invalidate(keys.permits(site), keys.verdictMap(site), keys.overrides(site));
-  } else if (kind.startsWith("area_")) {
-    // Re-checks in an area event can suspend permits.
-    invalidate(keys.areas(site), keys.verdictMap(site), keys.permits(site));
-  } else {
-    // role_*, packs_activated, and any kind this client does not know.
-    void client.invalidateQueries({ predicate: forSite(site) });
+    return [keys.permits(site), keys.verdictMap(site), keys.overrides(site)];
   }
+  // Re-checks in an area event can suspend permits.
+  if (kind.startsWith("area_")) return [keys.areas(site), keys.verdictMap(site), keys.permits(site)];
+  // role_*, packs_activated, and any kind this client does not know.
+  return "all";
+}
+
+/**
+ * Collects the keys hit by the events of one chunk and invalidates each once
+ * after the chunk, so a burst (a replay) does not refetch per event. The
+ * default `cancelRefetch` stays: a response that predates an event is dropped.
+ */
+function invalidator(client: QueryClient, site: string) {
+  let all = false;
+  const pending = new Map<string, readonly unknown[]>();
+  let scheduled = false;
+  const flush = () => {
+    scheduled = false;
+    if (all) void client.invalidateQueries({ predicate: forSite(site) });
+    else for (const queryKey of pending.values()) void client.invalidateQueries({ queryKey });
+    all = false;
+    pending.clear();
+  };
+  return (kind: string) => {
+    const hit = affectedBy(site, kind);
+    if (hit === "all") all = true;
+    else for (const key of hit) pending.set(JSON.stringify(key), key);
+    if (!scheduled && (all || pending.size > 0)) {
+      scheduled = true;
+      queueMicrotask(flush);
+    }
+  };
 }
 
 /**
@@ -106,7 +135,16 @@ function useFreshSince(client: QueryClient, site: string, connectedAt: number | 
 
 type Link = "connecting" | "live" | "unavailable" | "revoked";
 
-export function LiveProvider({ site, children }: { site: string; children: ReactNode }) {
+export function LiveProvider({
+  site,
+  children,
+  random = Math.random,
+}: {
+  site: string;
+  children: ReactNode;
+  /** Source of the backoff jitter (tests pass a fixed one). */
+  random?: () => number;
+}) {
   const { token } = useAuth();
   const client = useQueryClient();
   const navigate = useNavigate();
@@ -125,6 +163,7 @@ export function LiveProvider({ site, children }: { site: string; children: React
     if (token === null) return;
     const stop = new AbortController();
     let seq: number | null = null;
+    const invalidate = invalidator(client, site);
 
     const leave = () => {
       setLink("revoked");
@@ -143,6 +182,7 @@ export function LiveProvider({ site, children }: { site: string; children: React
         stop.signal.addEventListener("abort", abortConn, { once: true });
         let staleTimer: ReturnType<typeof setTimeout> | undefined;
         let stallTimer: ReturnType<typeof setTimeout> | undefined;
+        let healthyTimer: ReturnType<typeof setTimeout> | undefined;
         const watch = () => {
           clearTimeout(staleTimer);
           clearTimeout(stallTimer);
@@ -159,7 +199,11 @@ export function LiveProvider({ site, children }: { site: string; children: React
             from: seq ?? undefined,
             signal: conn.signal,
             onOpen: () => {
-              attempt = 0;
+              // Not on accept: a stream that ends at once (an immediate
+              // control frame, a bad frame in the replay) must back off.
+              healthyTimer = setTimeout(() => {
+                attempt = 0;
+              }, HEALTHY_AFTER_MS);
               down = "connecting";
               watch();
               setLink("live");
@@ -172,7 +216,7 @@ export function LiveProvider({ site, children }: { site: string; children: React
             onEvent: (e) => {
               seq = e.seq;
               setLastSeq(e.seq);
-              invalidateFor(client, site, e.kind);
+              invalidate(e.kind);
             },
             onControl: (c) => {
               const last = lastSeqOf(c.data);
@@ -201,6 +245,7 @@ export function LiveProvider({ site, children }: { site: string; children: React
         } finally {
           clearTimeout(staleTimer);
           clearTimeout(stallTimer);
+          clearTimeout(healthyTimer);
           stop.signal.removeEventListener("abort", abortConn);
         }
 
@@ -217,7 +262,7 @@ export function LiveProvider({ site, children }: { site: string; children: React
           return;
         }
         setLink(down);
-        await sleep(backoff(attempt), stop.signal);
+        await sleep(backoffDelay(attempt, random), stop.signal);
         attempt += 1;
       }
     };
@@ -228,7 +273,7 @@ export function LiveProvider({ site, children }: { site: string; children: React
       setStale(false);
       setConnectedAt(null);
     };
-  }, [site, token, client]);
+  }, [site, token, client, random]);
 
   const status: LiveStatus = link === "live" && stale ? "stale" : link;
   const value = useMemo<Live>(

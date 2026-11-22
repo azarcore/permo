@@ -1,10 +1,10 @@
 import { useQuery, type QueryClient } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { MemoryRouter, Route, Routes } from "react-router";
+import { MemoryRouter, Route, Routes, useNavigate, useParams } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { TOKEN_KEY } from "../api/auth";
+import { TOKEN_KEY, useAuth } from "../api/auth";
 import { api } from "../api/client";
 import { keys } from "../api/keys";
 import { AppProviders, makeQueryClient } from "../app/App";
@@ -12,7 +12,7 @@ import { copy } from "../copy";
 import { SitePicker } from "../screens/SitePicker";
 import { json, mockFetch, renderApp } from "../test/harness";
 import { NotLiveBanner, LiveIndicator } from "./LiveIndicator";
-import { LiveProvider, useLive } from "./LiveProvider";
+import { backoffDelay, LiveProvider, useLive } from "./LiveProvider";
 
 // ---- a controllable server ----------------------------------------------
 
@@ -21,30 +21,41 @@ interface FakeStream {
   headers: Headers;
   push(text: string): void;
   close(): void;
+  /** The client closed the connection. */
+  cancelled: boolean;
 }
 
-/** The stream endpoint of site s1: every connection is a new FakeStream. */
+/**
+ * The stream endpoint of every site: each accepted connection is a new
+ * FakeStream. `refusals` answers the next attempts instead: a Response, or
+ * "ends" for a stream that is accepted and closed at once.
+ */
 function streamServer() {
   const streams: FakeStream[] = [];
-  /** Answers for the next connection attempts (default: an open stream). */
-  const refusals: Response[] = [];
+  const refusals: (Response | "ends")[] = [];
   const route = (url: string, init: RequestInit): Response | undefined => {
-    if (!url.startsWith("/api/sites/s1/stream")) return undefined;
+    if (!/^\/api\/sites\/[^/]+\/stream(\?|$)/.test(url)) return undefined;
     const refusal = refusals.shift();
-    if (refusal !== undefined) return refusal;
+    if (refusal instanceof Response) return refusal;
     let ctrl!: ReadableStreamDefaultController<Uint8Array>;
-    const body = new ReadableStream<Uint8Array>({
-      start(c) {
-        ctrl = c;
-      },
-    });
     const enc = new TextEncoder();
-    streams.push({
+    const stream: FakeStream = {
       url,
       headers: new Headers(init.headers),
       push: (text) => ctrl.enqueue(enc.encode(text)),
       close: () => ctrl.close(),
+      cancelled: false,
+    };
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        ctrl = c;
+      },
+      cancel() {
+        stream.cancelled = true;
+      },
     });
+    streams.push(stream);
+    if (refusal === "ends") stream.close();
     return new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
   };
   return { streams, refusals, route };
@@ -89,6 +100,35 @@ function Reads({ name, queryKey }: { name: string; queryKey: readonly unknown[] 
   return null;
 }
 
+/** The site from the route, one provider per site (as the Shell does). */
+function SiteLive({ children }: { children?: ReactNode }) {
+  const { site = "" } = useParams();
+  return (
+    <LiveProvider key={site} site={site} random={() => 0.5}>
+      <Probe />
+      <LiveIndicator />
+      <NotLiveBanner />
+      <Controls />
+      {children}
+    </LiveProvider>
+  );
+}
+
+function Controls() {
+  const navigate = useNavigate();
+  const { signIn } = useAuth();
+  return (
+    <>
+      <button type="button" onClick={() => navigate("/sites/s2")}>
+        go to s2
+      </button>
+      <button type="button" onClick={() => void signIn("ana", "pw")}>
+        sign in again
+      </button>
+    </>
+  );
+}
+
 function renderLive(children?: ReactNode): QueryClient {
   const client = makeQueryClient();
   client.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false } });
@@ -97,17 +137,7 @@ function renderLive(children?: ReactNode): QueryClient {
       <AppProviders client={client}>
         <Routes>
           <Route path="/" element={<SitePicker />} />
-          <Route
-            path="/sites/:site"
-            element={
-              <LiveProvider site="s1">
-                <Probe />
-                <LiveIndicator />
-                <NotLiveBanner />
-                {children}
-              </LiveProvider>
-            }
-          />
+          <Route path="/sites/:site" element={<SiteLive>{children}</SiteLive>} />
         </Routes>
       </AppProviders>
     </MemoryRouter>,
@@ -125,6 +155,8 @@ function event(seq: number, kind: string): string {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  // No jitter in the app-level tests (renderLive injects its own source).
+  vi.spyOn(Math, "random").mockReturnValue(0.5);
   sessionStorage.setItem(TOKEN_KEY, "tok");
 });
 
@@ -159,6 +191,7 @@ describe("live site stream", () => {
     expect(server.streams[1]?.url).toBe("/api/sites/s1/stream?from=6");
     await settle();
     expect(live()).toBe("live|true|6");
+    await advance(10_000); // up long enough: the backoff starts over
 
     // Failed attempts back off: 1 s, 2 s, 4 s.
     server.refusals.push(
@@ -383,5 +416,115 @@ describe("live site stream", () => {
     expect(sessionStorage.getItem(TOKEN_KEY)).toBeNull();
     await advance(60_000);
     expect(server.streams).toHaveLength(0);
+  });
+  it("burst_of_events_refetches_once", async () => {
+    const server = streamServer();
+    const fetched = stubFetch(whoami, data, server.route);
+    renderLive(<Reads name="permits" queryKey={keys.permits("s1")} />);
+    await settle();
+    expect(live()).toBe("live|true|-");
+    const before = fetched("/api/data/permits");
+
+    let chunk = "";
+    for (let seq = 1; seq <= 50; seq += 1) chunk += event(seq, "ticked");
+    server.streams[0]?.push(chunk);
+    await settle();
+    expect(fetched("/api/data/permits")).toBe(before + 1);
+    expect(live()).toBe("live|true|50");
+  });
+
+  it("accepted_then_closed_stream_backs_off", async () => {
+    const server = streamServer();
+    server.refusals.push("ends", "ends", "ends");
+    stubFetch(whoami, data, server.route);
+    renderLive();
+    await settle();
+    expect(server.streams).toHaveLength(1);
+    // Accepted, then closed at once each time: 1 s, 2 s, 4 s, never 1 s forever.
+    await advance(1000);
+    expect(server.streams).toHaveLength(2);
+    await advance(1999);
+    expect(server.streams).toHaveLength(2);
+    await advance(1);
+    expect(server.streams).toHaveLength(3);
+    await advance(3999);
+    expect(server.streams).toHaveLength(3);
+    await advance(1);
+    expect(server.streams).toHaveLength(4);
+    expect(live()).toBe("live|true|-");
+  });
+
+  it("backoff_has_bounded_jitter", () => {
+    expect(backoffDelay(0, () => 0.5)).toBe(1000);
+    expect(backoffDelay(0, () => 0)).toBe(800);
+    expect(backoffDelay(0, () => 0.999_999)).toBe(1200);
+    expect(backoffDelay(3, () => 0.5)).toBe(8000);
+    // Capped at 30 s even with the upward spread.
+    expect(backoffDelay(10, () => 0.999_999)).toBe(30_000);
+    expect(backoffDelay(10, () => 0)).toBe(24_000);
+  });
+
+  it("stream_422_reconnects_without_from", async () => {
+    const server = streamServer();
+    stubFetch(whoami, data, server.route);
+    renderLive();
+    await settle();
+    server.streams[0]?.push(event(9, "ticked"));
+    await settle();
+    server.refusals.push(json(422, { error: "invalid_input", message: "from is beyond" }));
+    server.streams[0]?.close();
+    await advance(1000); // refused: 422
+    await advance(2000);
+    expect(server.streams).toHaveLength(2);
+    expect(server.streams[1]?.url).toBe("/api/sites/s1/stream");
+  });
+
+  it("stream_404_leaves_site", async () => {
+    // A 404 on the stream means no longer a member: handled like `revoked`.
+    const server = streamServer();
+    server.refusals.push(json(404, { error: "not_found", message: "not found" }));
+    const sites: Handler = (url) => (url === "/api/sites" ? json(200, []) : undefined);
+    stubFetch(whoami, data, sites, server.route);
+    renderLive();
+    await settle();
+    await settle();
+    expect(screen.getByRole("alert")).toHaveTextContent(copy.sites.noAccess);
+    await advance(60_000);
+    expect(server.streams).toHaveLength(0);
+  });
+
+  it("site_switch_closes_old_stream", async () => {
+    const server = streamServer();
+    stubFetch(whoami, data, server.route);
+    renderLive();
+    await settle();
+    expect(server.streams[0]?.url).toBe("/api/sites/s1/stream");
+    server.streams[0]?.push(event(4, "ticked"));
+    await settle();
+
+    fireEvent.click(screen.getByRole("button", { name: "go to s2" }));
+    await settle();
+    expect(server.streams[0]?.cancelled).toBe(true);
+    expect(server.streams).toHaveLength(2);
+    // A fresh connection for s2: live from its head, not from s1's seq.
+    expect(server.streams[1]?.url).toBe("/api/sites/s2/stream");
+    expect(live()).toBe("live|true|-");
+  });
+
+  it("token_change_restarts_stream", async () => {
+    const server = streamServer();
+    const token: Handler = (url) =>
+      url === "/api/auth/token" ? json(201, { token_id: "t2", token: "tok-2" }) : undefined;
+    stubFetch(whoami, data, token, server.route);
+    renderLive();
+    await settle();
+    expect(server.streams[0]?.headers.get("Authorization")).toBe("Bearer tok");
+
+    fireEvent.click(screen.getByRole("button", { name: "sign in again" }));
+    await settle();
+    expect(server.streams[0]?.cancelled).toBe(true);
+    expect(server.streams).toHaveLength(2);
+    expect(server.streams[1]?.headers.get("Authorization")).toBe("Bearer tok-2");
+    expect(live()).toBe("live|true|-");
   });
 });

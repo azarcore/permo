@@ -1,0 +1,6 @@
+[[permit_type]]
+id = "torch"
+work_type = "torch"
+max_duration_hours = 8
+[permit_type.approvals]
+request = ["requester"]

@@ -368,6 +368,15 @@ dependencies = [
 [[package]]
 name = "permo-mod-conflicts"
 version = "0.1.0"
+dependencies = [
+ "chrono",
+ "permo-core",
+ "permo-engine",
+ "permo-module",
+ "permo-pack",
+ "permo-spatial",
+ "semver",
+]
 
 [[package]]
 name = "permo-mod-permits"

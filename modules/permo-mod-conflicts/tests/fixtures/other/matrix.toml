@@ -1,0 +1,4 @@
+[[rule]]
+a = "torch"
+b = "torch"
+verdict = "allowed"

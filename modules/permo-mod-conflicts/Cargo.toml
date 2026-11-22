@@ -7,3 +7,14 @@ license.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+permo-core = { path = "../../crates/permo-core" }
+permo-spatial = { path = "../../crates/permo-spatial" }
+permo-pack = { path = "../../crates/permo-pack" }
+permo-engine = { path = "../../crates/permo-engine" }
+permo-module = { path = "../../crates/permo-module" }
+semver = { workspace = true }
+
+[dev-dependencies]
+chrono = { workspace = true }

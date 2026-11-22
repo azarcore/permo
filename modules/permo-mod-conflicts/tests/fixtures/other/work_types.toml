@@ -1,0 +1,5 @@
+[[work_type]]
+id = "torch"
+name = "Torch work"
+creates = ["ignition"]
+sensitive_to = []

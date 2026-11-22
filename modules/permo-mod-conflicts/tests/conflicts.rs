@@ -1,0 +1,317 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use permo_core::{
+    ActivityId, Control, ControlKindId, Decision, HazardTag, ModuleId, ReasonCode, SiteId, SpaceId,
+    TimeWindow, Timestamp, Verdict, WorkTypeId,
+};
+use permo_engine::{
+    Activity, CheckRequest, Constraint, Engine, EvalContext, IndexedActivity, Site,
+};
+use permo_mod_conflicts::{ConflictsModule, HazardConstraint, MatrixConstraint};
+use permo_module::{Module, ModuleRegistry};
+use permo_pack::{PackSet, load_pack, load_vocabulary};
+use permo_spatial::{Aabb, Level, LevelTable, Shape, Vec3};
+
+const VOCAB: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../packs/_vocabulary/hazards.toml"
+);
+const FACILITY: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../packs/facility-maintenance"
+);
+const OTHER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/other");
+
+const HOT: &str = "facility-maintenance/hot-work";
+const GAS: &str = "facility-maintenance/gas-line-work";
+const GENERAL: &str = "facility-maintenance/general-maintenance";
+const TORCH: &str = "other/torch";
+
+fn packs_from(dirs: &[&str]) -> PackSet {
+    let vocab = load_vocabulary(Path::new(VOCAB)).unwrap();
+    let packs = dirs
+        .iter()
+        .map(|d| load_pack(Path::new(d)).unwrap())
+        .collect();
+    PackSet::new(packs, &vocab, vec![]).unwrap()
+}
+
+fn facility() -> PackSet {
+    packs_from(&[FACILITY])
+}
+
+/// L1 z 0..4, L2 z 4..8.
+fn levels() -> LevelTable {
+    LevelTable::new(vec![
+        Level {
+            space: SpaceId::new("L1"),
+            z_min: 0.0,
+            z_max: 4.0,
+        },
+        Level {
+            space: SpaceId::new("L2"),
+            z_min: 4.0,
+            z_max: 8.0,
+        },
+    ])
+    .unwrap()
+}
+
+fn engine(packs: &PackSet) -> Engine {
+    let module: Box<dyn Module> = Box::new(ConflictsModule);
+    ModuleRegistry::new(vec![module])
+        .unwrap()
+        .build_engine(packs)
+        .unwrap()
+}
+
+fn ts(h: i64) -> Timestamp {
+    chrono::DateTime::from_timestamp(1_800_000_000 + h * 3600, 0).unwrap()
+}
+
+fn window() -> TimeWindow {
+    TimeWindow::new(ts(0), Some(ts(4))).unwrap()
+}
+
+fn bx(x0: f64, x1: f64, z0: f64, z1: f64) -> Shape {
+    Shape::Box(Aabb {
+        min: Vec3 {
+            x: x0,
+            y: 0.0,
+            z: z0,
+        },
+        max: Vec3 {
+            x: x1,
+            y: 2.0,
+            z: z1,
+        },
+    })
+}
+
+const L1: (f64, f64) = (0.0, 4.0);
+const L2: (f64, f64) = (4.0, 8.0);
+
+/// Existing work, built from the pack's work type definition.
+fn work(packs: &PackSet, id: &str, work_type: &str, volume: Shape) -> Activity {
+    let wt = packs.work_type(&WorkTypeId::new(work_type)).unwrap();
+    Activity {
+        id: ActivityId::new(id),
+        label: id.to_string(),
+        work_type: Some(wt.id.clone()),
+        volume,
+        window: window(),
+        creates: wt.creates.clone(),
+        sensitive_to: wt.sensitive_to.clone(),
+        source: ModuleId::new("test"),
+        gated: false,
+    }
+}
+
+fn request(work_type: &str, volume: Shape) -> CheckRequest {
+    CheckRequest {
+        work_type: WorkTypeId::new(work_type),
+        volume,
+        window: window(),
+        exclude: None,
+    }
+}
+
+fn check(packs: PackSet, existing: Vec<Activity>, req: &CheckRequest) -> Decision {
+    let engine = engine(&packs);
+    let mut site = Site::new(SiteId::new("s1"), packs, levels());
+    for a in existing {
+        site.add_activity(a).unwrap();
+    }
+    engine.check(&site, req, ts(1))
+}
+
+fn codes(d: &Decision) -> Vec<ReasonCode> {
+    d.reasons.iter().map(|r| r.code.clone()).collect()
+}
+
+fn hazard(tag: &str) -> ReasonCode {
+    ReasonCode::HazardConflict {
+        tag: HazardTag::new(tag),
+    }
+}
+
+#[test]
+fn module_manifest_and_constraints() {
+    let m = ConflictsModule.manifest();
+    assert_eq!(m.id, ModuleId::new("conflicts"));
+    assert_eq!(m.version, semver::Version::new(0, 1, 0));
+    assert!(m.depends_on.is_empty());
+    let ids: Vec<String> = ConflictsModule
+        .constraints(&facility())
+        .iter()
+        .map(|c| c.id().to_string())
+        .collect();
+    assert_eq!(ids, ["conflicts.hazard", "conflicts.matrix"]);
+}
+
+#[test]
+fn sr_cnf_001_hot_work_near_gas_line_work_is_red() {
+    let p = facility();
+    let gas = work(&p, "gas", GAS, bx(0.0, 2.0, L2.0, L2.1));
+    let d = check(p, vec![gas], &request(HOT, bx(10.0, 12.0, L2.0, L2.1)));
+    assert!(d.verdict.is_red(), "{d:?}");
+    let c = codes(&d);
+    assert!(c.contains(&hazard("flammable-atmosphere")), "{c:?}");
+    assert!(c.contains(&ReasonCode::MatrixForbidden), "{c:?}");
+    for r in &d.reasons {
+        assert_eq!(r.related, vec![ActivityId::new("gas")]);
+        match r.code {
+            ReasonCode::MatrixForbidden => assert_eq!(r.source, "conflicts.matrix"),
+            _ => assert_eq!(r.source, "conflicts.hazard"),
+        }
+    }
+}
+
+#[test]
+fn sr_cnf_002_hot_work_beyond_reach_is_green() {
+    let p = facility();
+    let gas = work(&p, "gas", GAS, bx(0.0, 2.0, L2.0, L2.1));
+    let d = check(p, vec![gas], &request(HOT, bx(40.0, 42.0, L2.0, L2.1)));
+    assert_eq!(d.verdict, Verdict::Green, "{d:?}");
+    assert!(d.reasons.is_empty(), "{d:?}");
+}
+
+#[test]
+fn sr_cnf_003_sparks_reach_floor_below() {
+    let p = facility();
+    let gas = work(&p, "gas", GAS, bx(0.0, 2.0, L1.0, L1.1));
+    let d = check(p, vec![gas], &request(HOT, bx(0.0, 2.0, L2.0, L2.1)));
+    assert!(d.verdict.is_red(), "{d:?}");
+    assert!(codes(&d).contains(&hazard("sparks")), "{d:?}");
+}
+
+#[test]
+fn sr_cnf_004_gas_reaches_floor_below() {
+    let p = facility();
+    let gas = work(&p, "gas", GAS, bx(0.0, 2.0, L2.0, L2.1));
+    let d = check(p, vec![gas], &request(HOT, bx(0.0, 2.0, 0.5, 3.0)));
+    assert!(d.verdict.is_red(), "{d:?}");
+    let c = codes(&d);
+    assert!(c.contains(&hazard("flammable-atmosphere")), "{c:?}");
+    assert!(!c.contains(&hazard("sparks")), "{c:?}");
+    assert!(!c.contains(&hazard("ignition")), "{c:?}");
+}
+
+#[test]
+fn hot_work_twice_needs_fire_watch() {
+    let p = facility();
+    let other = work(&p, "hot-1", HOT, bx(0.0, 2.0, L1.0, L1.1));
+    let d = check(p, vec![other], &request(HOT, bx(7.0, 9.0, L1.0, L1.1)));
+    let fire_watch = Control {
+        kind: ControlKindId::new("fire-watch"),
+        params: Default::default(),
+    };
+    assert_eq!(
+        d.verdict,
+        Verdict::Conditional(BTreeSet::from([fire_watch])),
+        "{d:?}"
+    );
+    assert_eq!(codes(&d), [ReasonCode::MatrixConditional]);
+    assert_eq!(d.reasons[0].related, vec![ActivityId::new("hot-1")]);
+}
+
+#[test]
+fn sr_cnf_005_area_closed_blocks_everything() {
+    let p = facility();
+    let closure = Activity {
+        id: ActivityId::new("closure"),
+        label: "closed area".into(),
+        work_type: None,
+        volume: bx(0.0, 20.0, L1.0, L1.1),
+        window: window(),
+        creates: BTreeSet::from([HazardTag::new("area-closed")]),
+        sensitive_to: BTreeSet::new(),
+        source: ModuleId::new("zones"),
+        gated: false,
+    };
+    let d = check(
+        p,
+        vec![closure],
+        &request(GENERAL, bx(5.0, 6.0, L1.0, L1.1)),
+    );
+    assert!(d.verdict.is_red(), "{d:?}");
+    assert_eq!(codes(&d), [ReasonCode::AreaClosed]);
+    assert_eq!(d.reasons[0].source, "conflicts.hazard");
+    assert_eq!(d.reasons[0].related, vec![ActivityId::new("closure")]);
+}
+
+#[test]
+fn cross_pack_unspecified_falls_back_to_hazards() {
+    let p = packs_from(&[FACILITY, OTHER]);
+    let gas = work(&p, "gas", GAS, bx(0.0, 2.0, L2.0, L2.1));
+    let d = check(p, vec![gas], &request(TORCH, bx(10.0, 12.0, L2.0, L2.1)));
+    assert!(d.verdict.is_red(), "{d:?}");
+    let c = codes(&d);
+    assert!(c.contains(&hazard("ignition")), "{c:?}");
+    assert!(
+        !c.iter().any(|c| matches!(
+            c,
+            ReasonCode::MatrixForbidden | ReasonCode::MatrixConditional
+        )),
+        "{c:?}"
+    );
+}
+
+#[test]
+fn missing_same_pack_matrix_entry_is_red() {
+    let p = facility();
+    let mut ghost = work(&p, "ghost", GENERAL, bx(0.0, 2.0, L1.0, L1.1));
+    ghost.work_type = Some(WorkTypeId::new("facility-maintenance/unknown"));
+    let d = check(p, vec![ghost], &request(GENERAL, bx(1.0, 3.0, L1.0, L1.1)));
+    assert!(d.verdict.is_red(), "{d:?}");
+    let r = &d.reasons[0];
+    assert_eq!(r.code, ReasonCode::MatrixForbidden);
+    assert_eq!(r.message, "matrix entry missing");
+    assert_eq!(r.related, vec![ActivityId::new("ghost")]);
+}
+
+#[test]
+fn missing_hazard_def_at_evaluation_is_red() {
+    let p = facility();
+    let wt = p.work_type(&WorkTypeId::new(GAS)).unwrap();
+    let req = request(GAS, bx(0.0, 2.0, L1.0, L1.1));
+    // A candidate whose effect tag has no definition in the active packs
+    // (e.g. a pack deactivated after the activity was indexed).
+    let vol = bx(0.0, 2.0, L1.0, L1.1);
+    let stale = IndexedActivity {
+        activity: Activity {
+            work_type: None,
+            creates: BTreeSet::from([HazardTag::new("ignition-x")]),
+            sensitive_to: BTreeSet::new(),
+            ..work(&p, "stale", GAS, vol.clone())
+        },
+        effects: vec![(HazardTag::new("ignition-x"), vol.clone())],
+        reach_bounds: vol.aabb(),
+    };
+    let wt_with = permo_pack::WorkTypeDef {
+        sensitive_to: BTreeSet::from([HazardTag::new("ignition-x")]),
+        ..wt.clone()
+    };
+    let ctx = EvalContext {
+        request: &req,
+        work_type: &wt_with,
+        request_effects: &[],
+        candidates: vec![&stale],
+        packs: &p,
+        now: ts(1),
+    };
+    let out = HazardConstraint.evaluate(&ctx).unwrap();
+    assert!(out.verdict.is_red(), "{out:?}");
+    assert_eq!(out.reasons[0].code, ReasonCode::UnknownHazard);
+    assert_eq!(out.reasons[0].related, vec![ActivityId::new("stale")]);
+    // The matrix constraint ignores activities without a work type.
+    let m = MatrixConstraint.evaluate(&ctx).unwrap();
+    assert_eq!(m.verdict, Verdict::Green);
+}

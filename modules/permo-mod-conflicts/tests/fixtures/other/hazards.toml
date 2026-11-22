@@ -1,0 +1,4 @@
+[[hazard]]
+tag = "ignition"
+reach = { horizontal = 11.0 }
+verdict = "forbidden"

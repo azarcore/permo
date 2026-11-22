@@ -10,14 +10,13 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useParams, useSearchParams } from "react-router";
 
 import { api, apiPath, userMessage } from "../api/client";
-import { isEventOf, type Decision } from "../api/events";
+import { isEventOf, type Decision, type Recorded } from "../api/events";
 import { toRfc3339, useCatalog, useModel, type SpaceView, type WorkTypeView } from "../api/queries";
 import { ErrorNotice } from "../app/ErrorNotice";
 import { copy, localName } from "../copy";
 import { useLive, type Live } from "../live/LiveProvider";
 import { DecisionPanel } from "../map/DecisionPanel";
 import { groupByLevel } from "../map/SpaceList";
-import type { Recorded } from "../sign/useSignedAction";
 
 interface CheckInput {
   space: SpaceView;
@@ -29,6 +28,8 @@ interface CheckResult {
   seq: number;
   /** The live layer's log epoch when the check was sent. */
   epoch: number;
+  /** The live layer's open count when the check was sent. */
+  opens: number;
   decision: Decision;
 }
 
@@ -42,6 +43,24 @@ function changedSince(result: CheckResult, live: Live): boolean {
     result.epoch !== live.logEpoch ||
     (live.lastChangeSeq !== null && live.lastChangeSeq > result.seq)
   );
+}
+
+/**
+ * True while a connection opened after the check was sent has delivered no
+ * frame yet: events it replays (recorded after the check) may still come.
+ * A check sent on the current connection needs no wait: anything after it
+ * arrives live.
+ */
+function awaitingReplay(result: CheckResult, live: Live): boolean {
+  return result.opens !== live.openCount && !live.heardSinceOpen;
+}
+
+/** Why a shown result is grey; null: it may be shown in colour. */
+function greyReason(result: CheckResult, live: Live): string | null {
+  if (!live.current) return copy.decision.notCurrent;
+  if (changedSince(result, live)) return copy.check.changed;
+  if (awaitingReplay(result, live)) return copy.check.catchingUp;
+  return null;
 }
 
 /** A 201 that is not a recorded check (never expected from the server). */
@@ -80,7 +99,7 @@ export function CheckHere() {
 
   const check = useMutation({
     mutationFn: async ({ space: s, workType: w }: CheckInput): Promise<CheckResult> => {
-      const epoch = liveRef.current.logEpoch;
+      const { logEpoch: epoch, openCount: opens } = liveRef.current;
       const recorded = await api.post<Recorded>(apiPath`/api/sites/${site}/checks`, {
         work_type: w.id,
         // The space's shape as /model sent it.
@@ -89,7 +108,7 @@ export function CheckHere() {
         window: { start: toRfc3339(Date.now()) },
       });
       if (!isEventOf("check_recorded", recorded.event)) throw new UnexpectedAnswer();
-      return { seq: recorded.seq, epoch, decision: recorded.event.decision };
+      return { seq: recorded.seq, epoch, opens, decision: recorded.event.decision };
     },
   });
 
@@ -194,15 +213,7 @@ export function CheckHere() {
                 />
               )}
               {check.isSuccess && (
-                <>
-                  <DecisionPanel
-                    decision={check.data.decision}
-                    space={space}
-                    current={live.current && !changedSince(check.data, live)}
-                    notCurrentText={live.current ? copy.check.changed : undefined}
-                  />
-                  <p className="muted small">{copy.check.recorded}</p>
-                </>
+                <CheckResultPanel result={check.data} space={space} live={live} />
               )}
               <div className="check-here__actions">
                 <button
@@ -225,6 +236,29 @@ export function CheckHere() {
         </>
       )}
     </section>
+  );
+}
+
+function CheckResultPanel({
+  result,
+  space,
+  live,
+}: {
+  result: CheckResult;
+  space: SpaceView;
+  live: Live;
+}) {
+  const grey = greyReason(result, live);
+  return (
+    <>
+      <DecisionPanel
+        decision={result.decision}
+        space={space}
+        current={grey === null}
+        notCurrentText={grey ?? undefined}
+      />
+      <p className="muted small">{copy.check.recorded}</p>
+    </>
   );
 }
 

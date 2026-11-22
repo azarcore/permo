@@ -15,13 +15,13 @@ import { useId, useRef, useState, type FormEvent } from "react";
 import { useParams } from "react-router";
 
 import { api, apiPath } from "../api/client";
-import type { EventBody } from "../api/events";
+import type { EventBody, Recorded } from "../api/events";
 import { keys } from "../api/keys";
 import { useCatalog, usePermit, type PermitView } from "../api/queries";
 import { copy } from "../copy";
 import type { ExplainContext } from "../outcome/explain";
 import { Outcome } from "../outcome/Outcome";
-import { useSignedAction, type Recorded } from "../sign/useSignedAction";
+import { useSignedAction } from "../sign/useSignedAction";
 
 /** The longest reason the server accepts, in characters. */
 export const MAX_REASON_CHARS = 500;

@@ -125,6 +125,30 @@ function pushableStream() {
   return { route, push: (text: string) => push(text) };
 }
 
+/** Site streams the test opens, feeds and ends; each connection is recorded. */
+function streamServer() {
+  interface Conn {
+    url: string;
+    push(text: string): void;
+    end(): void;
+  }
+  const conns: Conn[] = [];
+  const route: Route = (req) => {
+    if (!req.url.startsWith("/api/sites/s1/stream")) return undefined;
+    const enc = new TextEncoder();
+    const conn: Conn = { url: req.url, push: () => undefined, end: () => undefined };
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        conn.push = (text) => c.enqueue(enc.encode(text));
+        conn.end = () => c.close();
+      },
+    });
+    conns.push(conn);
+    return new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+  };
+  return { route, conns };
+}
+
 const event = (seq: number, kind: string) =>
   `id: ${seq}\nevent: ${kind}\ndata: ${JSON.stringify({ kind })}\n\n`;
 
@@ -345,6 +369,61 @@ describe("check here", () => {
     expect(screen.getByRole("button", { name: "Hot work" })).toBeInTheDocument();
     expect(screen.queryByText(copy.verdict.red)).toBeNull();
     expect(screen.queryByRole("region", { name: "Level 2 plant room" })).toBeNull();
+  });
+
+  it("check_greys_after_reconnect_without_position", async () => {
+    // The stream is held: the check is recorded before it opens.
+    let openStream: () => void = () => undefined;
+    const held = new Promise<Response>((resolve) => {
+      openStream = () =>
+        resolve(
+          new Response(new ReadableStream<Uint8Array>(), {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          }),
+        );
+    });
+    mockFetch(
+      (req) => (req.url.startsWith("/api/sites/s1/stream") ? held : undefined),
+      ...siteRoutes(answerWith(redDecision)),
+    );
+    renderApp("/sites/s1/check");
+    const result = await checkSpace("Level 2 plant room", "Hot work");
+    await waitFor(() => expect(within(result).getByText(copy.decision.notCurrent)).toBeInTheDocument());
+    expect(within(result).getByText(copy.verdict.unknown)).toBeInTheDocument();
+
+    // The stream opens without `from`: the server starts at its head, so
+    // whatever happened since the check is never delivered.
+    await act(async () => openStream());
+    await waitFor(() => expect(screen.getByText(copy.live.live)).toBeInTheDocument());
+    await waitFor(() => expect(within(result).getByText(copy.check.changed)).toBeInTheDocument());
+    expect(within(result).getByText(copy.verdict.unknown)).toBeInTheDocument();
+    expect(within(result).queryByText(copy.verdict.red)).toBeNull();
+    expect(screen.getByRole("button", { name: copy.check.again })).toBeEnabled();
+  });
+
+  it("check_greys_until_first_frame_after_reopen", async () => {
+    const server = streamServer();
+    mockFetch(server.route, ...siteRoutes(answerWith(redDecision)));
+    renderApp("/sites/s1/check");
+    await waitFor(() => expect(server.conns).toHaveLength(1));
+    // A position is known: an event before the check.
+    server.conns[0]?.push(event(10, "permit_transitioned"));
+    const result = await checkSpace("Level 2 plant room", "Hot work");
+    await waitFor(() => expect(within(result).getByText(copy.verdict.red)).toBeInTheDocument());
+
+    // The connection drops; the reconnect resumes from 10 and has sent nothing yet.
+    await act(async () => server.conns[0]?.end());
+    await waitFor(() => expect(server.conns).toHaveLength(2), { timeout: 3000 });
+    expect(server.conns[1]?.url).toBe("/api/sites/s1/stream?from=10");
+    await waitFor(() => expect(screen.getByText(copy.live.live)).toBeInTheDocument());
+    await waitFor(() => expect(within(result).getByText(copy.check.catchingUp)).toBeInTheDocument());
+    expect(within(result).queryByText(copy.verdict.red)).toBeNull();
+
+    // The first frame (here a keep-alive: nothing was missed) restores the colour.
+    await act(async () => server.conns[1]?.push(":\n\n"));
+    await waitFor(() => expect(within(result).getByText(copy.verdict.red)).toBeInTheDocument());
+    expect(within(result).queryByText(copy.check.catchingUp)).toBeNull();
   });
 
   it("check_failure_is_an_error_with_retry", async () => {

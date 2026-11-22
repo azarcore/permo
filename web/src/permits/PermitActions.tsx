@@ -9,14 +9,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useId, useState, type FormEvent } from "react";
 
 import { api, apiPath } from "../api/client";
-import type { EventBody, Transition } from "../api/events";
+import type { EventBody, Recorded, Transition } from "../api/events";
 import { keys } from "../api/keys";
 import type { CatalogView, MemberView, PermitView } from "../api/queries";
 import { copy, transitionButton } from "../copy";
 import type { ExplainContext } from "../outcome/explain";
 import { Outcome } from "../outcome/Outcome";
 import { actorLabel } from "../people/ActorName";
-import { useSignedAction, type Recorded, type Signature } from "../sign/useSignedAction";
+import { useSignedAction, type Signature } from "../sign/useSignedAction";
 
 /** A transition that needs more input before it can be signed. */
 type Asking = { kind: "suspend" } | { kind: "handover" };

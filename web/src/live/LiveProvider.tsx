@@ -38,8 +38,20 @@ export interface Live {
    * seq N is no longer known to be current once this exceeds N.
    */
   lastChangeSeq: number | null;
-  /** Bumped when the site log was reset (seqs start over): older seqs mean nothing. */
+  /**
+   * Bumped whenever the stream position is unknown: the log was reset (seqs
+   * start over), or a connection opened without `from` (the server starts
+   * at its head; events recorded before it are never delivered). Answers
+   * recorded under an older epoch can't be known to be current.
+   */
   logEpoch: number;
+  /** Bumped on every connection open. */
+  openCount: number;
+  /**
+   * A frame (event, control or keep-alive) has arrived since the last open,
+   * so the replay of missed events has begun.
+   */
+  heardSinceOpen: boolean;
 }
 
 /** No frame for this long (keep-alives come every 15 s): not current. */
@@ -167,6 +179,8 @@ export function LiveProvider({
   const [lastSeq, setLastSeq] = useState<number | null>(null);
   const [lastChangeSeq, setLastChangeSeq] = useState<number | null>(null);
   const [logEpoch, setLogEpoch] = useState(0);
+  const [openCount, setOpenCount] = useState(0);
+  const [heardSinceOpen, setHeardSinceOpen] = useState(false);
   const [connectedAt, setConnectedAt] = useState<number | null>(null);
   const fresh = useFreshSince(client, site, connectedAt);
 
@@ -219,13 +233,20 @@ export function LiveProvider({
               }, HEALTHY_AFTER_MS);
               down = "connecting";
               watch();
+              setOpenCount((n) => n + 1);
+              setHeardSinceOpen(false);
+              // Started at the server's head: whatever happened before is unseen.
+              if (seq === null) setLogEpoch((n) => n + 1);
               setLink("live");
               // Reload everything shown: events may have been missed while
               // disconnected. Not current until every shown query is back.
               setConnectedAt(Date.now());
               void client.invalidateQueries({ predicate: forSite(site) });
             },
-            onFrame: watch,
+            onFrame: () => {
+              watch();
+              setHeardSinceOpen(true);
+            },
             onEvent: (e) => {
               seq = e.seq;
               setLastSeq(e.seq);
@@ -296,8 +317,16 @@ export function LiveProvider({
 
   const status: LiveStatus = link === "live" && stale ? "stale" : link;
   const value = useMemo<Live>(
-    () => ({ status, lastSeq, current: status === "live" && fresh, lastChangeSeq, logEpoch }),
-    [status, lastSeq, fresh, lastChangeSeq, logEpoch],
+    () => ({
+      status,
+      lastSeq,
+      current: status === "live" && fresh,
+      lastChangeSeq,
+      logEpoch,
+      openCount,
+      heardSinceOpen,
+    }),
+    [status, lastSeq, fresh, lastChangeSeq, logEpoch, openCount, heardSinceOpen],
   );
   return <LiveContext.Provider value={value}>{children}</LiveContext.Provider>;
 }

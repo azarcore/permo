@@ -11,7 +11,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 
 import { api, apiPath, userMessage } from "../api/client";
-import type { EventBody, Shape } from "../api/events";
+import type { EventBody, Recorded, Shape } from "../api/events";
 import { keys } from "../api/keys";
 import { toRfc3339, useAreas, useModel, type AreaView } from "../api/queries";
 import { isSafetyManager, useSite } from "../api/sites";
@@ -19,7 +19,6 @@ import { copy } from "../copy";
 import { Outcome } from "../outcome/Outcome";
 import { fromLocalInput, toLocalInput, when } from "../permits/format";
 import { describeVolume, VolumePicker } from "../permits/VolumePicker";
-import type { Recorded } from "../sign/useSignedAction";
 
 const MINUTE = 60_000;
 

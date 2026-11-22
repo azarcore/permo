@@ -175,6 +175,12 @@ export interface EventBodies {
 
 export type EventKind = keyof EventBodies;
 
+/** A command's 201 answer: the recorded event and its seq. */
+export interface Recorded {
+  seq: number;
+  event: EventBody;
+}
+
 /** An event body as serialized: the kind tag plus that kind's fields. */
 export type EventBody = { [K in EventKind]: { kind: K } & EventBodies[K] }[EventKind];
 

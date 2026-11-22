@@ -8,19 +8,13 @@
 
 import { createElement, useCallback, useRef, useState, type ReactNode } from "react";
 
-import type { EventBody } from "../api/events";
+import type { EventBody, Recorded } from "../api/events";
 import type { ExplainContext } from "../outcome/explain";
 import { SignDialog } from "./SignDialog";
 
 export interface Signature {
   signing_ticket: string;
   statement_hash: string;
-}
-
-/** A command's 201 answer. */
-export interface Recorded {
-  seq: number;
-  event: EventBody;
 }
 
 export type SendSigned = (sig: Signature) => Promise<Recorded>;

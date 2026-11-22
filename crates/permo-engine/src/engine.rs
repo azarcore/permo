@@ -1,9 +1,20 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use permo_core::{Decision, PackRef, Reason, ReasonCode, TimeWindow, Timestamp, Verdict};
+use permo_core::{
+    ActivityId, Decision, PackRef, Reason, ReasonCode, TimeWindow, Timestamp, Verdict,
+};
+
+use permo_spatial::Aabb;
 
 use crate::effects::{effect_volumes, reach_bounds};
 use crate::{CheckRequest, Constraint, EvalContext, IndexedActivity, Site};
+
+/// Result of re-checking one gated activity.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecheckOutcome {
+    pub activity: ActivityId,
+    pub decision: Decision,
+}
 
 const ENGINE: &str = "engine";
 
@@ -127,5 +138,46 @@ impl Engine {
             evaluated_at: now,
             packs,
         }
+    }
+
+    /// Re-checks every gated activity whose reach intersects `changed`.
+    pub fn recheck_affected(
+        &self,
+        site: &Site,
+        changed: &Aabb,
+        now: Timestamp,
+    ) -> Vec<RecheckOutcome> {
+        self.recheck_where(site, now, |a| a.reach_bounds.intersects(changed))
+    }
+
+    /// Re-checks every gated activity (pack activation, expiry ticks).
+    pub fn recheck_all(&self, site: &Site, now: Timestamp) -> Vec<RecheckOutcome> {
+        self.recheck_where(site, now, |_| true)
+    }
+
+    fn recheck_where(
+        &self,
+        site: &Site,
+        now: Timestamp,
+        select: impl Fn(&IndexedActivity) -> bool,
+    ) -> Vec<RecheckOutcome> {
+        // `site.activities` is a BTreeMap, so outcomes are sorted by id.
+        site.activities
+            .values()
+            .filter(|a| a.activity.gated && select(a))
+            .filter_map(|a| {
+                let work_type = a.activity.work_type.clone()?;
+                let req = CheckRequest {
+                    work_type,
+                    volume: a.activity.volume.clone(),
+                    window: a.activity.window,
+                    exclude: Some(a.activity.id.clone()),
+                };
+                Some(RecheckOutcome {
+                    activity: a.activity.id.clone(),
+                    decision: self.check(site, &req, now),
+                })
+            })
+            .collect()
     }
 }

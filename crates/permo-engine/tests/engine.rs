@@ -480,3 +480,92 @@ proptest! {
         prop_assert!(after.verdict.rank() >= before.verdict.rank());
     }
 }
+
+/// Red whenever it sees any candidate.
+struct RedOnCandidate;
+impl Constraint for RedOnCandidate {
+    fn id(&self) -> &str {
+        "red-on-candidate"
+    }
+    fn evaluate(&self, ctx: &EvalContext<'_>) -> Result<ConstraintResult, ConstraintError> {
+        Ok(ConstraintResult {
+            verdict: if ctx.candidates.is_empty() {
+                Verdict::Green
+            } else {
+                Verdict::Red
+            },
+            reasons: vec![],
+        })
+    }
+}
+
+fn gated(id: &str, x: f64) -> Activity {
+    Activity {
+        work_type: Some(WorkTypeId::new("mini/a")),
+        gated: true,
+        ..activity(id, x, window(0, 4), &[])
+    }
+}
+
+fn aabb_at(x: f64) -> Aabb {
+    Aabb {
+        min: Vec3 { x, y: 0.0, z: 0.0 },
+        max: Vec3 {
+            x: x + 1.0,
+            y: 1.0,
+            z: 1.0,
+        },
+    }
+}
+
+#[test]
+fn recheck_hits_only_affected_gated() {
+    let mut s = site();
+    s.add_activity(gated("g3", 200.0)).unwrap();
+    s.add_activity(gated("g1", 0.0)).unwrap();
+    s.add_activity(gated("g2", 100.0)).unwrap();
+    // Not gated, same place as the change: must be ignored.
+    s.add_activity(activity("plain", 0.0, window(0, 4), &[]))
+        .unwrap();
+    let out = green_engine().recheck_affected(&s, &aabb_at(0.5), ts(0));
+    let ids: Vec<_> = out.iter().map(|o| o.activity.clone()).collect();
+    assert_eq!(ids, vec![ActivityId::new("g1")]);
+    assert_eq!(out[0].decision.verdict, Verdict::Green);
+}
+
+#[test]
+fn recheck_excludes_self() {
+    let mut s = site();
+    s.add_activity(gated("g1", 0.0)).unwrap();
+    let engine = Engine::new(vec![Box::new(RedOnCandidate)]).unwrap();
+    let out = engine.recheck_all(&s, ts(0));
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].decision.verdict, Verdict::Green, "{:?}", out[0]);
+}
+
+#[test]
+fn recheck_all_covers_every_gated_sorted_and_sees_neighbours() {
+    let mut s = site();
+    s.add_activity(gated("g2", 100.0)).unwrap();
+    s.add_activity(gated("g1", 0.0)).unwrap();
+    s.add_activity(gated("g1b", 0.5)).unwrap();
+    s.add_activity(activity("plain", 100.0, window(0, 4), &[]))
+        .unwrap();
+    let mut no_type = gated("g0", 300.0);
+    no_type.work_type = None;
+    s.add_activity(no_type).unwrap();
+    let engine = Engine::new(vec![Box::new(RedOnCandidate)]).unwrap();
+    let out = engine.recheck_all(&s, ts(0));
+    let got: Vec<_> = out
+        .iter()
+        .map(|o| (o.activity.to_string(), o.decision.verdict.clone()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("g1".to_string(), Verdict::Red),
+            ("g1b".to_string(), Verdict::Red),
+            ("g2".to_string(), Verdict::Red),
+        ]
+    );
+}

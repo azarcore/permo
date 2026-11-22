@@ -19,5 +19,5 @@ mod site;
 pub use activity::{Activity, IndexedActivity};
 pub use constraint::{CheckRequest, Constraint, ConstraintError, ConstraintResult, EvalContext};
 pub use effects::effect_volumes;
-pub use engine::{Engine, EngineError};
+pub use engine::{Engine, EngineError, RecheckOutcome};
 pub use site::{Site, SiteError};

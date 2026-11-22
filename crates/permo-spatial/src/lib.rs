@@ -7,3 +7,7 @@
         clippy::indexing_slicing
     )
 )]
+
+mod geom;
+
+pub use geom::{Aabb, GeometryError, Shape, Vec3};

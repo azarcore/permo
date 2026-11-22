@@ -1362,3 +1362,84 @@ async fn verify_reports_tamper_as_chain_broken(pool: PgPool) {
     assert_eq!(body["seq"], 2);
     assert!(body["message"].as_str().unwrap().contains("hash"), "{body}");
 }
+
+/// A concrete URI for a route pattern.
+fn concrete(path: &str) -> String {
+    path.replace("{site}", "s1")
+        .replace("{permit}", "p1")
+        .replace("{area}", "a1")
+        .replace("{actor}", "alice")
+        .replace("{role}", "r1")
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn openapi_lists_every_route(pool: PgPool) {
+    let app = app(pool).await;
+    // No authentication needed.
+    let (status, doc) = send(&app, get("/api/openapi.json", None)).await;
+    assert_eq!(status, StatusCode::OK, "{doc}");
+    assert!(doc["openapi"].as_str().unwrap().starts_with("3.1"), "{doc}");
+
+    let unauthenticated = ["/api/health", "/api/auth/token", "/api/openapi.json"];
+    let mut operations = 0;
+    for route in permo_server::routes::ROUTES {
+        let op = &doc["paths"][route.path][route.method.to_lowercase()];
+        assert!(
+            op.is_object(),
+            "{} {} missing from the document",
+            route.method,
+            route.path
+        );
+        operations += 1;
+        if unauthenticated.contains(&route.path) {
+            assert_eq!(op["security"], json!([]), "{}", route.path);
+        } else {
+            assert_eq!(op["security"], json!([{"bearer": []}]), "{}", route.path);
+        }
+    }
+    // Nothing documented that is not registered.
+    let documented: usize = doc["paths"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|item| item.as_object().unwrap().len())
+        .sum();
+    assert_eq!(documented, operations);
+
+    assert_eq!(
+        doc["components"]["securitySchemes"]["bearer"]["scheme"],
+        "bearer"
+    );
+    assert!(
+        doc["paths"]["/api/sites/{site}/stream"]["get"]["responses"]["200"]["content"]
+            ["text/event-stream"]
+            .is_object()
+    );
+    for schema in [
+        "CreateSiteRequest",
+        "PermitView",
+        "ErrorBody",
+        "RecordedResponse",
+    ] {
+        assert!(doc["components"]["schemas"][schema].is_object(), "{schema}");
+    }
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn every_table_route_is_registered(pool: PgPool) {
+    let app = app(pool).await;
+    for route in permo_server::routes::ROUTES {
+        let req = Request::builder()
+            .method(route.method)
+            .uri(concrete(route.path))
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = send(&app, req).await;
+        assert!(
+            status != StatusCode::NOT_FOUND && status != StatusCode::METHOD_NOT_ALLOWED,
+            "{} {} is not routed: {status} {body}",
+            route.method,
+            route.path
+        );
+    }
+}

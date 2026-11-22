@@ -1,0 +1,355 @@
+//! The OpenAPI 3.1 document served at `GET /api/openapi.json`.
+//!
+//! Server DTOs derive `ToSchema`; domain types (event bodies, shapes,
+//! decisions, transitions) are described as generic objects naming their
+//! discriminator, so utoipa stays out of the domain crates. The path stubs
+//! below only carry the `#[utoipa::path]` documentation; the
+//! `openapi_lists_every_route` test proves the document covers exactly the
+//! routes of [`crate::routes::ROUTES`].
+
+use serde::Serialize;
+use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
+use utoipa::{Modify, OpenApi, ToSchema};
+
+use crate::views::{
+    ActivatePacksRequest, CheckRequest, CloseAreaRequest, ConfirmControlRequest, ControlView,
+    CreatePermitRequest, CreateSiteRequest, EventView, GrantRoleRequest, PermitView, SiteListItem,
+    SiteView, SpaceVerdict, TransitionRequest, VerifyView,
+};
+
+/// A rule pack pin (`permo_events::PackPin`).
+#[derive(Serialize, ToSchema)]
+#[schema(as = PackPin)]
+pub struct PackPinSchema {
+    pub id: String,
+    pub version: String,
+    pub content_hash: String,
+}
+
+/// A time window (`permo_events::WindowDto`); `end` null means open-ended.
+#[derive(Serialize, ToSchema)]
+#[schema(as = Window)]
+pub struct WindowSchema {
+    #[schema(value_type = String, format = DateTime)]
+    pub start: String,
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub end: Option<String>,
+}
+
+pub use PackPinSchema as PackPin;
+pub use WindowSchema as Window;
+
+/// `GET /api/health`.
+#[derive(Serialize, ToSchema)]
+pub struct HealthResponse {
+    pub status: String,
+}
+
+/// `POST /api/auth/token`: the token is shown once.
+#[derive(Serialize, ToSchema)]
+pub struct TokenResponse {
+    pub token_id: String,
+    pub token: String,
+}
+
+/// `GET /api/whoami`.
+#[derive(Serialize, ToSchema)]
+pub struct WhoamiResponse {
+    pub actor: String,
+    pub account: String,
+}
+
+/// `POST /api/sites`.
+#[derive(Serialize, ToSchema)]
+pub struct SeqResponse {
+    pub seq: i64,
+}
+
+/// The `201` body of every recorded command.
+#[derive(Serialize, ToSchema)]
+pub struct RecordedResponse {
+    pub seq: i64,
+    /// An event body: a JSON object discriminated by its `kind` field. A
+    /// rejected or failed command is still recorded; read `outcome`.
+    #[schema(value_type = Object)]
+    pub event: serde_json::Value,
+}
+
+/// The JSON error body of every error response.
+#[derive(Serialize, ToSchema)]
+pub struct ErrorBody {
+    /// Machine-readable code, e.g. `unauthorized`, `forbidden`, `not_found`,
+    /// `invalid_input`, `conflict`, `busy`.
+    pub error: String,
+    pub message: String,
+}
+
+/// The `chain_broken` error body of `/verify`.
+#[derive(Serialize, ToSchema)]
+pub struct ChainBrokenBody {
+    pub error: String,
+    pub message: String,
+    /// The offending event, when it has one.
+    pub seq: Option<i64>,
+}
+
+/// Errors of the read endpoints.
+#[derive(utoipa::IntoResponses)]
+#[allow(dead_code)]
+pub enum ReadErrors {
+    #[response(status = 401, description = "unauthorized")]
+    Unauthorized(ErrorBody),
+    #[response(
+        status = 404,
+        description = "not_found (also for a site the caller is not a member of)"
+    )]
+    NotFound(ErrorBody),
+    #[response(status = 422, description = "invalid_input")]
+    Invalid(ErrorBody),
+    #[response(status = 500, description = "internal")]
+    Internal(ErrorBody),
+    #[response(
+        status = 503,
+        description = "busy, site_stopped, timeout, quarantined or shutting_down"
+    )]
+    Unavailable(ErrorBody),
+}
+
+/// Errors of the command endpoints.
+#[derive(utoipa::IntoResponses)]
+#[allow(dead_code)]
+pub enum CommandErrors {
+    #[response(status = 401, description = "unauthorized")]
+    Unauthorized(ErrorBody),
+    #[response(
+        status = 404,
+        description = "not_found (also for a site the caller is not a member of)"
+    )]
+    NotFound(ErrorBody),
+    #[response(status = 409, description = "last_live_admin or conflict")]
+    Conflict(ErrorBody),
+    #[response(status = 413, description = "payload_too_large")]
+    TooLarge(ErrorBody),
+    #[response(
+        status = 422,
+        description = "invalid_input and the other rejected-command codes"
+    )]
+    Invalid(ErrorBody),
+    #[response(status = 500, description = "internal")]
+    Internal(ErrorBody),
+    #[response(
+        status = 503,
+        description = "busy, site_stopped, timeout, quarantined or shutting_down"
+    )]
+    Unavailable(ErrorBody),
+}
+
+struct BearerAuth;
+
+impl Modify for BearerAuth {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        // `security(())` renders `[{}]`; the unauthenticated operations say
+        // `security: []` (no requirement) instead.
+        for item in openapi.paths.paths.values_mut() {
+            for op in [&mut item.get, &mut item.post, &mut item.delete]
+                .into_iter()
+                .flatten()
+            {
+                if op.security.as_ref().is_some_and(|reqs| {
+                    reqs.iter()
+                        .all(|r| serde_json::to_value(r).is_ok_and(|v| v == serde_json::json!({})))
+                }) {
+                    op.security = Some(Vec::new());
+                }
+            }
+        }
+        if let Some(components) = openapi.components.as_mut() {
+            components.add_security_scheme(
+                "bearer",
+                SecurityScheme::Http(
+                    HttpBuilder::new()
+                        .scheme(HttpAuthScheme::Bearer)
+                        .description(Some("Token from POST /api/auth/token"))
+                        .build(),
+                ),
+            );
+        }
+    }
+}
+
+/// The API description. `/api/health`, `/api/auth/token` and
+/// `/api/openapi.json` are unauthenticated (`security: []`); every other
+/// operation requires the `bearer` scheme.
+#[derive(OpenApi)]
+#[openapi(
+    info(title = "Permo server", version = "0.1.0",
+        description = "Permit-to-work safety interlock: real-time server core."),
+    paths(health, openapi_doc, auth_token, whoami, list_sites, create_site, site_info, list_permits, create_permit, permit_info, transition_permit, confirm_control, events, stream, verify, verdict_map, close_area, reopen_area, grant_role, revoke_role, activate_packs, check),
+    components(schemas(
+        PackPinSchema, WindowSchema, HealthResponse, TokenResponse, WhoamiResponse,
+        SeqResponse, RecordedResponse, ErrorBody, ChainBrokenBody, ControlView,
+        crate::routes::TokenRequest, CreateSiteRequest, CreatePermitRequest,
+        TransitionRequest, ConfirmControlRequest, CloseAreaRequest, GrantRoleRequest,
+        ActivatePacksRequest, CheckRequest, PermitView, SiteView, SiteListItem,
+        EventView, SpaceVerdict, VerifyView,
+    )),
+    modifiers(&BearerAuth),
+)]
+pub struct ApiDoc;
+
+#[utoipa::path(get, path = "/api/health", tag = "meta", summary = "Liveness probe",
+    responses((status = 200, body = HealthResponse)),
+    security(()))]
+#[allow(dead_code)]
+fn health() {}
+
+#[utoipa::path(get, path = "/api/openapi.json", tag = "meta", summary = "This document",
+    responses((status = 200, description = "The OpenAPI 3.1 document", body = Object)),
+    security(()))]
+#[allow(dead_code)]
+fn openapi_doc() {}
+
+#[utoipa::path(post, path = "/api/auth/token", tag = "auth", summary = "Exchange username and password for a bearer token",
+    request_body = crate::routes::TokenRequest,
+    responses((status = 201, body = TokenResponse), (status = 401, description = "Invalid credentials", body = ErrorBody), (status = 422, body = ErrorBody)),
+    security(()))]
+#[allow(dead_code)]
+fn auth_token() {}
+
+#[utoipa::path(get, path = "/api/whoami", tag = "auth", summary = "The authenticated principal",
+    responses((status = 200, body = WhoamiResponse), (status = 401, body = ErrorBody)),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn whoami() {}
+
+#[utoipa::path(get, path = "/api/sites", tag = "sites", summary = "Sites where the caller holds a role",
+    responses((status = 200, body = Vec<SiteListItem>), (status = 401, body = ErrorBody)),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn list_sites() {}
+
+#[utoipa::path(post, path = "/api/sites", tag = "sites", summary = "Create a site (the caller must be one of its admins)",
+    request_body = CreateSiteRequest,
+    responses((status = 201, description = "Site created; seq is that of the SiteCreated event", body = SeqResponse), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 409, description = "site_exists", body = ErrorBody), (status = 422, body = ErrorBody)),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn create_site() {}
+
+#[utoipa::path(get, path = "/api/sites/{site}", tag = "sites", summary = "Site head, packs and the caller's roles",
+    params(("site" = String, Path, description = "Site id")),
+    responses((status = 200, body = SiteView), ReadErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn site_info() {}
+
+#[utoipa::path(get, path = "/api/sites/{site}/permits", tag = "permits", summary = "List permits",
+    params(("site" = String, Path, description = "Site id")),
+    responses((status = 200, body = Vec<PermitView>), ReadErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn list_permits() {}
+
+#[utoipa::path(post, path = "/api/sites/{site}/permits", tag = "permits", summary = "Create a permit",
+    params(("site" = String, Path, description = "Site id")),
+    request_body = CreatePermitRequest,
+    responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn create_permit() {}
+
+#[utoipa::path(get, path = "/api/sites/{site}/permits/{permit}", tag = "permits", summary = "One permit",
+    params(("site" = String, Path, description = "Site id"), ("permit" = String, Path, description = "Permit id")),
+    responses((status = 200, body = PermitView), ReadErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn permit_info() {}
+
+#[utoipa::path(post, path = "/api/sites/{site}/permits/{permit}/transitions", tag = "permits", summary = "Transition a permit",
+    params(("site" = String, Path, description = "Site id"), ("permit" = String, Path, description = "Permit id")),
+    request_body = TransitionRequest,
+    responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn transition_permit() {}
+
+#[utoipa::path(post, path = "/api/sites/{site}/permits/{permit}/controls", tag = "permits", summary = "Confirm a control of a permit",
+    params(("site" = String, Path, description = "Site id"), ("permit" = String, Path, description = "Permit id")),
+    request_body = ConfirmControlRequest,
+    responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn confirm_control() {}
+
+#[utoipa::path(get, path = "/api/sites/{site}/events", tag = "audit", summary = "Events of the log, paged",
+    params(("site" = String, Path, description = "Site id"), ("from" = Option<i64>, Query, description = "First seq to return (default 0)"), ("limit" = Option<i64>, Query, description = "Page size, 1 to 500 (default 100)")),
+    responses((status = 200, body = Vec<EventView>), ReadErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn events() {}
+
+#[utoipa::path(get, path = "/api/sites/{site}/stream", tag = "audit", summary = "Live event stream (server-sent events)",
+    params(("site" = String, Path, description = "Site id"), ("from" = Option<i64>, Query, description = "Replay stored events with seq > from first")),
+    responses((status = 200, content_type = "text/event-stream", body = String, description = "Server-sent events. Each message has `id: <seq>`, `event: <kind>` and `data: <EventBody JSON>`. Event names are the event kinds: site_created, packs_activated, role_granted, role_revoked, area_closed, area_reopened, permit_created, permit_transitioned, control_confirmed, ticked, check_recorded; and `resync` (data {missed, last_seq}) after which the stream closes and the client reconnects with from=<last_seq>."), ReadErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn stream() {}
+
+#[utoipa::path(get, path = "/api/sites/{site}/verify", tag = "audit", summary = "Verify the hash chain of the log",
+    params(("site" = String, Path, description = "Site id")),
+    responses((status = 200, body = VerifyView), (status = 409, description = "chain_broken; the body also carries the offending seq", body = ChainBrokenBody), ReadErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn verify() {}
+
+#[utoipa::path(get, path = "/api/sites/{site}/verdict-map", tag = "verdicts", summary = "Advisory decision for every space of the site model",
+    params(("site" = String, Path, description = "Site id"), ("work_type" = String, Query, description = "Work type id"), ("start" = String, Query, description = "RFC 3339 timestamp with Z"), ("end" = Option<String>, Query, description = "RFC 3339 timestamp with Z")),
+    responses((status = 200, body = Vec<SpaceVerdict>), ReadErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn verdict_map() {}
+
+#[utoipa::path(post, path = "/api/sites/{site}/areas", tag = "areas", summary = "Close an area",
+    params(("site" = String, Path, description = "Site id")),
+    request_body = CloseAreaRequest,
+    responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn close_area() {}
+
+#[utoipa::path(delete, path = "/api/sites/{site}/areas/{area}", tag = "areas", summary = "Reopen an area",
+    params(("site" = String, Path, description = "Site id"), ("area" = String, Path, description = "Area (activity) id")),
+    responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn reopen_area() {}
+
+#[utoipa::path(post, path = "/api/sites/{site}/roles", tag = "roles", summary = "Grant a role to an actor",
+    params(("site" = String, Path, description = "Site id")),
+    request_body = GrantRoleRequest,
+    responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn grant_role() {}
+
+#[utoipa::path(delete, path = "/api/sites/{site}/roles/{actor}/{role}", tag = "roles", summary = "Revoke a role from an actor",
+    params(("site" = String, Path, description = "Site id"), ("actor" = String, Path, description = "Actor id"), ("role" = String, Path, description = "Role id")),
+    responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn revoke_role() {}
+
+#[utoipa::path(post, path = "/api/sites/{site}/packs/activate", tag = "packs", summary = "Activate rule packs",
+    params(("site" = String, Path, description = "Site id")),
+    request_body = ActivatePacksRequest,
+    responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn activate_packs() {}
+
+#[utoipa::path(post, path = "/api/sites/{site}/checks", tag = "checks", summary = "Record an explicit check",
+    params(("site" = String, Path, description = "Site id")),
+    request_body = CheckRequest,
+    responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn check() {}

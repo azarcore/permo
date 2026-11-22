@@ -16,29 +16,38 @@ use permo_spatial::Shape;
 use permo_store::VerifyReport;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use utoipa::ToSchema;
 
 use crate::actor::Recorded;
 use crate::error::ApiError;
 
 /// `POST /api/sites`. The caller must be one of `admins`.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreateSiteRequest {
+    #[schema(value_type = String)]
     pub site: SiteId,
     pub site_model_toml: String,
     pub vocabulary_toml: String,
+    #[schema(value_type = Vec<crate::openapi::PackPin>)]
     pub packs: Vec<PackPin>,
+    #[schema(value_type = Vec<String>)]
     pub admins: Vec<ActorId>,
 }
 
 /// `POST /api/sites/{site}/permits`.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreatePermitRequest {
+    #[schema(value_type = String)]
     pub permit: PermitId,
     pub permit_type: String,
+    #[schema(value_type = String)]
     pub holder: ActorId,
+    /// A shape; JSON object discriminated by its `type` field.
+    #[schema(value_type = Object)]
     pub volume: Shape,
+    #[schema(value_type = crate::openapi::Window)]
     pub window: WindowDto,
 }
 
@@ -55,9 +64,11 @@ impl CreatePermitRequest {
 }
 
 /// `POST /api/sites/{site}/permits/{permit}/transitions`.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TransitionRequest {
+    /// A permit transition; JSON object discriminated by its `name` field.
+    #[schema(value_type = Object)]
     pub transition: TransitionDto,
 }
 
@@ -71,9 +82,10 @@ impl TransitionRequest {
 }
 
 /// `POST /api/sites/{site}/permits/{permit}/controls`.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConfirmControlRequest {
+    #[schema(value_type = String)]
     pub control: ControlKindId,
 }
 
@@ -87,12 +99,16 @@ impl ConfirmControlRequest {
 }
 
 /// `POST /api/sites/{site}/areas`.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CloseAreaRequest {
+    #[schema(value_type = String)]
     pub area: ActivityId,
     pub label: String,
+    /// A shape; JSON object discriminated by its `type` field.
+    #[schema(value_type = Object)]
     pub volume: Shape,
+    #[schema(value_type = crate::openapi::Window)]
     pub window: WindowDto,
 }
 
@@ -108,10 +124,12 @@ impl CloseAreaRequest {
 }
 
 /// `POST /api/sites/{site}/roles`. `actor` is the grantee, never the caller.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GrantRoleRequest {
+    #[schema(value_type = String)]
     pub actor: ActorId,
+    #[schema(value_type = String)]
     pub role: RoleId,
 }
 
@@ -125,9 +143,10 @@ impl GrantRoleRequest {
 }
 
 /// `POST /api/sites/{site}/packs/activate`.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ActivatePacksRequest {
+    #[schema(value_type = Vec<crate::openapi::PackPin>)]
     pub packs: Vec<PackPin>,
 }
 
@@ -138,11 +157,15 @@ impl ActivatePacksRequest {
 }
 
 /// `POST /api/sites/{site}/checks`: an explicit, recorded check.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CheckRequest {
+    #[schema(value_type = String)]
     pub work_type: WorkTypeId,
+    /// A shape; JSON object discriminated by its `type` field.
+    #[schema(value_type = Object)]
     pub volume: Shape,
+    #[schema(value_type = crate::openapi::Window)]
     pub window: WindowDto,
 }
 
@@ -171,25 +194,35 @@ pub fn recorded_view(recorded: &Recorded) -> Result<Value, ApiError> {
 }
 
 /// One control of a permit with its confirmation evidence.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct ControlView {
     pub kind: String,
+    #[schema(value_type = Option<String>)]
     pub confirmed_by: Option<ActorId>,
+    #[schema(value_type = Option<String>, format = DateTime)]
     pub valid_until: Option<Timestamp>,
 }
 
 /// `GET /permits` and `GET /permits/{permit}`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct PermitView {
+    #[schema(value_type = String)]
     pub id: PermitId,
     pub permit_type: String,
+    #[schema(value_type = String)]
     pub work_type: WorkTypeId,
+    #[schema(value_type = String)]
     pub holder: ActorId,
     /// `permo_events::state_name`.
     pub state: &'static str,
+    #[schema(value_type = crate::openapi::Window)]
     pub window: WindowDto,
+    /// A shape; JSON object discriminated by its `type` field.
+    #[schema(value_type = Object)]
     pub volume: Shape,
     pub controls: Vec<ControlView>,
+    /// A decision; JSON object discriminated by its `kind` field.
+    #[schema(value_type = Option<Object>)]
     pub last_decision: Option<DecisionDto>,
 }
 
@@ -218,36 +251,45 @@ impl From<&Permit> for PermitView {
 }
 
 /// `GET /api/sites/{site}`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct SiteView {
+    #[schema(value_type = String)]
     pub site: SiteId,
     pub seq: i64,
+    #[schema(value_type = Vec<crate::openapi::PackPin>)]
     pub packs: Vec<PackPin>,
     pub roles_of_caller: Vec<String>,
 }
 
 /// One row of `GET /api/sites`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct SiteListItem {
+    #[schema(value_type = String)]
     pub site: SiteId,
     pub roles_of_caller: Vec<String>,
 }
 
 /// One row of `GET /events`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct EventView {
     pub seq: i64,
     pub kind: String,
+    #[schema(value_type = String, format = DateTime)]
     pub recorded_at: Timestamp,
     pub hash: String,
+    /// An event body; JSON object discriminated by its `kind` field.
+    #[schema(value_type = Object)]
     pub event: Value,
 }
 
 /// One space of `GET /verdict-map`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct SpaceVerdict {
+    #[schema(value_type = String)]
     pub space: SpaceId,
     pub name: String,
+    /// A decision; JSON object discriminated by its `kind` field.
+    #[schema(value_type = Object)]
     pub decision: DecisionDto,
 }
 
@@ -305,7 +347,7 @@ impl VerdictMapQuery {
 }
 
 /// `GET /verify`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct VerifyView {
     pub events: usize,
     pub head_seq: i64,

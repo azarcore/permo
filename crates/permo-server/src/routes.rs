@@ -1,5 +1,6 @@
 //! The HTTP API: router, tower layers and server lifecycle.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,7 +9,7 @@ use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, Path, Query
 use axum::http::request::Parts;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{MethodRouter, delete, get, post};
 use axum::{Json, Router};
 use permo_core::{ActivityId, ActorId, Clock, PermitId, RoleId, SiteId, SystemClock};
 use permo_events::dto::DecisionDto;
@@ -150,6 +151,141 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for ApiQuery<T> {
     }
 }
 
+/// One registered route: HTTP method and path pattern (`{name}` segments).
+#[derive(Clone, Copy, Debug)]
+pub struct Route {
+    pub method: &'static str,
+    pub path: &'static str,
+}
+
+/// Every route of the API. The router is built from this table (see
+/// [`handler_of`]) and the OpenAPI document must cover exactly these
+/// routes; both are tested against it.
+pub const ROUTES: &[Route] = &[
+    Route {
+        method: "GET",
+        path: "/api/health",
+    },
+    Route {
+        method: "POST",
+        path: "/api/auth/token",
+    },
+    Route {
+        method: "GET",
+        path: "/api/whoami",
+    },
+    Route {
+        method: "GET",
+        path: "/api/openapi.json",
+    },
+    Route {
+        method: "GET",
+        path: "/api/sites",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sites",
+    },
+    Route {
+        method: "GET",
+        path: "/api/sites/{site}",
+    },
+    Route {
+        method: "GET",
+        path: "/api/sites/{site}/permits",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sites/{site}/permits",
+    },
+    Route {
+        method: "GET",
+        path: "/api/sites/{site}/permits/{permit}",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sites/{site}/permits/{permit}/transitions",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sites/{site}/permits/{permit}/controls",
+    },
+    Route {
+        method: "GET",
+        path: "/api/sites/{site}/events",
+    },
+    Route {
+        method: "GET",
+        path: "/api/sites/{site}/stream",
+    },
+    Route {
+        method: "GET",
+        path: "/api/sites/{site}/verify",
+    },
+    Route {
+        method: "GET",
+        path: "/api/sites/{site}/verdict-map",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sites/{site}/areas",
+    },
+    Route {
+        method: "DELETE",
+        path: "/api/sites/{site}/areas/{area}",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sites/{site}/roles",
+    },
+    Route {
+        method: "DELETE",
+        path: "/api/sites/{site}/roles/{actor}/{role}",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sites/{site}/packs/activate",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sites/{site}/checks",
+    },
+];
+
+/// The handler of a [`ROUTES`] entry; `None` only for a table entry without
+/// a handler (a bug caught by the `every_route_has_a_handler` test).
+pub fn handler_of(route: &Route) -> Option<MethodRouter<AppState>> {
+    Some(match (route.method, route.path) {
+        ("GET", "/api/health") => get(health),
+        ("POST", "/api/auth/token") => post(issue_token),
+        ("GET", "/api/whoami") => get(whoami),
+        ("GET", "/api/openapi.json") => get(openapi_json),
+        ("GET", "/api/sites") => get(list_sites),
+        ("POST", "/api/sites") => post(create_site),
+        ("GET", "/api/sites/{site}") => get(site_info),
+        ("GET", "/api/sites/{site}/permits") => get(list_permits),
+        ("POST", "/api/sites/{site}/permits") => post(create_permit),
+        ("GET", "/api/sites/{site}/permits/{permit}") => get(permit_info),
+        ("POST", "/api/sites/{site}/permits/{permit}/transitions") => post(transition_permit),
+        ("POST", "/api/sites/{site}/permits/{permit}/controls") => post(confirm_control),
+        ("GET", "/api/sites/{site}/events") => get(events),
+        ("GET", "/api/sites/{site}/stream") => get(crate::stream::stream),
+        ("GET", "/api/sites/{site}/verify") => get(verify),
+        ("GET", "/api/sites/{site}/verdict-map") => get(verdict_map),
+        ("POST", "/api/sites/{site}/areas") => post(close_area),
+        ("DELETE", "/api/sites/{site}/areas/{area}") => delete(reopen_area),
+        ("POST", "/api/sites/{site}/roles") => post(grant_role),
+        ("DELETE", "/api/sites/{site}/roles/{actor}/{role}") => delete(revoke_role),
+        ("POST", "/api/sites/{site}/packs/activate") => post(activate_packs),
+        ("POST", "/api/sites/{site}/checks") => post(check),
+        _ => return None,
+    })
+}
+
+async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
+    Json(<crate::openapi::ApiDoc as utoipa::OpenApi>::openapi())
+}
+
 /// The API router with its tower layers (outermost first): tracing (method
 /// and path only — no headers or bodies), JSON error bodies for responses
 /// the layers and the router produce themselves, the request timeout and
@@ -157,38 +293,22 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for ApiQuery<T> {
 pub fn router(state: AppState) -> Router {
     let timeout = Duration::from_secs(state.config.request_timeout_secs);
     let max_body = state.config.max_body_bytes;
-    Router::new()
-        .route("/api/health", get(health))
-        .route("/api/auth/token", post(issue_token))
-        .route("/api/whoami", get(whoami))
-        .route("/api/sites", get(list_sites).post(create_site))
-        .route("/api/sites/{site}", get(site_info))
-        .route("/api/sites/{site}/permits/{permit}", get(permit_info))
-        .route("/api/sites/{site}/events", get(events))
-        .route("/api/sites/{site}/stream", get(crate::stream::stream))
-        .route("/api/sites/{site}/verify", get(verify))
-        .route("/api/sites/{site}/verdict-map", get(verdict_map))
-        .route(
-            "/api/sites/{site}/permits",
-            get(list_permits).post(create_permit),
-        )
-        .route(
-            "/api/sites/{site}/permits/{permit}/transitions",
-            post(transition_permit),
-        )
-        .route(
-            "/api/sites/{site}/permits/{permit}/controls",
-            post(confirm_control),
-        )
-        .route("/api/sites/{site}/areas", post(close_area))
-        .route("/api/sites/{site}/areas/{area}", delete(reopen_area))
-        .route("/api/sites/{site}/roles", post(grant_role))
-        .route(
-            "/api/sites/{site}/roles/{actor}/{role}",
-            delete(revoke_role),
-        )
-        .route("/api/sites/{site}/packs/activate", post(activate_packs))
-        .route("/api/sites/{site}/checks", post(check))
+    let mut by_path: BTreeMap<&'static str, MethodRouter<AppState>> = BTreeMap::new();
+    for route in ROUTES {
+        let Some(handler) = handler_of(route) else {
+            continue;
+        };
+        let merged = match by_path.remove(route.path) {
+            Some(existing) => existing.merge(handler),
+            None => handler,
+        };
+        by_path.insert(route.path, merged);
+    }
+    by_path
+        .into_iter()
+        .fold(Router::new(), |router, (path, handler)| {
+            router.route(path, handler)
+        })
         .fallback(not_found)
         .with_state(state)
         .layer(RequestBodyLimitLayer::new(max_body))
@@ -212,9 +332,9 @@ async fn not_found() -> ApiError {
     ApiError::NotFound
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
-struct TokenRequest {
+pub(crate) struct TokenRequest {
     username: String,
     password: String,
     label: String,
@@ -690,8 +810,20 @@ async fn shutdown_signal() {
 
 #[cfg(test)]
 mod tests {
-    use super::strict_mismatch;
+    use super::{ROUTES, handler_of, strict_mismatch};
     use serde_json::json;
+
+    #[test]
+    fn every_route_has_a_handler() {
+        for route in ROUTES {
+            assert!(
+                handler_of(route).is_some(),
+                "{} {}",
+                route.method,
+                route.path
+            );
+        }
+    }
 
     #[test]
     fn strict_mismatch_paths() {

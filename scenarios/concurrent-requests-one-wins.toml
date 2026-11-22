@@ -1,0 +1,79 @@
+# Spec §13 case 3: two conflicting requests; the first approval wins and the
+# second is blocked by it.
+[scenario]
+name = "concurrent requests: one wins"
+site = "sites/demo-building.toml"
+packs = ["../packs/facility-maintenance"]
+vocabulary = "../packs/_vocabulary/hazards.toml"
+start = "2026-11-23T07:00:00Z"
+
+[[actor]]
+id = "alice"
+roles = ["requester"]
+
+[[actor]]
+id = "carol"
+roles = ["requester"]
+
+[[actor]]
+id = "bob"
+roles = ["area-authority"]
+
+[[step]]
+action = "create_permit"
+permit = "HOT"
+permit_type = "facility-maintenance/hot-work"
+holder = "alice"
+space = "L2-office"
+from = "2026-11-23T08:00:00Z"
+to = "2026-11-23T12:00:00Z"
+
+[[step]]
+action = "create_permit"
+permit = "GAS"
+permit_type = "facility-maintenance/gas-line-work"
+holder = "carol"
+space = "L2-plant-room"
+from = "2026-11-23T08:00:00Z"
+to = "2026-11-23T12:00:00Z"
+
+[[step]]
+action = "transition"
+permit = "HOT"
+transition = "request"
+actor = "alice"
+expect = "requested"
+
+[[step]]
+action = "transition"
+permit = "GAS"
+transition = "request"
+actor = "carol"
+expect = "requested"
+
+# Positive control: the first approval goes through.
+[[step]]
+at = "2026-11-23T07:30:00Z"
+action = "transition"
+permit = "HOT"
+transition = "approve"
+actor = "bob"
+expect = "approved"
+
+[[step]]
+action = "transition"
+permit = "GAS"
+transition = "approve"
+actor = "bob"
+expect = "error:Blocked"
+expect_reason = "hazard:flammable-atmosphere"
+
+[[step]]
+action = "expect_state"
+permit = "GAS"
+state = "requested"
+
+[[step]]
+action = "expect_state"
+permit = "HOT"
+state = "approved"

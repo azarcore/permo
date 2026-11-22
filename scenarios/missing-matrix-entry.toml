@@ -1,0 +1,16 @@
+# Spec §13 case 8: a pack with a missing matrix pair must never decide; the
+# loader rejects it with a validation error naming matrix.toml.
+[scenario]
+name = "missing matrix entry"
+site = "sites/demo-building.toml"
+packs = ["packs/broken-matrix"]
+vocabulary = "../packs/_vocabulary/hazards.toml"
+start = "2026-11-23T07:00:00Z"
+
+[[step]]
+action = "check"
+work_type = "broken-matrix/hot-work"
+space = "L2-office"
+from = "2026-11-23T08:00:00Z"
+to = "2026-11-23T10:00:00Z"
+expect = "green"

@@ -1,0 +1,150 @@
+# Spec §13 case 6: a second hot work nearby is conditional on a fire watch;
+# it cannot be issued until the fire watch is confirmed, and when the fire
+# watch confirmation expires the permit is suspended by the system.
+[scenario]
+name = "fire watch required for concurrent hot work"
+site = "sites/demo-building.toml"
+packs = ["../packs/facility-maintenance"]
+vocabulary = "../packs/_vocabulary/hazards.toml"
+start = "2026-11-23T07:00:00Z"
+
+[[actor]]
+id = "alice"
+roles = ["requester"]
+
+[[actor]]
+id = "bob"
+roles = ["area-authority"]
+
+[[actor]]
+id = "ivan"
+roles = ["issuer"]
+
+[[actor]]
+id = "fran"
+roles = ["fire-watch"]
+
+[[step]]
+action = "create_permit"
+permit = "HOT1"
+permit_type = "facility-maintenance/hot-work"
+holder = "alice"
+shape = { type = "box", min = { x = 20, y = 0, z = 4 }, max = { x = 28, y = 15, z = 8 } }
+from = "2026-11-23T08:00:00Z"
+to = "2026-11-23T18:00:00Z"
+
+[[step]]
+action = "transition"
+permit = "HOT1"
+transition = "request"
+actor = "alice"
+
+# Positive control: alone, the first hot work is plain green.
+[[step]]
+action = "transition"
+permit = "HOT1"
+transition = "approve"
+actor = "bob"
+expect = "approved"
+
+[[step]]
+at = "2026-11-23T08:00:00Z"
+action = "transition"
+permit = "HOT1"
+transition = "issue"
+actor = "ivan"
+expect = "active"
+
+[[step]]
+action = "check"
+work_type = "facility-maintenance/hot-work"
+shape = { type = "box", min = { x = 32, y = 0, z = 4 }, max = { x = 40, y = 15, z = 8 } }
+from = "2026-11-23T08:30:00Z"
+to = "2026-11-23T18:00:00Z"
+expect = "conditional"
+expect_reason = "matrix:conditional"
+
+[[step]]
+action = "create_permit"
+permit = "HOT2"
+permit_type = "facility-maintenance/hot-work"
+holder = "alice"
+shape = { type = "box", min = { x = 32, y = 0, z = 4 }, max = { x = 40, y = 15, z = 8 } }
+from = "2026-11-23T08:30:00Z"
+to = "2026-11-23T18:00:00Z"
+
+[[step]]
+action = "transition"
+permit = "HOT2"
+transition = "request"
+actor = "alice"
+
+[[step]]
+at = "2026-11-23T08:30:00Z"
+action = "transition"
+permit = "HOT2"
+transition = "approve"
+actor = "bob"
+expect = "approved"
+
+# The approval re-checks HOT1: it now needs a fire watch too.
+[[step]]
+action = "expect_state"
+permit = "HOT1"
+state = "suspended_system"
+
+[[step]]
+action = "transition"
+permit = "HOT2"
+transition = "issue"
+actor = "ivan"
+expect = "error:ControlsNotConfirmed"
+
+[[step]]
+at = "2026-11-23T09:00:00Z"
+action = "confirm_control"
+permit = "HOT2"
+control = "fire-watch"
+actor = "fran"
+expect = "ok"
+
+[[step]]
+action = "transition"
+permit = "HOT2"
+transition = "issue"
+actor = "ivan"
+expect = "active"
+
+[[step]]
+at = "2026-11-23T09:10:00Z"
+action = "confirm_control"
+permit = "HOT1"
+control = "fire-watch"
+actor = "fran"
+expect = "ok"
+
+[[step]]
+action = "transition"
+permit = "HOT1"
+transition = "resume"
+actor = "ivan"
+expect = "active"
+
+# HOT2's fire watch (confirmed 09:00, valid 240 min) expires at 13:00.
+[[step]]
+at = "2026-11-23T12:59:00Z"
+action = "expect_state"
+permit = "HOT2"
+state = "active"
+
+[[step]]
+at = "2026-11-23T13:00:00Z"
+action = "expect_state"
+permit = "HOT2"
+state = "suspended_system"
+
+# HOT1's fire watch (confirmed 09:10) is still valid.
+[[step]]
+action = "expect_state"
+permit = "HOT1"
+state = "active"

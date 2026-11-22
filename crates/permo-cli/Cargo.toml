@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[lib]
+name = "permo_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "permo"
 path = "src/main.rs"
@@ -17,3 +21,17 @@ unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"
 indexing_slicing = "warn"
+
+[dependencies]
+permo-core = { path = "../permo-core" }
+permo-spatial = { path = "../permo-spatial" }
+permo-pack = { path = "../permo-pack" }
+permo-runtime = { path = "../permo-runtime" }
+permo-mod-zones = { path = "../../modules/permo-mod-zones" }
+permo-mod-permits = { path = "../../modules/permo-mod-permits" }
+chrono = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }
+thiserror = { workspace = true }
+clap = { workspace = true }
+anyhow = { workspace = true }

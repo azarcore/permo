@@ -1,0 +1,106 @@
+# Test pack: copy of facility-maintenance with the
+# electrical-work / gas-line-work pair deliberately removed.
+
+[[rule]]
+a = "hot-work"
+b = "hot-work"
+verdict = "conditional"
+controls = [{ kind = "fire-watch" }]
+
+[[rule]]
+a = "hot-work"
+b = "electrical-work"
+verdict = "allowed"
+
+[[rule]]
+a = "hot-work"
+b = "gas-line-work"
+verdict = "forbidden"
+
+[[rule]]
+a = "hot-work"
+b = "confined-space-entry"
+verdict = "conditional"
+controls = [{ kind = "gas-test" }]
+
+[[rule]]
+a = "hot-work"
+b = "work-at-height"
+verdict = "allowed"
+
+[[rule]]
+a = "hot-work"
+b = "general-maintenance"
+verdict = "allowed"
+
+[[rule]]
+a = "electrical-work"
+b = "electrical-work"
+verdict = "allowed"
+
+[[rule]]
+a = "electrical-work"
+b = "confined-space-entry"
+verdict = "allowed"
+
+[[rule]]
+a = "electrical-work"
+b = "work-at-height"
+verdict = "allowed"
+
+[[rule]]
+a = "electrical-work"
+b = "general-maintenance"
+verdict = "allowed"
+
+[[rule]]
+a = "gas-line-work"
+b = "gas-line-work"
+verdict = "allowed"
+
+[[rule]]
+a = "gas-line-work"
+b = "confined-space-entry"
+verdict = "allowed"
+
+[[rule]]
+a = "gas-line-work"
+b = "work-at-height"
+verdict = "allowed"
+
+[[rule]]
+a = "gas-line-work"
+b = "general-maintenance"
+verdict = "allowed"
+
+[[rule]]
+a = "confined-space-entry"
+b = "confined-space-entry"
+verdict = "allowed"
+
+[[rule]]
+a = "confined-space-entry"
+b = "work-at-height"
+verdict = "allowed"
+
+[[rule]]
+a = "confined-space-entry"
+b = "general-maintenance"
+verdict = "allowed"
+
+[[rule]]
+a = "work-at-height"
+b = "work-at-height"
+verdict = "conditional"
+controls = [{ kind = "barrier-erected" }]
+
+[[rule]]
+a = "work-at-height"
+b = "general-maintenance"
+verdict = "conditional"
+controls = [{ kind = "barrier-erected" }]
+
+[[rule]]
+a = "general-maintenance"
+b = "general-maintenance"
+verdict = "allowed"

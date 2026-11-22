@@ -1,0 +1,19 @@
+[[role]]
+id = "requester"
+name = "Requester"
+
+[[role]]
+id = "area-authority"
+name = "Area authority"
+
+[[role]]
+id = "issuer"
+name = "Issuer"
+
+[[role]]
+id = "fire-watch"
+name = "Fire watch"
+
+[[role]]
+id = "gas-tester"
+name = "Gas tester"

@@ -1,0 +1,94 @@
+# Spec §13 case 5: resuming a suspended permit re-checks it; an area closed
+# while it was suspended blocks the resume.
+[scenario]
+name = "suspended permit is re-checked on resume"
+site = "sites/demo-building.toml"
+packs = ["../packs/facility-maintenance"]
+vocabulary = "../packs/_vocabulary/hazards.toml"
+start = "2026-11-23T07:00:00Z"
+
+[[actor]]
+id = "alice"
+roles = ["requester"]
+
+[[actor]]
+id = "bob"
+roles = ["area-authority"]
+
+[[actor]]
+id = "ivan"
+roles = ["issuer"]
+
+[[step]]
+action = "create_permit"
+permit = "HOT"
+permit_type = "facility-maintenance/hot-work"
+holder = "alice"
+space = "L2-office"
+from = "2026-11-23T08:00:00Z"
+to = "2026-11-23T16:00:00Z"
+
+[[step]]
+action = "transition"
+permit = "HOT"
+transition = "request"
+actor = "alice"
+
+[[step]]
+action = "transition"
+permit = "HOT"
+transition = "approve"
+actor = "bob"
+
+[[step]]
+at = "2026-11-23T08:00:00Z"
+action = "transition"
+permit = "HOT"
+transition = "issue"
+actor = "ivan"
+expect = "active"
+
+[[step]]
+at = "2026-11-23T09:00:00Z"
+action = "transition"
+permit = "HOT"
+transition = "suspend"
+reason = "smell of gas reported"
+actor = "bob"
+expect = "suspended"
+
+[[step]]
+at = "2026-11-23T09:05:00Z"
+action = "close_area"
+area = "gas-leak-investigation"
+space = "L2-office"
+from = "2026-11-23T09:05:00Z"
+expect = "ok"
+
+[[step]]
+action = "expect_state"
+permit = "HOT"
+state = "suspended"
+
+[[step]]
+at = "2026-11-23T10:00:00Z"
+action = "transition"
+permit = "HOT"
+transition = "resume"
+actor = "ivan"
+expect = "error:Blocked"
+expect_reason = "area-closed"
+
+[[step]]
+at = "2026-11-23T11:00:00Z"
+action = "reopen_area"
+area = "gas-leak-investigation"
+expect = "ok"
+
+# Positive control: with the area reopened the resume succeeds.
+[[step]]
+action = "transition"
+permit = "HOT"
+transition = "resume"
+actor = "ivan"
+expect = "active"

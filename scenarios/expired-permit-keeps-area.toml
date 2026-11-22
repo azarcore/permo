@@ -1,0 +1,109 @@
+# Spec §13 case 4: when a permit's window ends it expires, but its activity
+# keeps blocking conflicting work until the permit is closed.
+[scenario]
+name = "expired permit keeps its area"
+site = "sites/demo-building.toml"
+packs = ["../packs/facility-maintenance"]
+vocabulary = "../packs/_vocabulary/hazards.toml"
+start = "2026-11-23T07:00:00Z"
+
+[[actor]]
+id = "alice"
+roles = ["requester"]
+
+[[actor]]
+id = "bob"
+roles = ["area-authority"]
+
+[[actor]]
+id = "ivan"
+roles = ["issuer"]
+
+[[step]]
+action = "create_permit"
+permit = "GAS"
+permit_type = "facility-maintenance/gas-line-work"
+holder = "alice"
+space = "L2-plant-room"
+from = "2026-11-23T08:00:00Z"
+to = "2026-11-23T10:00:00Z"
+
+[[step]]
+action = "transition"
+permit = "GAS"
+transition = "request"
+actor = "alice"
+
+[[step]]
+action = "transition"
+permit = "GAS"
+transition = "approve"
+actor = "bob"
+
+[[step]]
+at = "2026-11-23T08:00:00Z"
+action = "transition"
+permit = "GAS"
+transition = "issue"
+actor = "ivan"
+expect = "active"
+
+[[step]]
+at = "2026-11-23T09:59:00Z"
+action = "expect_state"
+permit = "GAS"
+state = "active"
+
+[[step]]
+at = "2026-11-23T10:00:00Z"
+action = "expect_state"
+permit = "GAS"
+state = "expired"
+
+[[step]]
+action = "create_permit"
+permit = "HOT"
+permit_type = "facility-maintenance/hot-work"
+holder = "alice"
+space = "L2-office"
+from = "2026-11-23T10:30:00Z"
+to = "2026-11-23T14:00:00Z"
+
+[[step]]
+action = "transition"
+permit = "HOT"
+transition = "request"
+actor = "alice"
+
+[[step]]
+at = "2026-11-23T10:30:00Z"
+action = "transition"
+permit = "HOT"
+transition = "approve"
+actor = "bob"
+expect = "error:Blocked"
+expect_reason = "hazard:flammable-atmosphere"
+
+# An expired permit cannot be re-issued.
+[[step]]
+action = "transition"
+permit = "GAS"
+transition = "issue"
+actor = "ivan"
+expect = "error:InvalidTransition"
+
+[[step]]
+at = "2026-11-23T11:00:00Z"
+action = "transition"
+permit = "GAS"
+transition = "close"
+actor = "bob"
+expect = "closed"
+
+# Positive control: once closed, the area is free.
+[[step]]
+action = "transition"
+permit = "HOT"
+transition = "approve"
+actor = "bob"
+expect = "approved"

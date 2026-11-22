@@ -1,0 +1,72 @@
+# Spec §13 case 1: active gas-line work creates a flammable atmosphere that
+# blocks hot work within 15 m on the same level, but not 45 m away.
+[scenario]
+name = "gas leak blocks hot work"
+site = "sites/demo-building.toml"
+packs = ["../packs/facility-maintenance"]
+vocabulary = "../packs/_vocabulary/hazards.toml"
+start = "2026-11-23T07:00:00Z"
+
+[[actor]]
+id = "alice"
+roles = ["requester"]
+
+[[actor]]
+id = "bob"
+roles = ["area-authority"]
+
+[[actor]]
+id = "ivan"
+roles = ["issuer"]
+
+[[step]]
+action = "create_permit"
+permit = "GAS"
+permit_type = "facility-maintenance/gas-line-work"
+holder = "alice"
+space = "L2-plant-room"
+from = "2026-11-23T08:00:00Z"
+to = "2026-11-23T16:00:00Z"
+expect = "ok"
+
+[[step]]
+action = "transition"
+permit = "GAS"
+transition = "request"
+actor = "alice"
+expect = "requested"
+
+[[step]]
+action = "transition"
+permit = "GAS"
+transition = "approve"
+actor = "bob"
+expect = "approved"
+
+[[step]]
+at = "2026-11-23T08:00:00Z"
+action = "transition"
+permit = "GAS"
+transition = "issue"
+actor = "ivan"
+expect = "active"
+
+# L2-office starts 10 m from the plant room: inside the 15 m flammable reach.
+[[step]]
+at = "2026-11-23T09:00:00Z"
+action = "check"
+work_type = "facility-maintenance/hot-work"
+space = "L2-office"
+from = "2026-11-23T09:00:00Z"
+to = "2026-11-23T11:00:00Z"
+expect = "red"
+expect_reason = "hazard:flammable-atmosphere"
+
+# Positive control: 45 m from the plant room on the same level.
+[[step]]
+action = "check"
+work_type = "facility-maintenance/hot-work"
+shape = { type = "box", min = { x = 55, y = 0, z = 4 }, max = { x = 58, y = 5, z = 8 } }
+from = "2026-11-23T09:00:00Z"
+to = "2026-11-23T11:00:00Z"
+expect = "green"

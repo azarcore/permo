@@ -1,0 +1,92 @@
+# Spec §13 case 7: closing an area over an active permit suspends it (by the
+# system); after reopening, a human resume succeeds.
+[scenario]
+name = "area closure suspends active permits"
+site = "sites/demo-building.toml"
+packs = ["../packs/facility-maintenance"]
+vocabulary = "../packs/_vocabulary/hazards.toml"
+start = "2026-11-23T07:00:00Z"
+
+[[actor]]
+id = "alice"
+roles = ["requester"]
+
+[[actor]]
+id = "bob"
+roles = ["area-authority"]
+
+[[actor]]
+id = "ivan"
+roles = ["issuer"]
+
+[[step]]
+action = "create_permit"
+permit = "MAINT"
+permit_type = "facility-maintenance/general-maintenance"
+holder = "alice"
+space = "L2-office"
+from = "2026-11-23T08:00:00Z"
+to = "2026-11-23T16:00:00Z"
+
+[[step]]
+action = "transition"
+permit = "MAINT"
+transition = "request"
+actor = "alice"
+
+[[step]]
+action = "transition"
+permit = "MAINT"
+transition = "approve"
+actor = "bob"
+
+[[step]]
+at = "2026-11-23T08:00:00Z"
+action = "transition"
+permit = "MAINT"
+transition = "issue"
+actor = "ivan"
+expect = "active"
+
+[[step]]
+at = "2026-11-23T09:00:00Z"
+action = "close_area"
+area = "office-closure"
+space = "L2-office"
+from = "2026-11-23T09:00:00Z"
+to = "2026-11-23T12:00:00Z"
+expect = "ok"
+
+[[step]]
+action = "expect_state"
+permit = "MAINT"
+state = "suspended_system"
+expect_reason = "area-closed"
+
+[[step]]
+action = "transition"
+permit = "MAINT"
+transition = "resume"
+actor = "ivan"
+expect = "error:Blocked"
+expect_reason = "area-closed"
+
+[[step]]
+at = "2026-11-23T10:00:00Z"
+action = "reopen_area"
+area = "office-closure"
+expect = "ok"
+
+# System suspension is not lifted automatically.
+[[step]]
+action = "expect_state"
+permit = "MAINT"
+state = "suspended_system"
+
+# Positive control: a human resume now succeeds.
+[[step]]
+action = "transition"
+permit = "MAINT"
+transition = "resume"
+actor = "ivan"
+expect = "active"

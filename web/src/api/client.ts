@@ -151,3 +151,4 @@ export type TokenResponse = Schemas["TokenResponse"];
 export type WhoamiResponse = Schemas["WhoamiResponse"];
 export type SiteListItem = Schemas["SiteListItem"];
 export type SiteView = Schemas["SiteView"];
+export type SigningTicketResponse = Schemas["SigningTicketResponse"];

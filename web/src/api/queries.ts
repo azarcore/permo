@@ -24,6 +24,7 @@ export type PermitView = Omit<Schemas["PermitView"], "volume" | "last_decision">
 export type SpaceVerdict = Omit<Schemas["SpaceVerdict"], "decision"> & { decision: Decision };
 export type MemberView = Schemas["MemberView"];
 export type OverrideReportRow = Schemas["OverrideReportRow"];
+export type StatementView = Schemas["StatementView"];
 export type Verdict = Decision["verdict"];
 
 /** The time selector's "now": resolved to the clock when the map is fetched. */
@@ -102,6 +103,18 @@ export function useOverrides(s: string) {
   return useQuery({
     queryKey: keys.overrides(s),
     queryFn: ({ signal }) => get<OverrideReportRow[]>(`${site(s)}/overrides`, { signal }),
+  });
+}
+
+/**
+ * The statement each signed action names (pack changes invalidate it via
+ * the live stream). Not cached across mounts: the signing dialog shows text
+ * fetched after it opened.
+ */
+export function useStatements(s: string) {
+  return useQuery({
+    queryKey: keys.statements(s),
+    queryFn: ({ signal }) => get<StatementView[]>(`${site(s)}/statements`, { signal }),
   });
 }
 

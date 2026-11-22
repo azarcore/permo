@@ -20,6 +20,8 @@ export const keys = {
   members: (site: string) => ["members", site] as const,
   areas: (site: string) => ["areas", site] as const,
   overrides: (site: string) => ["overrides", site] as const,
+  /** The statements a signature names, from the site's active packs. */
+  statements: (site: string) => ["statements", site] as const,
   permits: (site: string) => ["permits", site] as const,
   permit: (site: string, permit: string) => ["permits", site, permit] as const,
   /** Without `params`: every verdict map of the site (for invalidation). */

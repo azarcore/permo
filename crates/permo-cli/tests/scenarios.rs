@@ -149,6 +149,23 @@ async fn sr_aud_005_all_scenarios_record_and_replay(pool: sqlx::PgPool) {
                 }
             }
         }
+        // Every signable command was signed with the active statement, so
+        // none was recorded as `SignatureRequired`/`StatementMismatch`.
+        let mut signed = 0;
+        for e in &events[1..] {
+            let signature = match decode(&e.payload).unwrap() {
+                EventBody::PermitTransitioned { signature, .. }
+                | EventBody::ControlConfirmed { signature, .. }
+                | EventBody::PacksActivated { signature, .. } => signature,
+                _ => continue,
+            };
+            let sig = signature.unwrap_or_else(|| panic!("{stem}: unsigned {}", e.payload));
+            assert_eq!(sig.statement_hash.len(), 64, "{stem}: {sig:?}");
+            assert!(!e.payload.contains("SignatureRequired"), "{stem}");
+            assert!(!e.payload.contains("StatementMismatch"), "{stem}");
+            signed += 1;
+        }
+        assert!(signed > 0, "{stem}: no signed events");
         let EventBody::SiteCreated { admins, .. } = decode(&events[0].payload).unwrap() else {
             panic!("{stem}: first event");
         };

@@ -12,16 +12,20 @@ use permo_core::{
 use permo_mod_permits::{ActorContext, PermitError, Transition};
 use permo_mod_zones::{SiteModel, ZonesError};
 use permo_pack::{
-    Pack, PackError, PackSet, PackSources, Vocabulary, load_pack_from_sources,
-    load_vocabulary_from_str,
+    Pack, PackError, PackSet, PackSources, SignableAction, Vocabulary, load_pack_from_sources,
+    load_vocabulary_from_str, statement_hash,
 };
 use permo_runtime::{RuntimeError, SiteRuntime};
 use permo_spatial::Shape;
 
 use crate::body::EventBody;
-use crate::command::{Command, CommandEnvelope, CommandRejected, MAX_UNION_DEPTH};
+use crate::command::{
+    Command, CommandEnvelope, CommandRejected, MAX_UNION_DEPTH, REAUTHENTICATION_WINDOW_SECS,
+    SignatureInput,
+};
 use crate::dto::{
-    DecisionDto, OutcomeDto, PackPin, RecheckDto, TransitionDto, WindowDto, error_name, state_name,
+    DecisionDto, OutcomeDto, PackPin, RecheckDto, SignatureDto, TransitionDto, WindowDto,
+    error_name, state_name,
 };
 use crate::encode::{EncodeError, decode, encode};
 use crate::hash::content_hash;
@@ -339,6 +343,9 @@ fn check_window(window: &TimeWindow) -> Result<(), CommandRejected> {
 /// §15.8). `CreatePermit` and `CloseArea` volumes must fully validate.
 fn validate_input(env: &CommandEnvelope) -> Result<(), CommandRejected> {
     check_time("command time", env.now)?;
+    if let Some(sig) = env.command.signature() {
+        check_time("re-authentication time", sig.reauthenticated_at)?;
+    }
     match &env.command {
         Command::Check { volume, window, .. } => {
             check_recordable_volume(volume)?;
@@ -349,7 +356,7 @@ fn validate_input(env: &CommandEnvelope) -> Result<(), CommandRejected> {
             check_volume(volume)?;
             check_window(window)
         }
-        Command::ActivatePacks { packs } if packs.is_empty() => Err(invalid("no packs")),
+        Command::ActivatePacks { packs, .. } if packs.is_empty() => Err(invalid("no packs")),
         _ => Ok(()),
     }
 }
@@ -372,13 +379,21 @@ fn ensure_recordable(body: &EventBody) -> Result<(), CommandRejected> {
 /// Rebuilds the command that produced `body` (event `seq`).
 fn envelope_of(body: &EventBody, seq: i64) -> Result<CommandEnvelope, ReplayError> {
     let actor = |by: &str| Some(ActorId::new(by));
+    let sig = |s: &Option<SignatureDto>| s.as_ref().map(SignatureInput::from);
     let (actor, now, command) = match body {
         EventBody::SiteCreated { .. } => return Err(ReplayError::UnexpectedSiteCreated { seq }),
-        EventBody::PacksActivated { by, packs, now, .. } => (
+        EventBody::PacksActivated {
+            by,
+            packs,
+            now,
+            signature,
+            ..
+        } => (
             actor(by),
             *now,
             Command::ActivatePacks {
                 packs: packs.clone(),
+                signature: sig(signature),
             },
         ),
         EventBody::RoleGranted {
@@ -459,6 +474,7 @@ fn envelope_of(body: &EventBody, seq: i64) -> Result<CommandEnvelope, ReplayErro
             permit,
             transition,
             now,
+            signature,
             ..
         } => (
             actor(by),
@@ -466,6 +482,7 @@ fn envelope_of(body: &EventBody, seq: i64) -> Result<CommandEnvelope, ReplayErro
             Command::Transition {
                 permit: PermitId::new(permit.clone()),
                 transition: Transition::from(transition),
+                signature: sig(signature),
             },
         ),
         EventBody::ControlConfirmed {
@@ -473,6 +490,7 @@ fn envelope_of(body: &EventBody, seq: i64) -> Result<CommandEnvelope, ReplayErro
             permit,
             control,
             now,
+            signature,
             ..
         } => (
             actor(by),
@@ -480,6 +498,7 @@ fn envelope_of(body: &EventBody, seq: i64) -> Result<CommandEnvelope, ReplayErro
             Command::ConfirmControl {
                 permit: PermitId::new(permit.clone()),
                 control: ControlKindId::new(control.clone()),
+                signature: sig(signature),
             },
         ),
         EventBody::Ticked { now, .. } => (None, *now, Command::Tick),
@@ -623,7 +642,7 @@ impl SiteState {
                 // outcome (`Forbidden`) does not depend on the sources, and
                 // the store loads no pins from forbidden activations.
                 let loaded = match &command {
-                    Command::ActivatePacks { packs }
+                    Command::ActivatePacks { packs, .. }
                         if !replaying || self.roles.has(&by, SITE_ADMIN) =>
                     {
                         Some(
@@ -679,6 +698,45 @@ impl SiteState {
             .iter()
             .map(RecheckDto::from)
             .collect()
+    }
+
+    /// Why the signature of a signable command is not valid, `None` if it
+    /// is: it must be present (`SignatureRequired`), name exactly the active
+    /// packs' statement for `action` by id, version and text hash
+    /// (`StatementMismatch`, also when the packs define none), and its
+    /// re-authentication must lie in `[now - 120 s, now]`
+    /// (`ReauthenticationStale`). Checked before authorisation; an invalid
+    /// signature changes nothing.
+    fn signature_error(
+        &self,
+        action: SignableAction,
+        signature: Option<&SignatureInput>,
+        now: Timestamp,
+    ) -> Option<&'static str> {
+        let Some(sig) = signature else {
+            return Some("SignatureRequired");
+        };
+        let matches = self
+            .runtime
+            .site
+            .packs()
+            .statement(action)
+            .is_some_and(|(_, s)| {
+                s.id == sig.statement_id
+                    && s.version == sig.statement_version
+                    && statement_hash(&s.text) == sig.statement_hash
+            });
+        if !matches {
+            return Some("StatementMismatch");
+        }
+        let fresh = now
+            .checked_sub_signed(chrono::TimeDelta::seconds(REAUTHENTICATION_WINDOW_SECS))
+            .is_some_and(|earliest| earliest <= sig.reauthenticated_at)
+            && sig.reauthenticated_at <= now;
+        if !fresh {
+            return Some("ReauthenticationStale");
+        }
+        None
     }
 
     fn ctx(&self, by: &ActorId) -> ActorContext {
@@ -742,10 +800,15 @@ impl SiteState {
         let admin = self.roles.has(&by, SITE_ADMIN);
         let area_authority = admin || self.roles.has(&by, AREA_AUTHORITY);
         let by_name = by.as_str().to_string();
+        let unsigned = command
+            .signable_action()
+            .and_then(|action| self.signature_error(action, command.signature(), now));
+        let recorded = command.signature().map(SignatureDto::from);
         match command {
-            Command::ActivatePacks { packs } => {
-                let outcome = match loaded {
-                    Some(loaded) if admin => self.activate(&packs, loaded, now),
+            Command::ActivatePacks { packs, .. } => {
+                let outcome = match (unsigned, loaded) {
+                    (Some(e), _) => error(e),
+                    (None, Some(loaded)) if admin => self.activate(&packs, loaded, now),
                     _ => forbidden(),
                 };
                 EventBody::PacksActivated {
@@ -754,6 +817,7 @@ impl SiteState {
                     now,
                     outcome,
                     rechecks: self.rechecks(),
+                    signature: recorded,
                 }
             }
             Command::GrantRole { actor, role } => {
@@ -852,9 +916,23 @@ impl SiteState {
                     outcome: outcome(&r),
                 }
             }
-            Command::Transition { permit, transition } => {
-                let ctx = self.ctx(&by);
+            Command::Transition {
+                permit, transition, ..
+            } => {
                 let dto = TransitionDto::from(&transition);
+                if let Some(e) = unsigned {
+                    return EventBody::PermitTransitioned {
+                        by: by_name,
+                        permit: permit.as_str().to_string(),
+                        transition: dto,
+                        now,
+                        outcome: error(e),
+                        decision: None,
+                        rechecks: self.rechecks(),
+                        signature: recorded,
+                    };
+                }
+                let ctx = self.ctx(&by);
                 let gated = matches!(
                     transition,
                     Transition::Approve | Transition::Issue | Transition::Resume
@@ -893,17 +971,26 @@ impl SiteState {
                     outcome,
                     decision,
                     rechecks: self.rechecks(),
+                    signature: recorded,
                 }
             }
-            Command::ConfirmControl { permit, control } => {
-                let ctx = self.ctx(&by);
-                let r = self.runtime.confirm_control(&ctx, &permit, &control, now);
+            Command::ConfirmControl {
+                permit, control, ..
+            } => {
+                let outcome = match unsigned {
+                    Some(e) => error(e),
+                    None => {
+                        let ctx = self.ctx(&by);
+                        outcome(&self.runtime.confirm_control(&ctx, &permit, &control, now))
+                    }
+                };
                 EventBody::ControlConfirmed {
                     by: by_name,
                     permit: permit.as_str().to_string(),
                     control: control.as_str().to_string(),
                     now,
-                    outcome: outcome(&r),
+                    outcome,
+                    signature: recorded,
                 }
             }
             Command::Check {

@@ -18,7 +18,7 @@ use axum::{Json, Router};
 use futures::{FutureExt, StreamExt};
 use permo_core::{ActivityId, ActorId, Clock, PermitId, RoleId, SiteId, SystemClock};
 use permo_events::dto::DecisionDto;
-use permo_events::{Command, RoleBook, SITE_ADMIN, decode};
+use permo_events::{Command, RoleBook, SITE_ADMIN, SignatureInput, decode};
 use permo_service::SiteService;
 use permo_store::{Principal, Store, StoreError};
 use serde::de::DeserializeOwned;
@@ -622,6 +622,39 @@ async fn execute(
     Ok((StatusCode::CREATED, Json(recorded_view(&recorded)?)).into_response())
 }
 
+/// Runs a signable `command` signed with the caller's signing ticket. The
+/// ticket is consumed (single use, bound to the caller, 120 s) before
+/// anything runs; an unknown, expired, used or other actor's ticket is
+/// `401 reauthentication_required` and nothing is executed or recorded. The
+/// signature names the statement for the command's action in the caller's
+/// snapshot of the site's packs (none if the packs define none, recorded as
+/// `SignatureRequired`; packs changed concurrently are recorded as
+/// `StatementMismatch`), re-authenticated when the ticket was issued.
+async fn execute_signed(
+    state: &AppState,
+    site: &SiteId,
+    principal: Principal,
+    (mut command, ticket): (Command, String),
+) -> Result<Response, ApiError> {
+    let snapshot = readable(state, site, &principal).await?;
+    let reauth = state
+        .store
+        .consume_signing_ticket(&principal.actor, &ticket, state.clock.now())
+        .await?
+        .ok_or(ApiError::ReauthenticationRequired)?;
+    let sig = command
+        .signable_action()
+        .and_then(|action| snapshot.state.runtime.site.packs().statement(action))
+        .map(|(_, statement)| SignatureInput::of(statement, reauth.at));
+    match &mut command {
+        Command::Transition { signature, .. }
+        | Command::ConfirmControl { signature, .. }
+        | Command::ActivatePacks { signature, .. } => *signature = sig,
+        _ => return Err(ApiError::Internal("command is not signable".into())),
+    }
+    execute(state, site, principal, command).await
+}
+
 async fn create_permit(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
@@ -637,7 +670,7 @@ async fn transition_permit(
     Path((site, permit)): Path<(SiteId, PermitId)>,
     StrictJson(req): StrictJson<TransitionRequest>,
 ) -> Result<Response, ApiError> {
-    execute(&state, &site, principal, req.into_command(permit)).await
+    execute_signed(&state, &site, principal, req.into_command(permit)).await
 }
 
 async fn confirm_control(
@@ -646,7 +679,7 @@ async fn confirm_control(
     Path((site, permit)): Path<(SiteId, PermitId)>,
     StrictJson(req): StrictJson<ConfirmControlRequest>,
 ) -> Result<Response, ApiError> {
-    execute(&state, &site, principal, req.into_command(permit)).await
+    execute_signed(&state, &site, principal, req.into_command(permit)).await
 }
 
 async fn close_area(
@@ -695,7 +728,7 @@ async fn activate_packs(
     Path(site): Path<SiteId>,
     StrictJson(req): StrictJson<ActivatePacksRequest>,
 ) -> Result<Response, ApiError> {
-    execute(&state, &site, principal, req.into_command()).await
+    execute_signed(&state, &site, principal, req.into_command()).await
 }
 
 async fn check(

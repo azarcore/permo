@@ -5,8 +5,14 @@ use permo_core::Timestamp;
 use permo_spatial::Shape;
 use serde::{Deserialize, Serialize};
 
-use crate::dto::{DecisionDto, OutcomeDto, PackPin, RecheckDto, TransitionDto, WindowDto};
+use crate::dto::{
+    DecisionDto, OutcomeDto, PackPin, RecheckDto, SignatureDto, TransitionDto, WindowDto,
+};
 
+/// `signature` (on `PacksActivated`, `PermitTransitioned` and
+/// `ControlConfirmed`) is the signature presented with the command, recorded
+/// as given (also when the command failed because of it); `None` when none
+/// was presented (outcome `SignatureRequired`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EventBody {
@@ -26,6 +32,7 @@ pub enum EventBody {
         now: Timestamp,
         outcome: OutcomeDto,
         rechecks: Vec<RecheckDto>,
+        signature: Option<SignatureDto>,
     },
     RoleGranted {
         by: String,
@@ -79,6 +86,7 @@ pub enum EventBody {
         outcome: OutcomeDto,
         decision: Option<DecisionDto>,
         rechecks: Vec<RecheckDto>,
+        signature: Option<SignatureDto>,
     },
     ControlConfirmed {
         by: String,
@@ -86,6 +94,7 @@ pub enum EventBody {
         control: String,
         now: Timestamp,
         outcome: OutcomeDto,
+        signature: Option<SignatureDto>,
     },
     Ticked {
         now: Timestamp,

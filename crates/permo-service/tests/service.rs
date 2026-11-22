@@ -12,7 +12,9 @@ use chrono::{TimeZone, Utc};
 use permo_core::{
     ActorId, Clock, ManualClock, PermitId, RoleId, SiteId, SpaceId, TimeWindow, Timestamp,
 };
-use permo_events::{Command, CommandEnvelope, EventBody, OutcomeDto, PackPin, dto};
+use permo_events::{
+    Command, CommandEnvelope, EventBody, OutcomeDto, PackPin, SignatureDto, SignatureInput, dto,
+};
 use permo_mod_permits::Transition;
 use permo_mod_zones::SiteModel;
 use permo_pack::{PackSources, read_pack_sources};
@@ -132,12 +134,38 @@ async fn run(
     now: Timestamp,
     command: Command,
 ) -> Result<EventBody, ServiceError> {
+    let command = signed(svc, command, now);
+    run_unsigned(svc, actor, now, command).await
+}
+
+async fn run_unsigned(
+    svc: &mut SiteService,
+    actor: Option<&str>,
+    now: Timestamp,
+    command: Command,
+) -> Result<EventBody, ServiceError> {
     svc.execute(CommandEnvelope {
         actor: actor.map(ActorId::new),
         now,
         command,
     })
     .await
+}
+
+/// `command` signed (if signable) with the active packs' statement,
+/// re-authenticated at `at`.
+fn signed(svc: &SiteService, mut command: Command, at: Timestamp) -> Command {
+    let sig = command
+        .signable_action()
+        .and_then(|a| svc.state().runtime.site.packs().statement(a))
+        .map(|(_, s)| SignatureInput::of(s, at));
+    match &mut command {
+        Command::Transition { signature, .. }
+        | Command::ConfirmControl { signature, .. }
+        | Command::ActivatePacks { signature, .. } => *signature = sig,
+        _ => {}
+    }
+    command
 }
 
 fn grant(actor: &str, role: &str) -> Command {
@@ -161,6 +189,7 @@ fn transition(id: &str, t: Transition) -> Command {
     Command::Transition {
         permit: PermitId::new(id),
         transition: t,
+        signature: None,
     }
 }
 
@@ -514,6 +543,7 @@ async fn sr_pmt_007b_activation_recorded_and_replayed(pool: PgPool) {
         at(9, 0),
         Command::ActivatePacks {
             packs: vec![stricter.clone()],
+            signature: None,
         },
     )
     .await
@@ -554,6 +584,7 @@ async fn activating_unpublished_pin_rejected_without_event(pool: PgPool) {
         at(9, 0),
         Command::ActivatePacks {
             packs: vec![missing],
+            signature: None,
         },
     )
     .await;
@@ -666,7 +697,10 @@ async fn sr_aud_008_non_admin_activation_with_bogus_pin_rejected(pool: PgPool) {
         &mut svc,
         Some("bob"),
         at(7, 0),
-        Command::ActivatePacks { packs: vec![nope] },
+        Command::ActivatePacks {
+            packs: vec![nope],
+            signature: None,
+        },
     )
     .await;
     assert!(
@@ -687,7 +721,10 @@ async fn sr_aud_008_non_admin_activation_with_bogus_pin_rejected(pool: PgPool) {
         &mut svc,
         Some("bob"),
         at(7, 5),
-        Command::ActivatePacks { packs: vec![v2] },
+        Command::ActivatePacks {
+            packs: vec![v2],
+            signature: None,
+        },
     )
     .await
     .unwrap();
@@ -712,6 +749,7 @@ async fn failed_admin_activation_reopens(pool: PgPool) {
         at(7, 0),
         Command::ActivatePacks {
             packs: vec![v2.clone(), v2],
+            signature: None,
         },
     )
     .await
@@ -742,7 +780,10 @@ async fn tampered_pack_files_surface_as_store_error(pool: PgPool) {
         &mut svc,
         Some("root"),
         at(7, 0),
-        Command::ActivatePacks { packs: vec![v2] },
+        Command::ActivatePacks {
+            packs: vec![v2],
+            signature: None,
+        },
     )
     .await;
     assert!(
@@ -1105,4 +1146,58 @@ async fn effective_tick_recorded(pool: PgPool) {
     let reopened = open(&store).await;
     assert_eq!(reopened.state().seq, seq + 1);
     assert_eq!(permit_state(&reopened, "gas"), "expired");
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn signatures_persist_and_reopen(pool: PgPool) {
+    let store = store_of(pool).await;
+    let mut svc = created(&store).await;
+    staff(&mut svc).await;
+    run(
+        &mut svc,
+        Some("alice"),
+        at(7, 5),
+        create_permit("gas", "gas-line-work", space("L2-plant-room")),
+    )
+    .await
+    .unwrap();
+    let unsigned = run_unsigned(
+        &mut svc,
+        Some("alice"),
+        at(7, 6),
+        transition("gas", Transition::Request),
+    )
+    .await
+    .unwrap();
+    let EventBody::PermitTransitioned {
+        outcome, signature, ..
+    } = &unsigned
+    else {
+        panic!("{unsigned:?}");
+    };
+    assert_eq!(
+        *outcome,
+        OutcomeDto::Error {
+            error: "SignatureRequired".into()
+        }
+    );
+    assert_eq!(*signature, None);
+    assert_eq!(permit_state(&svc, "gas"), "draft");
+
+    issue(&mut svc, "gas", 7).await;
+    let seq = svc.state().seq;
+    // Reopening replays every event: the recorded signatures reproduce.
+    let reopened = open(&store).await;
+    assert_eq!(reopened.state().seq, seq);
+    assert_eq!(permit_state(&reopened, "gas"), "active");
+    let events = store.read_events(&site()).await.unwrap();
+    let signed: Vec<SignatureDto> = events
+        .iter()
+        .filter_map(|e| match permo_events::decode(&e.payload).unwrap() {
+            EventBody::PermitTransitioned { signature, .. } => signature,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(signed.len(), 3);
+    assert!(signed.iter().all(|s| s.statement_hash.len() == 64));
 }

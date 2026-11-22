@@ -16,7 +16,9 @@ use permo_core::{
 use permo_events::*;
 use permo_mod_permits::Transition;
 use permo_mod_zones::SiteModel;
-use permo_pack::{PackSources, load_pack_from_sources, read_pack_sources};
+use permo_pack::{
+    PackSources, SignableAction, load_pack_from_sources, read_pack_sources, statement_hash,
+};
 use permo_spatial::{Aabb, Shape, Vec3};
 
 const VOCAB: &str = concat!(
@@ -123,7 +125,15 @@ impl Log {
         }
     }
 
+    /// Runs `command`, signed (if signable) with the active packs'
+    /// statement re-authenticated at `now`.
     fn run(&mut self, actor: Option<&str>, now: Timestamp, command: Command) -> EventBody {
+        let command = signed(&self.state, command, now);
+        self.run_unsigned(actor, now, command)
+    }
+
+    /// Runs `command` exactly as given.
+    fn run_unsigned(&mut self, actor: Option<&str>, now: Timestamp, command: Command) -> EventBody {
         let env = CommandEnvelope {
             actor: actor.map(ActorId::new),
             now,
@@ -166,6 +176,7 @@ impl Log {
             Command::Transition {
                 permit: PermitId::new(id),
                 transition: t,
+                signature: None,
             },
         )
     }
@@ -182,6 +193,31 @@ impl Log {
         )
         .to_string()
     }
+}
+
+/// `command` with its signature set to the active packs' statement for its
+/// action, re-authenticated at `at` (unchanged if not signable).
+fn signed(state: &SiteState, mut command: Command, at: Timestamp) -> Command {
+    let sig = command
+        .signable_action()
+        .and_then(|a| state.runtime.site.packs().statement(a))
+        .map(|(_, s)| SignatureInput::of(s, at));
+    match &mut command {
+        Command::Transition { signature, .. }
+        | Command::ConfirmControl { signature, .. }
+        | Command::ActivatePacks { signature, .. } => *signature = sig,
+        _ => {}
+    }
+    command
+}
+
+fn activation_signature(state: &SiteState, at: Timestamp) -> Option<SignatureInput> {
+    state
+        .runtime
+        .site
+        .packs()
+        .statement(SignableAction::ActivatePacks)
+        .map(|(_, s)| SignatureInput::of(s, at))
 }
 
 fn outcome(body: &EventBody) -> OutcomeDto {
@@ -236,6 +272,7 @@ fn gas_leak_day() -> Log {
         Command::ConfirmControl {
             permit: PermitId::new("hot"),
             control: ControlKindId::new("fire-watch"),
+            signature: None,
         },
     );
     assert_eq!(outcome(&confirmed), OutcomeDto::Ok);
@@ -256,7 +293,10 @@ fn gas_leak_day() -> Log {
     let activated = log.run(
         Some("root"),
         at(8, 30),
-        Command::ActivatePacks { packs: vec![pin()] },
+        Command::ActivatePacks {
+            packs: vec![pin()],
+            signature: None,
+        },
     );
     assert_eq!(outcome(&activated), OutcomeDto::Ok);
 
@@ -401,7 +441,10 @@ fn non_admin_cannot_grant_or_activate() {
     let activated = log.run(
         Some("bob"),
         at(7, 5),
-        Command::ActivatePacks { packs: vec![pin()] },
+        Command::ActivatePacks {
+            packs: vec![pin()],
+            signature: None,
+        },
     );
     assert_eq!(outcome(&activated), err("Forbidden"));
 
@@ -554,7 +597,10 @@ fn pack_unavailable_rejected_without_event() {
     let activate = |packs: Vec<PackPin>| CommandEnvelope {
         actor: Some(ActorId::new("root")),
         now: at(7, 0),
-        command: Command::ActivatePacks { packs },
+        command: Command::ActivatePacks {
+            packs,
+            signature: None,
+        },
     };
     match log
         .state
@@ -605,6 +651,7 @@ fn sr_aud_008_non_admin_activation_resolves_pins_first() {
         now: at(7, 0),
         command: Command::ActivatePacks {
             packs: vec![nope.clone()],
+            signature: None,
         },
     };
     match log.state.execute(env, &log.resolver) {
@@ -623,6 +670,7 @@ fn sr_aud_008_non_admin_activation_resolves_pins_first() {
         at(7, 5),
         Command::ActivatePacks {
             packs: vec![renamed],
+            signature: None,
         },
     );
     assert_eq!(outcome(&forbidden), err("Forbidden"));
@@ -647,6 +695,7 @@ fn replay_with_missing_pin_is_replay_error() {
         at(7, 0),
         Command::ActivatePacks {
             packs: vec![renamed.clone()],
+            signature: None,
         },
     );
     assert_eq!(outcome(&activated), OutcomeDto::Ok);
@@ -856,7 +905,10 @@ fn empty_activation_rejected() {
     let env = CommandEnvelope {
         actor: Some(ActorId::new("root")),
         now: at(7, 0),
-        command: Command::ActivatePacks { packs: vec![] },
+        command: Command::ActivatePacks {
+            packs: vec![],
+            signature: None,
+        },
     };
     match log.state.execute(env, &log.resolver) {
         Err(CommandRejected::InvalidInput { reason }) => assert_eq!(reason, "no packs"),
@@ -897,10 +949,14 @@ fn load_all_resolves_every_pin() {
         inner,
         calls: std::cell::RefCell::new(Vec::new()),
     };
+    let sig = activation_signature(&log.state, at(7, 0));
     let activate = |packs: Vec<PackPin>| CommandEnvelope {
         actor: Some(ActorId::new("root")),
         now: at(7, 0),
-        command: Command::ActivatePacks { packs },
+        command: Command::ActivatePacks {
+            packs,
+            signature: sig.clone(),
+        },
     };
 
     // Every pin is resolved even though the first pack is invalid.
@@ -929,4 +985,237 @@ fn load_all_resolves_every_pin() {
     }
     assert_eq!(*logging.calls.borrow(), vec![broken_pin, unknown]);
     assert_eq!(log.state.seq, seq);
+}
+
+fn transition_cmd(id: &str, t: Transition, signature: Option<SignatureInput>) -> Command {
+    Command::Transition {
+        permit: PermitId::new(id),
+        transition: t,
+        signature,
+    }
+}
+
+fn statement_signature(log: &Log, action: SignableAction, at: Timestamp) -> SignatureInput {
+    let (_, s) = log.state.runtime.site.packs().statement(action).unwrap();
+    SignatureInput::of(s, at)
+}
+
+fn recorded_signature(body: &EventBody) -> Option<SignatureDto> {
+    match body {
+        EventBody::PacksActivated { signature, .. }
+        | EventBody::PermitTransitioned { signature, .. }
+        | EventBody::ControlConfirmed { signature, .. } => signature.clone(),
+        other => panic!("not signable: {other:?}"),
+    }
+}
+
+#[test]
+fn sr_sig_001_signable_command_without_signature_recorded_as_error() {
+    let mut log = staffed();
+    log.create(at(7, 5), "hot", "hot-work", near_plant_room());
+
+    let seq = log.state.seq;
+    let unsigned = log.run_unsigned(
+        Some("alice"),
+        at(7, 10),
+        transition_cmd("hot", Transition::Request, None),
+    );
+    assert_eq!(outcome(&unsigned), err("SignatureRequired"));
+    assert_eq!(recorded_signature(&unsigned), None);
+    assert_eq!(log.state.seq, seq + 1, "the attempt is recorded");
+    assert_eq!(log.state_of("hot"), "draft");
+
+    let confirm = log.run_unsigned(
+        Some("fran"),
+        at(7, 15),
+        Command::ConfirmControl {
+            permit: PermitId::new("hot"),
+            control: ControlKindId::new("fire-watch"),
+            signature: None,
+        },
+    );
+    assert_eq!(outcome(&confirm), err("SignatureRequired"));
+    assert_eq!(recorded_signature(&confirm), None);
+
+    let activate = log.run_unsigned(
+        Some("root"),
+        at(7, 20),
+        Command::ActivatePacks {
+            packs: vec![pin()],
+            signature: None,
+        },
+    );
+    assert_eq!(outcome(&activate), err("SignatureRequired"));
+    assert_eq!(recorded_signature(&activate), None);
+    let EventBody::PacksActivated { rechecks, .. } = &activate else {
+        panic!("{activate:?}");
+    };
+    assert!(rechecks.is_empty(), "nothing was re-checked");
+
+    // An unauthorised actor without a signature: the signature is checked
+    // first, nothing runs.
+    let forbidden = log.run_unsigned(
+        Some("bob"),
+        at(7, 25),
+        Command::ActivatePacks {
+            packs: vec![pin()],
+            signature: None,
+        },
+    );
+    assert_eq!(outcome(&forbidden), err("SignatureRequired"));
+
+    // Signed, the same request goes through.
+    let signed = log.transition(at(7, 30), "alice", "hot", Transition::Request);
+    assert_eq!(outcome(&signed), state("requested"));
+    assert!(replay(&log.bodies, &log.resolver).is_ok());
+}
+
+#[test]
+fn statement_mismatch_recorded() {
+    let mut log = staffed();
+    log.create(at(7, 5), "hot", "hot-work", near_plant_room());
+    let now = at(7, 10);
+    let good = statement_signature(&log, SignableAction::Request, now);
+    let wrong_action = statement_signature(&log, SignableAction::Approve, now);
+    assert_ne!(good, wrong_action);
+    let bad = [
+        SignatureInput {
+            statement_hash: statement_hash("I agree to something else."),
+            ..good.clone()
+        },
+        SignatureInput {
+            statement_version: good.statement_version + 1,
+            ..good.clone()
+        },
+        SignatureInput {
+            statement_id: format!("{}-x", good.statement_id),
+            ..good.clone()
+        },
+        wrong_action,
+    ];
+    for sig in bad {
+        let body = log.run_unsigned(
+            Some("alice"),
+            now,
+            transition_cmd("hot", Transition::Request, Some(sig.clone())),
+        );
+        assert_eq!(outcome(&body), err("StatementMismatch"), "{sig:?}");
+        // The presented signature is recorded as given.
+        assert_eq!(recorded_signature(&body), Some(SignatureDto::from(&sig)));
+        assert_eq!(log.state_of("hot"), "draft");
+    }
+    let ok = log.run_unsigned(
+        Some("alice"),
+        now,
+        transition_cmd("hot", Transition::Request, Some(good.clone())),
+    );
+    assert_eq!(outcome(&ok), state("requested"));
+    assert_eq!(recorded_signature(&ok), Some(SignatureDto::from(&good)));
+    assert!(replay(&log.bodies, &log.resolver).is_ok());
+}
+
+#[test]
+fn stale_reauthentication_recorded() {
+    let mut log = staffed();
+    log.create(at(7, 5), "hot", "hot-work", near_plant_room());
+    let now = at(7, 10);
+    let secs = |s: i64| chrono::TimeDelta::seconds(s);
+    for reauth in [
+        now - secs(REAUTHENTICATION_WINDOW_SECS) - chrono::TimeDelta::nanoseconds(1),
+        now - secs(600),
+        now + chrono::TimeDelta::nanoseconds(1),
+        now + secs(60),
+    ] {
+        let sig = statement_signature(&log, SignableAction::Request, reauth);
+        let body = log.run_unsigned(
+            Some("alice"),
+            now,
+            transition_cmd("hot", Transition::Request, Some(sig)),
+        );
+        assert_eq!(outcome(&body), err("ReauthenticationStale"), "{reauth}");
+        assert_eq!(log.state_of("hot"), "draft");
+    }
+    // Both bounds are inclusive.
+    let oldest = statement_signature(&log, SignableAction::Request, now - secs(120));
+    let body = log.run_unsigned(
+        Some("alice"),
+        now,
+        transition_cmd("hot", Transition::Request, Some(oldest)),
+    );
+    assert_eq!(outcome(&body), state("requested"));
+    let newest = statement_signature(&log, SignableAction::Approve, now);
+    let body = log.run_unsigned(
+        Some("bob"),
+        now,
+        transition_cmd("hot", Transition::Approve, Some(newest)),
+    );
+    assert_eq!(outcome(&body), state("approved"));
+    assert!(replay(&log.bodies, &log.resolver).is_ok());
+}
+
+#[test]
+fn signature_replays_exactly() {
+    let log = gas_leak_day();
+    let signed: Vec<usize> = log
+        .bodies
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| {
+            matches!(
+                b,
+                EventBody::PacksActivated { .. }
+                    | EventBody::PermitTransitioned { .. }
+                    | EventBody::ControlConfirmed { .. }
+            )
+        })
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(signed.len(), 7, "{signed:?}");
+    for &i in &signed {
+        let sig = recorded_signature(&log.bodies[i]).expect("every signable event is signed");
+        assert_eq!(sig.reauthenticated_at, log.bodies[i].now().unwrap());
+        assert_eq!(sig.statement_hash.len(), 64);
+    }
+    let replayed = replay(&log.bodies, &log.resolver).unwrap();
+    assert_eq!(replayed.seq, log.state.seq);
+
+    // Any edit of a recorded signature changes the replayed outcome.
+    let edits: [fn(&mut SignatureDto); 4] = [
+        |s| s.statement_hash = "00".repeat(32),
+        |s| s.statement_version += 1,
+        |s| s.statement_id.push('x'),
+        |s| s.reauthenticated_at -= chrono::TimeDelta::seconds(121),
+    ];
+    for &i in &signed {
+        for edit in edits {
+            let mut bodies = log.bodies.clone();
+            match &mut bodies[i] {
+                EventBody::PacksActivated { signature, .. }
+                | EventBody::PermitTransitioned { signature, .. }
+                | EventBody::ControlConfirmed { signature, .. } => {
+                    edit(signature.as_mut().unwrap());
+                }
+                _ => unreachable!(),
+            }
+            match replay(&bodies, &log.resolver) {
+                Err(ReplayError::Divergence { seq, .. }) => {
+                    assert_eq!(seq, i64::try_from(i).unwrap() + 1);
+                }
+                Err(e) => panic!("expected Divergence at {i}, got {e}"),
+                Ok(_) => panic!("altered signature at {i} replayed"),
+            }
+        }
+        // Removing a signature diverges too.
+        let mut bodies = log.bodies.clone();
+        match &mut bodies[i] {
+            EventBody::PacksActivated { signature, .. }
+            | EventBody::PermitTransitioned { signature, .. }
+            | EventBody::ControlConfirmed { signature, .. } => *signature = None,
+            _ => unreachable!(),
+        }
+        assert!(matches!(
+            replay(&bodies, &log.resolver),
+            Err(ReplayError::Divergence { .. })
+        ));
+    }
 }

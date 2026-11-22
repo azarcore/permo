@@ -188,7 +188,10 @@ pub enum CommandErrors {
         description = "invalid_input (unsupported media type: JSON bodies need `Content-Type: application/json`)"
     )]
     UnsupportedMediaType(ErrorBody),
-    #[response(status = 401, description = "unauthorized")]
+    #[response(
+        status = 401,
+        description = "unauthorized, or reauthentication_required (signed requests — transitions, controls, packs/activate — whose signing_ticket is unknown, expired, already used or another actor's; nothing is executed or recorded)"
+    )]
     Unauthorized(ErrorBody),
     #[response(
         status = 404,
@@ -340,7 +343,7 @@ fn create_permit() {}
 #[allow(dead_code)]
 fn permit_info() {}
 
-#[utoipa::path(post, path = "/api/sites/{site}/permits/{permit}/transitions", tag = "permits", summary = "Transition a permit",
+#[utoipa::path(post, path = "/api/sites/{site}/permits/{permit}/transitions", tag = "permits", summary = "Transition a permit (signed: consumes signing_ticket)",
     params(("site" = String, Path, description = "Site id"), ("permit" = String, Path, description = "Permit id")),
     request_body = TransitionRequest,
     responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),
@@ -348,7 +351,7 @@ fn permit_info() {}
 #[allow(dead_code)]
 fn transition_permit() {}
 
-#[utoipa::path(post, path = "/api/sites/{site}/permits/{permit}/controls", tag = "permits", summary = "Confirm a control of a permit",
+#[utoipa::path(post, path = "/api/sites/{site}/permits/{permit}/controls", tag = "permits", summary = "Confirm a control of a permit (signed: consumes signing_ticket)",
     params(("site" = String, Path, description = "Site id"), ("permit" = String, Path, description = "Permit id")),
     request_body = ConfirmControlRequest,
     responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),
@@ -414,7 +417,7 @@ fn grant_role() {}
 #[allow(dead_code)]
 fn revoke_role() {}
 
-#[utoipa::path(post, path = "/api/sites/{site}/packs/activate", tag = "packs", summary = "Activate rule packs",
+#[utoipa::path(post, path = "/api/sites/{site}/packs/activate", tag = "packs", summary = "Activate rule packs (signed: consumes signing_ticket)",
     params(("site" = String, Path, description = "Site id")),
     request_body = ActivatePacksRequest,
     responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),

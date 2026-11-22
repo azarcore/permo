@@ -280,7 +280,7 @@ impl SiteService {
         require_actors(&self.store, referenced_actors(&env)).await?;
         require_live_admin_left(&self.store, &self.state, &env).await?;
         let mut resolver = self.resolver.clone();
-        if let Command::ActivatePacks { packs } = &env.command {
+        if let Command::ActivatePacks { packs, .. } = &env.command {
             for pin in packs {
                 if resolver.0.contains_key(pin) {
                     continue;

@@ -101,6 +101,29 @@ impl Client {
         json_of(resp).await
     }
 
+    /// `post` of a signable request, with a signing ticket of `who` obtained
+    /// over HTTP (re-entering the password) just before.
+    async fn post_signed(
+        &self,
+        server: &Server,
+        who: &str,
+        path: &str,
+        body: &Value,
+    ) -> (StatusCode, Value) {
+        let (status, ticket) = self
+            .post(
+                server,
+                who,
+                "/api/auth/signing-ticket",
+                &json!({"password": PASSWORD}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{ticket}");
+        let mut body = body.clone();
+        body["signing_ticket"] = ticket["ticket"].clone();
+        self.post(server, who, path, &body).await
+    }
+
     async fn get(&self, server: &Server, who: &str, path: &str) -> (StatusCode, Value) {
         let resp = self
             .http
@@ -334,7 +357,7 @@ async fn sr_srv_001_end_to_end_suspension_reaches_live_feed(
         let (client, server) = (&client, &server);
         async move {
             client
-                .post(
+                .post_signed(
                     server,
                     who,
                     "/api/sites/demo/permits/hot/transitions",
@@ -548,7 +571,7 @@ async fn sr_srv_007_startup_tick_applies_expiries(_pool: PgPoolOptions, opts: Pg
     ] {
         clock.set(at_time);
         let (status, body) = client
-            .post(
+            .post_signed(
                 &server,
                 who,
                 "/api/sites/demo/permits/hot/transitions",

@@ -28,6 +28,10 @@ pub enum ApiError {
     /// Login failed. Identical for an unknown user and a wrong password.
     #[error("invalid username or password")]
     InvalidCredentials,
+    /// A signable request whose signing ticket is unknown, expired, already
+    /// used or another actor's: nothing is executed or recorded.
+    #[error("a valid signing ticket is required; re-authenticate and retry")]
+    ReauthenticationRequired,
     #[error("forbidden")]
     Forbidden,
     #[error("not found")]
@@ -76,7 +80,9 @@ pub enum ApiError {
 impl ApiError {
     pub fn status(&self) -> StatusCode {
         match self {
-            ApiError::Unauthorized | ApiError::InvalidCredentials => StatusCode::UNAUTHORIZED,
+            ApiError::Unauthorized
+            | ApiError::InvalidCredentials
+            | ApiError::ReauthenticationRequired => StatusCode::UNAUTHORIZED,
             ApiError::Forbidden => StatusCode::FORBIDDEN,
             ApiError::NotFound => StatusCode::NOT_FOUND,
             ApiError::InvalidInput(_) | ApiError::UnknownActor(_) => {
@@ -111,6 +117,7 @@ impl ApiError {
         match self {
             ApiError::Unauthorized => "unauthorized",
             ApiError::InvalidCredentials => "invalid_credentials",
+            ApiError::ReauthenticationRequired => "reauthentication_required",
             ApiError::Forbidden => "forbidden",
             ApiError::NotFound => "not_found",
             ApiError::InvalidInput(_) => "invalid_input",

@@ -77,14 +77,19 @@ pub struct TransitionRequest {
     /// A permit transition; JSON object discriminated by its `name` field.
     #[schema(value_type = Object)]
     pub transition: TransitionDto,
+    /// From `POST /api/auth/signing-ticket`; consumed by this request.
+    pub signing_ticket: String,
 }
 
 impl TransitionRequest {
-    pub fn into_command(self, permit: PermitId) -> Command {
-        Command::Transition {
+    /// The command (unsigned) and the request's signing ticket.
+    pub fn into_command(self, permit: PermitId) -> (Command, String) {
+        let command = Command::Transition {
             permit,
             transition: Transition::from(&self.transition),
-        }
+            signature: None,
+        };
+        (command, self.signing_ticket)
     }
 }
 
@@ -94,14 +99,19 @@ impl TransitionRequest {
 pub struct ConfirmControlRequest {
     #[schema(value_type = String)]
     pub control: ControlKindId,
+    /// From `POST /api/auth/signing-ticket`; consumed by this request.
+    pub signing_ticket: String,
 }
 
 impl ConfirmControlRequest {
-    pub fn into_command(self, permit: PermitId) -> Command {
-        Command::ConfirmControl {
+    /// The command (unsigned) and the request's signing ticket.
+    pub fn into_command(self, permit: PermitId) -> (Command, String) {
+        let command = Command::ConfirmControl {
             permit,
             control: self.control,
-        }
+            signature: None,
+        };
+        (command, self.signing_ticket)
     }
 }
 
@@ -155,11 +165,18 @@ impl GrantRoleRequest {
 pub struct ActivatePacksRequest {
     #[schema(value_type = Vec<crate::openapi::PackPin>)]
     pub packs: Vec<PackPin>,
+    /// From `POST /api/auth/signing-ticket`; consumed by this request.
+    pub signing_ticket: String,
 }
 
 impl ActivatePacksRequest {
-    pub fn into_command(self) -> Command {
-        Command::ActivatePacks { packs: self.packs }
+    /// The command (unsigned) and the request's signing ticket.
+    pub fn into_command(self) -> (Command, String) {
+        let command = Command::ActivatePacks {
+            packs: self.packs,
+            signature: None,
+        };
+        (command, self.signing_ticket)
     }
 }
 

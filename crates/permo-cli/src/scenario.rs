@@ -22,7 +22,9 @@ use permo_core::{
     SpaceId, TimeWindow, Timestamp, Verdict, WorkTypeId,
 };
 use permo_events::dto::{error_name, reason_code_short, state_name};
-use permo_events::{Command, CommandEnvelope, DecisionDto, EventBody, OutcomeDto, ReplayError};
+use permo_events::{
+    Command, CommandEnvelope, DecisionDto, EventBody, OutcomeDto, ReplayError, SignatureInput,
+};
 use permo_mod_permits::{ActorContext, PermitError, PermitState, Transition};
 use permo_mod_zones::load_site_model;
 use permo_pack::{
@@ -406,6 +408,27 @@ impl Recorded {
         })
     }
 
+    /// Signs a signable command with the active packs' statement for its
+    /// action, re-authenticated at command time.
+    ///
+    /// Test-only path: scenarios have no passwords or signing tickets, so the
+    /// runner signs on every actor's behalf. In the server, signatures come
+    /// only from a consumed signing ticket. A pack without a statement for
+    /// the action leaves the command unsigned (recorded `SignatureRequired`).
+    fn signed(&self, mut command: Command, now: Timestamp) -> Command {
+        let sig = command
+            .signable_action()
+            .and_then(|a| self.svc.state().runtime.site.packs().statement(a))
+            .map(|(_, s)| SignatureInput::of(s, now));
+        match &mut command {
+            Command::Transition { signature, .. }
+            | Command::ConfirmControl { signature, .. }
+            | Command::ActivatePacks { signature, .. } => *signature = sig,
+            _ => {}
+        }
+        command
+    }
+
     async fn command(
         &mut self,
         actor: Option<ActorId>,
@@ -413,6 +436,7 @@ impl Recorded {
         command: Command,
     ) -> Result<EventBody, ScenarioError> {
         self.clock.set(now);
+        let command = self.signed(command, now);
         self.svc
             .execute(CommandEnvelope {
                 actor,
@@ -472,7 +496,11 @@ impl Executor for Recorded {
                 };
                 (
                     Some(self.id(&actor.id)?),
-                    Command::Transition { permit, transition },
+                    Command::Transition {
+                        permit,
+                        transition,
+                        signature: None,
+                    },
                 )
             }
             Op::ConfirmControl {
@@ -481,7 +509,11 @@ impl Executor for Recorded {
                 control,
             } => (
                 Some(self.id(&actor.id)?),
-                Command::ConfirmControl { permit, control },
+                Command::ConfirmControl {
+                    permit,
+                    control,
+                    signature: None,
+                },
             ),
             Op::CloseArea {
                 area,

@@ -501,6 +501,26 @@ impl World {
         send(&self.app, req).await
     }
 
+    /// A fresh signing ticket for `who` (re-entering the password).
+    async fn ticket(&self, who: &str) -> String {
+        let (status, body) = self
+            .post(
+                who,
+                "/api/auth/signing-ticket",
+                &json!({"password": PASSWORD}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        body["ticket"].as_str().unwrap().to_string()
+    }
+
+    /// `post` of a signable request, with a fresh signing ticket of `who`.
+    async fn post_signed(&self, who: &str, uri: &str, body: &Value) -> (StatusCode, Value) {
+        let mut body = body.clone();
+        body["signing_ticket"] = json!(self.ticket(who).await);
+        self.post(who, uri, &body).await
+    }
+
     async fn get(&self, who: &str, uri: &str) -> (StatusCode, Value) {
         let req = Request::get(uri)
             .header(header::AUTHORIZATION, self.auth(who))
@@ -679,12 +699,12 @@ async fn sr_srv_003_client_cannot_choose_actor_or_time(pool: PgPool) {
     for (uri, body, path) in [
         (
             "/api/sites/demo/permits/P1/transitions",
-            json!({"transition": {"name": "issue", "now": at(23, 0)}}),
+            json!({"transition": {"name": "issue", "now": at(23, 0)}, "signing_ticket": "pst_x"}),
             "transition.now",
         ),
         (
             "/api/sites/demo/permits/P1/transitions",
-            json!({"transition": {"name": "request", "actor": w.actor("root")}}),
+            json!({"transition": {"name": "request", "actor": w.actor("root")}, "signing_ticket": "pst_x"}),
             "transition.actor",
         ),
         ("/api/sites/demo/checks", volume_actor, "volume.actor"),
@@ -742,7 +762,7 @@ async fn gas_leak_flow_over_http(pool: PgPool) {
     let step = |who: &'static str, permit: &'static str, name: &'static str| {
         let w = &w;
         async move {
-            w.post(
+            w.post_signed(
                 who,
                 &format!("/api/sites/demo/permits/{permit}/transitions"),
                 &json!({"transition": {"name": name}}),
@@ -831,7 +851,7 @@ async fn forbidden_actions_recorded(pool: PgPool) {
         json!({"result": "error", "error": "Forbidden"})
     );
     let (status, resp) = w
-        .post(
+        .post_signed(
             "alice",
             "/api/sites/demo/packs/activate",
             &json!({"packs": [w.pin]}),
@@ -863,7 +883,7 @@ async fn forbidden_actions_recorded(pool: PgPool) {
     assert_eq!(status, StatusCode::CREATED, "{resp}");
     assert_eq!(resp["event"]["kind"], "area_reopened");
     let (status, resp) = w
-        .post(
+        .post_signed(
             "alice",
             "/api/sites/demo/permits/NOPE/controls",
             &json!({"control": "fire-watch"}),
@@ -1095,7 +1115,7 @@ async fn gas_active(w: &World) {
     assert_eq!(status, StatusCode::CREATED, "{resp}");
     for (who, name) in [("alice", "request"), ("bob", "approve")] {
         let (status, resp) = w
-            .post(
+            .post_signed(
                 who,
                 "/api/sites/demo/permits/GAS/transitions",
                 &json!({"transition": {"name": name}}),
@@ -1105,7 +1125,7 @@ async fn gas_active(w: &World) {
     }
     w.clock.set(at(8, 0));
     let (status, resp) = w
-        .post(
+        .post_signed(
             "ivan",
             "/api/sites/demo/permits/GAS/transitions",
             &json!({"transition": {"name": "issue"}}),
@@ -1375,11 +1395,11 @@ async fn non_member_commands_404(pool: PgPool) {
         ),
         (
             "/api/sites/demo/permits/P1/transitions",
-            json!({"transition": {"name": "request"}}),
+            json!({"transition": {"name": "request"}, "signing_ticket": "pst_x"}),
         ),
         (
             "/api/sites/demo/permits/P1/controls",
-            json!({"control": "fire-watch"}),
+            json!({"control": "fire-watch", "signing_ticket": "pst_x"}),
         ),
         (
             "/api/sites/demo/areas",
@@ -1394,7 +1414,10 @@ async fn non_member_commands_404(pool: PgPool) {
             "/api/sites/demo/roles",
             json!({"actor": w.actor("mallory"), "role": "site-admin"}),
         ),
-        ("/api/sites/demo/packs/activate", json!({"packs": [w.pin]})),
+        (
+            "/api/sites/demo/packs/activate",
+            json!({"packs": [w.pin], "signing_ticket": "pst_x"}),
+        ),
     ];
     for (uri, body) in posts {
         let resp = w.post("mallory", uri, &body).await;
@@ -1501,6 +1524,22 @@ async fn openapi_lists_every_route(pool: PgPool) {
         "RecordedResponse",
     ] {
         assert!(doc["components"]["schemas"][schema].is_object(), "{schema}");
+    }
+    // Signed requests require a signing ticket.
+    for schema in [
+        "TransitionRequest",
+        "ConfirmControlRequest",
+        "ActivatePacksRequest",
+    ] {
+        let s = &doc["components"]["schemas"][schema];
+        assert_eq!(s["properties"]["signing_ticket"]["type"], "string", "{s}");
+        assert!(
+            s["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("signing_ticket")),
+            "{s}"
+        );
     }
 }
 
@@ -2148,4 +2187,173 @@ async fn signing_ticket_endpoint_requires_own_password(pool: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+// ---------------------------------------------------------------------------
+// Signed actions (signing tickets → signatures)
+// ---------------------------------------------------------------------------
+
+/// `alice` creates the hot-work permit P1 (draft).
+async fn draft_p1(w: &World) {
+    let (status, resp) = w
+        .post(
+            "alice",
+            "/api/sites/demo/permits",
+            &json!({
+                "permit": "P1",
+                "permit_type": "facility-maintenance/hot-work",
+                "holder": w.actor("alice"),
+                "volume": boxed([55.0, 0.0, 4.0], [58.0, 5.0, 8.0]),
+                "window": window(8, 12),
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{resp}");
+}
+
+async fn head(w: &World) -> i64 {
+    w.store
+        .head(&permo_core::SiteId::new("demo"))
+        .await
+        .unwrap()
+        .0
+}
+
+fn request_with(ticket: &str) -> Value {
+    json!({"transition": {"name": "request"}, "signing_ticket": ticket})
+}
+
+const P1_TRANSITIONS: &str = "/api/sites/demo/permits/P1/transitions";
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn transition_without_ticket_401_no_event(pool: PgPool) {
+    let w = world(pool, ActorConfig::default()).await;
+    w.site("demo").await;
+    draft_p1(&w).await;
+    let before = head(&w).await;
+
+    // No ticket at all: the body is invalid.
+    let (status, resp) = w
+        .post(
+            "alice",
+            P1_TRANSITIONS,
+            &json!({"transition": {"name": "request"}}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{resp}");
+    assert!(
+        resp["message"].as_str().unwrap().contains("signing_ticket"),
+        "{resp}"
+    );
+
+    // An unknown ticket, on every signable endpoint.
+    for (uri, body) in [
+        (P1_TRANSITIONS, request_with("pst_unknown")),
+        (
+            "/api/sites/demo/permits/P1/controls",
+            json!({"control": "fire-watch", "signing_ticket": "pst_unknown"}),
+        ),
+        (
+            "/api/sites/demo/packs/activate",
+            json!({"packs": [w.pin], "signing_ticket": "pst_unknown"}),
+        ),
+    ] {
+        let who = if uri.ends_with("activate") {
+            "root"
+        } else {
+            "alice"
+        };
+        let (status, resp) = w.post(who, uri, &body).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}: {resp}");
+        assert_eq!(resp["error"], "reauthentication_required", "{uri}");
+    }
+
+    // A used ticket.
+    let ticket = w.ticket("alice").await;
+    w.clock.set(at(7, 1));
+    let (status, resp) = w
+        .post("alice", P1_TRANSITIONS, &request_with(&ticket))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{resp}");
+    assert_eq!(resp["event"]["outcome"]["state"], "requested", "{resp}");
+    let after_first = head(&w).await;
+    assert_eq!(after_first, before + 1);
+    let (status, resp) = w
+        .post("alice", P1_TRANSITIONS, &request_with(&ticket))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{resp}");
+    assert_eq!(resp["error"], "reauthentication_required");
+
+    // An expired ticket (expiry is exclusive at +120 s).
+    let ticket = w.ticket("alice").await;
+    w.clock.set(at(7, 3));
+    let (status, resp) = w
+        .post(
+            "alice",
+            P1_TRANSITIONS,
+            &json!({"transition": {"name": "cancel"}, "signing_ticket": ticket}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{resp}");
+    assert_eq!(resp["error"], "reauthentication_required");
+    assert_eq!(head(&w).await, after_first, "no event for a refused ticket");
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn ticket_from_other_actor_401(pool: PgPool) {
+    let w = world(pool, ActorConfig::default()).await;
+    w.site("demo").await;
+    draft_p1(&w).await;
+    let before = head(&w).await;
+    let bobs = w.ticket("bob").await;
+    let (status, resp) = w.post("alice", P1_TRANSITIONS, &request_with(&bobs)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{resp}");
+    assert_eq!(resp["error"], "reauthentication_required");
+    assert_eq!(head(&w).await, before);
+    // Bob's ticket was not consumed by alice's attempt.
+    let (status, resp) = w.post("bob", P1_TRANSITIONS, &request_with(&bobs)).await;
+    assert_eq!(status, StatusCode::CREATED, "{resp}");
+    assert_eq!(resp["event"]["by"], json!(w.actor("bob")));
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn signed_transition_records_statement_hash(pool: PgPool) {
+    let w = world(pool, ActorConfig::default()).await;
+    w.site("demo").await;
+    draft_p1(&w).await;
+    let ticket = w.ticket("alice").await;
+    w.clock.set(at(7, 1));
+    let (status, resp) = w
+        .post("alice", P1_TRANSITIONS, &request_with(&ticket))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{resp}");
+    let event = &resp["event"];
+    assert_eq!(event["outcome"]["state"], "requested", "{resp}");
+
+    let pack = permo_pack::load_pack(std::path::Path::new(&format!(
+        "{ROOT}/packs/facility-maintenance"
+    )))
+    .unwrap();
+    let statement = pack
+        .statements
+        .iter()
+        .find(|s| s.action == permo_pack::SignableAction::Request)
+        .unwrap();
+    let signature = &event["signature"];
+    assert_eq!(signature["statement_id"], json!(statement.id), "{resp}");
+    assert_eq!(signature["statement_version"], json!(statement.version));
+    assert_eq!(
+        signature["statement_hash"],
+        json!(permo_pack::statement_hash(&statement.text))
+    );
+    // Re-authenticated when the ticket was issued, before the command time.
+    assert_eq!(ts(&signature["reauthenticated_at"]), at(7, 0));
+    assert_eq!(ts(&event["now"]), at(7, 1));
+
+    // The stored event carries the same signature, and the site replays.
+    let (_, events) = w.get("alice", "/api/sites/demo/events?from=0").await;
+    let stored = events.as_array().unwrap().last().unwrap();
+    assert_eq!(stored["event"]["signature"], *signature, "{stored}");
+    let (status, verify) = w.get("root", "/api/sites/demo/verify").await;
+    assert_eq!(status, StatusCode::OK, "{verify}");
 }

@@ -12,12 +12,47 @@ use permo_mod_permits::{PermitError, PermitState, Transition};
 use permo_runtime::RuntimeError;
 use serde::{Deserialize, Serialize};
 
+use crate::command::SignatureInput;
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PackPin {
     pub id: String,
     pub version: String,
     pub content_hash: String,
+}
+
+/// A recorded electronic signature: the statement the actor signed (id,
+/// version and SHA-256 of its text) and when they re-authenticated.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignatureDto {
+    pub statement_id: String,
+    pub statement_version: u32,
+    pub statement_hash: String,
+    pub reauthenticated_at: Timestamp,
+}
+
+impl From<&SignatureInput> for SignatureDto {
+    fn from(s: &SignatureInput) -> SignatureDto {
+        SignatureDto {
+            statement_id: s.statement_id.clone(),
+            statement_version: s.statement_version,
+            statement_hash: s.statement_hash.clone(),
+            reauthenticated_at: s.reauthenticated_at,
+        }
+    }
+}
+
+impl From<&SignatureDto> for SignatureInput {
+    fn from(s: &SignatureDto) -> SignatureInput {
+        SignatureInput {
+            statement_id: s.statement_id.clone(),
+            statement_version: s.statement_version,
+            statement_hash: s.statement_hash.clone(),
+            reauthenticated_at: s.reauthenticated_at,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

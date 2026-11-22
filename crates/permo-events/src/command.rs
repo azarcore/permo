@@ -5,14 +5,47 @@ use permo_core::{
     ActivityId, ActorId, ControlKindId, PermitId, RoleId, TimeWindow, Timestamp, WorkTypeId,
 };
 use permo_mod_permits::Transition;
+use permo_pack::{SignableAction, StatementDef, statement_hash};
 use permo_spatial::Shape;
 
 use crate::dto::PackPin;
 
+/// How long a re-authentication stays valid for signing: a signature's
+/// `reauthenticated_at` must lie in `[now - 120 s, now]`.
+pub const REAUTHENTICATION_WINDOW_SECS: i64 = 120;
+
+/// An electronic signature presented with a signable command: the statement
+/// signed (as the signer was shown it) and when the signer re-authenticated.
+/// The server builds it from a consumed signing ticket; `SiteState` checks
+/// it against the active packs' statement and records it in the event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignatureInput {
+    pub statement_id: String,
+    pub statement_version: u32,
+    pub statement_hash: String,
+    pub reauthenticated_at: Timestamp,
+}
+
+impl SignatureInput {
+    /// A signature of `statement` by someone who re-authenticated at
+    /// `reauthenticated_at`.
+    pub fn of(statement: &StatementDef, reauthenticated_at: Timestamp) -> SignatureInput {
+        SignatureInput {
+            statement_id: statement.id.clone(),
+            statement_version: statement.version,
+            statement_hash: statement_hash(&statement.text),
+            reauthenticated_at,
+        }
+    }
+}
+
+/// Signable commands (`Transition`, `ConfirmControl`, `ActivatePacks`) carry
+/// `signature`; without a valid one they are recorded as errors.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     ActivatePacks {
         packs: Vec<PackPin>,
+        signature: Option<SignatureInput>,
     },
     GrantRole {
         actor: ActorId,
@@ -41,10 +74,12 @@ pub enum Command {
     Transition {
         permit: PermitId,
         transition: Transition,
+        signature: Option<SignatureInput>,
     },
     ConfirmControl {
         permit: PermitId,
         control: ControlKindId,
+        signature: Option<SignatureInput>,
     },
     Tick,
     Check {
@@ -52,6 +87,36 @@ pub enum Command {
         volume: Shape,
         window: TimeWindow,
     },
+}
+
+impl Command {
+    /// The action a signature of this command signs; `None` for commands
+    /// that are not signed. Every transition is signable (mapped by name, so
+    /// new transitions inherit signing).
+    pub fn signable_action(&self) -> Option<SignableAction> {
+        match self {
+            Command::Transition { transition, .. } => Some(SignableAction::from(transition.name())),
+            Command::ConfirmControl { .. } => Some(SignableAction::ConfirmControl),
+            Command::ActivatePacks { .. } => Some(SignableAction::ActivatePacks),
+            Command::GrantRole { .. }
+            | Command::RevokeRole { .. }
+            | Command::CloseArea { .. }
+            | Command::ReopenArea { .. }
+            | Command::CreatePermit { .. }
+            | Command::Tick
+            | Command::Check { .. } => None,
+        }
+    }
+
+    /// The signature carried by a signable command.
+    pub fn signature(&self) -> Option<&SignatureInput> {
+        match self {
+            Command::Transition { signature, .. }
+            | Command::ConfirmControl { signature, .. }
+            | Command::ActivatePacks { signature, .. } => signature.as_ref(),
+            _ => None,
+        }
+    }
 }
 
 /// A command with its actor and command time. `actor` is `None` only for

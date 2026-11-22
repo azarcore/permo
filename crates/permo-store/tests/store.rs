@@ -438,6 +438,7 @@ async fn sr_aud_008_resolver_skips_forbidden_activation_pins(pool: PgPool) {
         now: at(9, 0),
         outcome,
         rechecks: vec![],
+        signature: None,
     };
     let forbidden = OutcomeDto::Error {
         error: "Forbidden".into(),

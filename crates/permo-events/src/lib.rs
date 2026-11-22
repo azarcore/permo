@@ -21,10 +21,12 @@ pub mod roles;
 pub mod state;
 
 pub use body::EventBody;
-pub use command::{Command, CommandEnvelope, CommandRejected};
+pub use command::{
+    Command, CommandEnvelope, CommandRejected, REAUTHENTICATION_WINDOW_SECS, SignatureInput,
+};
 pub use dto::{
-    ControlDto, DecisionDto, OutcomeDto, PackPin, PinRef, ReasonDto, RecheckDto, TransitionDto,
-    WindowDto,
+    ControlDto, DecisionDto, OutcomeDto, PackPin, PinRef, ReasonDto, RecheckDto, SignatureDto,
+    TransitionDto, WindowDto,
 };
 pub use encode::{EncodeError, decode, encode};
 pub use hash::{chain_hash, content_hash, text_hash, truncate_micros};

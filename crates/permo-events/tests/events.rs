@@ -61,6 +61,15 @@ fn pin() -> PackPin {
     }
 }
 
+fn signature() -> SignatureDto {
+    SignatureDto {
+        statement_id: "fm-approve".into(),
+        statement_version: 2,
+        statement_hash: "cd".repeat(32),
+        reauthenticated_at: ts("2026-11-23T08:59:00.123456789Z"),
+    }
+}
+
 fn recheck() -> RecheckDto {
     RecheckDto {
         activity: "permit:p1".into(),
@@ -86,6 +95,7 @@ fn all_bodies() -> Vec<EventBody> {
             now,
             outcome: ok(),
             rechecks: vec![recheck()],
+            signature: Some(signature()),
         },
         EventBody::RoleGranted {
             by: "root".into(),
@@ -143,6 +153,7 @@ fn all_bodies() -> Vec<EventBody> {
             outcome: ok(),
             decision: Some(decision_dto()),
             rechecks: vec![],
+            signature: Some(signature()),
         },
         EventBody::PermitTransitioned {
             by: "alice".into(),
@@ -154,6 +165,7 @@ fn all_bodies() -> Vec<EventBody> {
             outcome: ok(),
             decision: None,
             rechecks: vec![],
+            signature: None,
         },
         EventBody::ControlConfirmed {
             by: "fran".into(),
@@ -161,6 +173,7 @@ fn all_bodies() -> Vec<EventBody> {
             control: "fire-watch".into(),
             now,
             outcome: ok(),
+            signature: Some(signature()),
         },
         EventBody::Ticked {
             now,
@@ -291,7 +304,7 @@ fn decode_rejects_non_canonical_payloads() {
     let now = "2026-11-23T09:00:00Z";
     let vol = r#"{"type":"box","min":{"x":0.0,"y":0.0,"z":0.0},"max":{"x":1.5,"y":2.0,"z":3.0}}"#;
     let good_transition = format!(
-        r#"{{"kind":"permit_transitioned","by":"a","permit":"p","transition":{{"name":"approve"}},"now":"{now}","outcome":{{"result":"ok"}},"decision":null,"rechecks":[]}}"#
+        r#"{{"kind":"permit_transitioned","by":"a","permit":"p","transition":{{"name":"approve"}},"now":"{now}","outcome":{{"result":"ok"}},"decision":null,"rechecks":[],"signature":null}}"#
     );
     assert!(decode(&good_transition).is_ok());
     let good_area = format!(
@@ -304,6 +317,7 @@ fn decode_rejects_non_canonical_payloads() {
         good_transition.replace(r#"{"name":"approve"}"#, r#"{"name":"approve","x":1}"#),
         good_area.replace(r#""type":"box","#, r#""type":"box","x":1,"#),
         good_transition.replace(r#""decision":null,"#, ""),
+        good_transition.replace(r#","signature":null"#, ""),
         good_transition.replace(r#""by":"a","permit":"p","#, r#""permit":"p","by":"a","#),
     ];
     for payload in bad {

@@ -217,7 +217,16 @@ async fn successful_commands_are_broadcast(pool: PgPool) {
     ));
 }
 
-async fn run(svc: &mut SiteService, actor: &str, now: Timestamp, command: Command) {
+/// Executes `command`, signed (if signable) with the active packs' statement
+/// re-authenticated at `now` (a test path: the server signs from tickets).
+async fn run(svc: &mut SiteService, actor: &str, now: Timestamp, mut command: Command) {
+    let sig = command
+        .signable_action()
+        .and_then(|a| svc.state().runtime.site.packs().statement(a))
+        .map(|(_, s)| permo_events::SignatureInput::of(s, now));
+    if let Command::Transition { signature, .. } = &mut command {
+        *signature = sig;
+    }
     svc.execute(permo_events::CommandEnvelope {
         actor: Some(ActorId::new(actor)),
         now,
@@ -231,6 +240,7 @@ fn transition(id: &str, t: Transition) -> Command {
     Command::Transition {
         permit: PermitId::new(id),
         transition: t,
+        signature: None,
     }
 }
 

@@ -15,14 +15,21 @@
 //! atomically after the state's head, and only then does the clone replace
 //! the state — the in-memory state is never ahead of the database. A stale
 //! service (another writer appended first) reloads and reports `Conflict`.
+//!
+//! Before executing, the service checks what only it can know: the command
+//! time is at most [`MAX_CLOCK_LEAD`] ahead of the server clock
+//! (`FutureTime`), and every actor the command references is registered and
+//! not erased (`UnknownActor`), so events only ever carry opaque actor ids.
 
 use std::sync::Arc;
 
+use chrono::TimeDelta;
 use permo_core::{ActorId, Clock, SiteId};
 use permo_events::{
     Command, CommandEnvelope, CommandRejected, EventBody, MemoryResolver, PackPin, ReplayError,
     SiteState, decode, replay, truncate_micros,
 };
+use permo_mod_permits::Transition;
 use permo_store::{ChainError, NewEvent, Store, StoreError};
 
 #[derive(Debug, thiserror::Error)]
@@ -39,6 +46,47 @@ pub enum ServiceError {
     /// the command was not executed. The caller decides whether to retry.
     #[error("the site changed concurrently; reloaded, command not executed")]
     Conflict,
+    /// The command references an actor that is not registered or whose
+    /// personal data has been erased.
+    #[error("unknown or erased actor {0}")]
+    UnknownActor(ActorId),
+}
+
+/// How far a command time may be ahead of the server clock.
+pub const MAX_CLOCK_LEAD: TimeDelta = TimeDelta::minutes(5);
+
+/// Every actor id `env` references: the acting actor (except for `Tick`,
+/// which is not attributed), grantees, permit holders and handover targets.
+fn referenced_actors(env: &CommandEnvelope) -> Vec<&ActorId> {
+    let mut ids = Vec::new();
+    if matches!(env.command, Command::Tick) {
+        return ids;
+    }
+    ids.extend(env.actor.as_ref());
+    match &env.command {
+        Command::GrantRole { actor, .. } | Command::RevokeRole { actor, .. } => ids.push(actor),
+        Command::CreatePermit { holder, .. } => ids.push(holder),
+        Command::Transition {
+            transition: Transition::Handover { to },
+            ..
+        } => ids.push(to),
+        _ => {}
+    }
+    ids
+}
+
+/// Every id must be a registered, non-erased actor.
+async fn require_actors<'a>(
+    store: &Store,
+    ids: impl IntoIterator<Item = &'a ActorId>,
+) -> Result<(), ServiceError> {
+    for id in ids {
+        match store.actor(id).await? {
+            Some(record) if record.erased_at.is_none() => {}
+            _ => return Err(ServiceError::UnknownActor(id.clone())),
+        }
+    }
+    Ok(())
 }
 
 /// One open site.
@@ -63,6 +111,7 @@ impl SiteService {
         packs: Vec<PackPin>,
         admins: Vec<ActorId>,
     ) -> Result<SiteService, ServiceError> {
+        require_actors(&store, &admins).await?;
         let body = EventBody::SiteCreated {
             site: site.as_str().to_string(),
             site_model_toml,
@@ -134,6 +183,15 @@ impl SiteService {
     /// nothing. On a sequence conflict the site is reloaded and `Conflict`
     /// returned; on any error the state is unchanged (or reloaded).
     pub async fn execute(&mut self, env: CommandEnvelope) -> Result<EventBody, ServiceError> {
+        let server = self.clock.now();
+        if env.now > server + MAX_CLOCK_LEAD {
+            return Err(CommandRejected::FutureTime {
+                now: env.now,
+                server,
+            }
+            .into());
+        }
+        require_actors(&self.store, referenced_actors(&env)).await?;
         let mut resolver = self.resolver.clone();
         if let Command::ActivatePacks { packs } = &env.command {
             for pin in packs {

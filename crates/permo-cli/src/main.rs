@@ -75,7 +75,8 @@ enum SiteCommand {
         /// Published pack as `<ID>@<VERSION>` (repeatable).
         #[arg(long = "pack")]
         packs: Vec<String>,
-        /// Admin actor id (repeatable).
+        /// Admin actor id, as printed by `actor create` (repeatable); must be
+        /// registered and not erased.
         #[arg(long = "admin")]
         admins: Vec<String>,
     },

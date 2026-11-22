@@ -35,7 +35,8 @@ use permo_spatial::Shape;
 use permo_store::{Store, StoreError};
 use serde::Deserialize;
 
-/// Admin of every recorded scenario site; grants the `[[actor]]` roles.
+/// Display name of the admin of every recorded scenario site; grants the
+/// `[[actor]]` roles.
 pub const SCENARIO_ADMIN: &str = "scenario-admin";
 
 #[derive(Debug, thiserror::Error)]
@@ -370,9 +371,15 @@ impl Executor for Memory {
 
 /// Recorded executor: every operation is a command executed (and appended
 /// to the event log) by a [`SiteService`]. The clock follows command time.
+/// Scenario actor names are mapped to registered actor ids, so events carry
+/// only opaque ids.
 struct Recorded {
     svc: SiteService,
     clock: Arc<ManualClock>,
+    /// Registered id of each scenario actor name.
+    ids: BTreeMap<String, ActorId>,
+    /// Registered id of [`SCENARIO_ADMIN`].
+    admin: ActorId,
 }
 
 fn execution(e: impl std::fmt::Display) -> ScenarioError {
@@ -392,6 +399,13 @@ fn recorded_outcome(outcome: &OutcomeDto, decision: Option<&DecisionDto>) -> Obs
 }
 
 impl Recorded {
+    /// The registered id of scenario actor `name`.
+    fn id(&self, name: &ActorId) -> Result<ActorId, ScenarioError> {
+        self.ids.get(name.as_str()).cloned().ok_or_else(|| {
+            ScenarioError::Execution(format!("actor {:?} is not registered", name.as_str()))
+        })
+    }
+
     async fn command(
         &mut self,
         actor: Option<ActorId>,
@@ -416,7 +430,7 @@ impl Executor for Recorded {
     }
 
     async fn execute(&mut self, now: Timestamp, op: Op) -> Result<Observed, ScenarioError> {
-        let admin = Some(ActorId::new(SCENARIO_ADMIN));
+        let admin = Some(self.admin.clone());
         let (actor, command) = match op {
             Op::Tick => (None, Command::Tick),
             Op::Check {
@@ -442,7 +456,7 @@ impl Executor for Recorded {
                 Command::CreatePermit {
                     permit,
                     permit_type,
-                    holder,
+                    holder: self.id(&holder)?,
                     volume,
                     window,
                 },
@@ -451,12 +465,24 @@ impl Executor for Recorded {
                 actor,
                 permit,
                 transition,
-            } => (Some(actor.id), Command::Transition { permit, transition }),
+            } => {
+                let transition = match transition {
+                    Transition::Handover { to } => Transition::Handover { to: self.id(&to)? },
+                    t => t,
+                };
+                (
+                    Some(self.id(&actor.id)?),
+                    Command::Transition { permit, transition },
+                )
+            }
             Op::ConfirmControl {
                 actor,
                 permit,
                 control,
-            } => (Some(actor.id), Command::ConfirmControl { permit, control }),
+            } => (
+                Some(self.id(&actor.id)?),
+                Command::ConfirmControl { permit, control },
+            ),
             Op::CloseArea {
                 area,
                 volume,
@@ -1025,11 +1051,42 @@ async fn replay_step(index: usize, store: &Store, live: &Recorded) -> StepResult
     }
 }
 
+/// Registers one actor per scenario actor name (every `[[actor]]`, plus any
+/// permit holder or handover target named only in a step), with the name as
+/// display name. Returns name → registered id.
+async fn register_actors(
+    store: &Store,
+    file: &ScenarioFile,
+    now: Timestamp,
+) -> Result<BTreeMap<String, ActorId>, ScenarioError> {
+    let names: BTreeSet<&str> = file
+        .actor
+        .iter()
+        .map(|a| a.id.as_str())
+        .chain(
+            file.step
+                .iter()
+                .flat_map(|s| [s.holder.as_deref(), s.handover_to.as_deref()])
+                .flatten(),
+        )
+        .collect();
+    let mut ids = BTreeMap::new();
+    for name in names {
+        let id = store
+            .create_actor(Some(name), None, now)
+            .await
+            .map_err(execution)?;
+        ids.insert(name.to_string(), id);
+    }
+    Ok(ids)
+}
+
 /// Runs one scenario file through a [`SiteService`] on `store`: the packs
-/// are published, the site (id: the file stem, suffixed if taken) created
-/// with admin [`SCENARIO_ADMIN`], each `[[actor]]`'s roles granted at
-/// `start`, and every step executed as a recorded command. A final `replay`
-/// step re-opens the site and compares it with the live state.
+/// are published, one actor registered per scenario actor name and for
+/// [`SCENARIO_ADMIN`], the site (id: the file stem, suffixed if taken)
+/// created with that admin, each `[[actor]]`'s roles granted at `start`, and
+/// every step executed as a recorded command. A final `replay` step re-opens
+/// the site and compares it with the live state.
 pub async fn run_scenario_recorded(
     path: &Path,
     store: &Store,
@@ -1043,6 +1100,12 @@ pub async fn run_scenario_recorded(
     let site = unique_site(store, path).await?;
     let model = with_site_id(&site_path, &read_text(&site_path)?, site.as_str())?;
 
+    let ids = register_actors(store, &file, h.start).await?;
+    let admin = store
+        .create_actor(Some(SCENARIO_ADMIN), None, h.start)
+        .await
+        .map_err(execution)?;
+
     let clock = Arc::new(ManualClock::new(h.start));
     let dyn_clock: Arc<dyn Clock> = clock.clone();
     let svc = SiteService::create(
@@ -1052,7 +1115,7 @@ pub async fn run_scenario_recorded(
         model,
         vocabulary,
         pins,
-        vec![ActorId::new(SCENARIO_ADMIN)],
+        vec![admin.clone()],
     )
     .await
     .map_err(|e| match e {
@@ -1066,15 +1129,21 @@ pub async fn run_scenario_recorded(
         e => execution(e),
     })?;
 
-    let mut exec = Recorded { svc, clock };
+    let mut exec = Recorded {
+        svc,
+        clock,
+        ids,
+        admin,
+    };
     for actor in actors.values() {
+        let id = exec.id(&actor.id)?;
         for role in &actor.roles {
             let body = exec
                 .command(
-                    Some(ActorId::new(SCENARIO_ADMIN)),
+                    Some(exec.admin.clone()),
                     h.start,
                     Command::GrantRole {
-                        actor: actor.id.clone(),
+                        actor: id.clone(),
                         role: role.clone(),
                     },
                 )

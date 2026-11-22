@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use permo_cli::scenario::run_scenario;
+use permo_events::{EventBody, decode};
 
 fn scenarios_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenarios")
@@ -135,6 +136,23 @@ async fn sr_aud_005_all_scenarios_record_and_replay(pool: sqlx::PgPool) {
             .await
             .unwrap_or_else(|e| panic!("{stem}: {e}"));
         assert!(chain.events > 1, "{stem}: {chain:?}");
+        // Events reference registered actor ids, never scenario names.
+        let events = store
+            .read_events(&permo_core::SiteId::new(stem))
+            .await
+            .unwrap();
+        for e in &events[1..] {
+            for name in ["alice", "bob", "carol", "ivan", "fran", "scenario-admin"] {
+                for field in ["by", "holder", "actor", "to"] {
+                    let named = format!("\"{field}\":\"{name}\"");
+                    assert!(!e.payload.contains(&named), "{stem}: {}", e.payload);
+                }
+            }
+        }
+        let EventBody::SiteCreated { admins, .. } = decode(&events[0].payload).unwrap() else {
+            panic!("{stem}: first event");
+        };
+        assert!(admins.iter().all(|a| a.starts_with("act_")), "{admins:?}");
     }
     let err = permo_cli::scenario::run_scenario_recorded(
         &scenarios_dir().join("missing-matrix-entry.toml"),

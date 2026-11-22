@@ -42,8 +42,25 @@ fn win(h0: u32, h1: u32) -> TimeWindow {
     TimeWindow::new(at(h0, 0), Some(at(h1, 0))).unwrap()
 }
 
+/// Server clock: late enough that no test command is in the future.
 fn clock() -> Arc<dyn Clock> {
-    Arc::new(ManualClock::new(at(6, 0)))
+    Arc::new(ManualClock::new(at(23, 0)))
+}
+
+/// Actors every test may reference (ids equal to their test names).
+const ACTORS: [&str; 6] = ["root", "alice", "bob", "ivan", "fran", "carol"];
+
+/// A store whose actor table holds [`ACTORS`].
+async fn store_of(pool: PgPool) -> Store {
+    for id in ACTORS {
+        sqlx::query("INSERT INTO actors (actor_id, display_name, created_at) VALUES ($1, $1, $2)")
+            .bind(id)
+            .bind(at(6, 0))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    Store::from_pool(pool)
 }
 
 fn site() -> SiteId {
@@ -217,7 +234,7 @@ async fn issue(svc: &mut SiteService, id: &str, h: u32) {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn create_then_open_round_trip(pool: PgPool) {
-    let store = Store::from_pool(pool);
+    let store = store_of(pool).await;
     let mut svc = created(&store).await;
     assert_eq!(svc.site(), &site());
     assert_eq!(svc.state().seq, 1);
@@ -282,7 +299,7 @@ async fn create_then_open_round_trip(pool: PgPool) {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn invalid_site_not_written(pool: PgPool) {
-    let store = Store::from_pool(pool);
+    let store = store_of(pool).await;
     let unpublished = PackPin {
         id: "facility-maintenance".into(),
         version: "0.1.0".into(),
@@ -310,7 +327,7 @@ async fn invalid_site_not_written(pool: PgPool) {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn stale_service_gets_conflict_and_reloads(pool: PgPool) {
-    let store = Store::from_pool(pool);
+    let store = store_of(pool).await;
     drop(created(&store).await);
     let mut a = open(&store).await;
     let mut b = open(&store).await;
@@ -346,7 +363,7 @@ async fn stale_service_gets_conflict_and_reloads(pool: PgPool) {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn failed_append_leaves_state_unchanged(pool: PgPool) {
-    let store = Store::from_pool(pool.clone());
+    let store = store_of(pool.clone()).await;
     let mut a = created(&store).await;
     staff(&mut a).await;
     run(
@@ -423,7 +440,7 @@ async fn failed_append_leaves_state_unchanged(pool: PgPool) {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn sr_pmt_007b_activation_recorded_and_replayed(pool: PgPool) {
-    let store = Store::from_pool(pool);
+    let store = store_of(pool).await;
     let mut svc = created(&store).await;
     staff(&mut svc).await;
     for (id, ty) in [("hot", "hot-work"), ("gm", "general-maintenance")] {
@@ -488,7 +505,7 @@ async fn sr_pmt_007b_activation_recorded_and_replayed(pool: PgPool) {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn activating_unpublished_pin_rejected_without_event(pool: PgPool) {
-    let store = Store::from_pool(pool);
+    let store = store_of(pool).await;
     let mut svc = created(&store).await;
     let missing = PackPin {
         id: "facility-maintenance".into(),
@@ -511,7 +528,7 @@ async fn activating_unpublished_pin_rejected_without_event(pool: PgPool) {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn sr_aud_006_check_with_long_float_reopens(pool: PgPool) {
-    let store = Store::from_pool(pool);
+    let store = store_of(pool).await;
     let mut svc = created(&store).await;
     let volume = Shape::Box(Aabb {
         min: Vec3 {
@@ -543,7 +560,7 @@ async fn sr_aud_006_check_with_long_float_reopens(pool: PgPool) {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn sr_aud_007_unrecordable_input_rejected_and_site_reopens(pool: PgPool) {
-    let store = Store::from_pool(pool);
+    let store = store_of(pool).await;
     let mut svc = created(&store).await;
     let mut deep = near_plant_room();
     for _ in 0..130 {
@@ -602,7 +619,7 @@ async fn publish_as(store: &Store, version: &str) -> PackPin {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn sr_aud_008_non_admin_activation_with_bogus_pin_rejected(pool: PgPool) {
-    let store = Store::from_pool(pool);
+    let store = store_of(pool).await;
     let mut svc = created(&store).await;
     let nope = PackPin {
         id: "nope".into(),
@@ -649,7 +666,7 @@ async fn sr_aud_008_non_admin_activation_with_bogus_pin_rejected(pool: PgPool) {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn failed_admin_activation_reopens(pool: PgPool) {
-    let store = Store::from_pool(pool);
+    let store = store_of(pool).await;
     let mut svc = created(&store).await;
     let v2 = publish_as(&store, "0.2.0").await;
     // The same pack twice: an invalid pack set, recorded as InvalidPack.
@@ -674,7 +691,7 @@ async fn failed_admin_activation_reopens(pool: PgPool) {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn tampered_pack_files_surface_as_store_error(pool: PgPool) {
-    let store = Store::from_pool(pool.clone());
+    let store = store_of(pool.clone()).await;
     let mut svc = created(&store).await;
     let v2 = publish_as(&store, "0.2.0").await;
     for sql in [
@@ -702,4 +719,148 @@ async fn tampered_pack_files_surface_as_store_error(pool: PgPool) {
         "{r:?}"
     );
     assert_eq!(store.head(&site()).await.unwrap().0, 1);
+}
+
+fn rejected(r: &Result<EventBody, ServiceError>) -> bool {
+    matches!(r, Err(ServiceError::Rejected(_)))
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn future_command_time_rejected(pool: PgPool) {
+    let store = store_of(pool).await;
+    let pin = publish(&store).await;
+    let server = Arc::new(ManualClock::new(at(7, 0)));
+    let mut svc = SiteService::create(
+        store.clone(),
+        server.clone(),
+        site(),
+        model_text(),
+        std::fs::read_to_string(VOCAB).unwrap(),
+        vec![pin],
+        vec![ActorId::new("root")],
+    )
+    .await
+    .unwrap();
+    let late = at(7, 5) + chrono::Duration::seconds(1);
+    let r = run(&mut svc, None, late, Command::Tick).await;
+    match r {
+        Err(ServiceError::Rejected(permo_events::CommandRejected::FutureTime { now, server })) => {
+            assert_eq!((now, server), (late, at(7, 0)));
+        }
+        other => panic!("expected FutureTime, got {other:?}"),
+    }
+    let r = run(&mut svc, Some("root"), late, grant("alice", "requester")).await;
+    assert!(rejected(&r), "{r:?}");
+    assert_eq!(store.head(&site()).await.unwrap().0, 1);
+    // Up to five minutes ahead of the server clock is accepted.
+    run(&mut svc, None, at(7, 5), Command::Tick).await.unwrap();
+    assert_eq!(store.head(&site()).await.unwrap().0, 2);
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn sr_aud_009_unknown_actor_rejected(pool: PgPool) {
+    let store = store_of(pool).await;
+    // An unknown admin: no site is created.
+    let pin = publish(&store).await;
+    let r = SiteService::create(
+        store.clone(),
+        clock(),
+        site(),
+        model_text(),
+        std::fs::read_to_string(VOCAB).unwrap(),
+        vec![pin.clone()],
+        vec![ActorId::new("mallory")],
+    )
+    .await;
+    assert!(
+        matches!(&r, Err(ServiceError::UnknownActor(a)) if a.as_str() == "mallory"),
+        "{:?}",
+        r.err()
+    );
+    assert!(store.list_sites().await.unwrap().is_empty());
+
+    let mut svc = create_with(&store, vec![pin]).await.unwrap();
+    let unknown = |r: &Result<EventBody, ServiceError>, who: &str| matches!(r, Err(ServiceError::UnknownActor(a)) if a.as_str() == who);
+    // As the acting actor.
+    let r = run(&mut svc, Some("mallory"), at(7, 0), Command::Tick).await;
+    assert!(r.is_ok(), "ticks are not attributed: {r:?}");
+    let r = run(
+        &mut svc,
+        Some("mallory"),
+        at(7, 0),
+        grant("alice", "requester"),
+    )
+    .await;
+    assert!(unknown(&r, "mallory"), "{r:?}");
+    // As grantee, holder and handover target.
+    let r = run(
+        &mut svc,
+        Some("root"),
+        at(7, 0),
+        grant("mallory", "requester"),
+    )
+    .await;
+    assert!(unknown(&r, "mallory"), "{r:?}");
+    let r = run(
+        &mut svc,
+        Some("root"),
+        at(7, 0),
+        Command::RevokeRole {
+            actor: ActorId::new("mallory"),
+            role: RoleId::new("requester"),
+        },
+    )
+    .await;
+    assert!(unknown(&r, "mallory"), "{r:?}");
+    let mut permit = create_permit("p", "general-maintenance", space("L2-office"));
+    if let Command::CreatePermit { holder, .. } = &mut permit {
+        *holder = ActorId::new("mallory");
+    }
+    let r = run(&mut svc, Some("root"), at(7, 0), permit).await;
+    assert!(unknown(&r, "mallory"), "{r:?}");
+    let r = run(
+        &mut svc,
+        Some("root"),
+        at(7, 0),
+        transition(
+            "p",
+            Transition::Handover {
+                to: ActorId::new("mallory"),
+            },
+        ),
+    )
+    .await;
+    assert!(unknown(&r, "mallory"), "{r:?}");
+    // Only the tick was recorded.
+    assert_eq!(store.head(&site()).await.unwrap().0, 2);
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn sr_aud_009_erased_actor_rejected_as_holder_and_grantee(pool: PgPool) {
+    let store = store_of(pool).await;
+    let mut svc = created(&store).await;
+    store
+        .erase_actor(&ActorId::new("alice"), at(6, 30))
+        .await
+        .unwrap();
+    let erased = |r: &Result<EventBody, ServiceError>| matches!(r, Err(ServiceError::UnknownActor(a)) if a.as_str() == "alice");
+    let r = run(
+        &mut svc,
+        Some("root"),
+        at(7, 0),
+        grant("alice", "requester"),
+    )
+    .await;
+    assert!(erased(&r), "{r:?}");
+    let r = run(
+        &mut svc,
+        Some("root"),
+        at(7, 0),
+        create_permit("p", "general-maintenance", space("L2-office")),
+    )
+    .await;
+    assert!(erased(&r), "{r:?}");
+    let r = run(&mut svc, Some("alice"), at(7, 0), Command::Tick).await;
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(store.head(&site()).await.unwrap().0, 2);
 }

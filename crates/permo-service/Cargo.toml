@@ -12,13 +12,13 @@ workspace = true
 permo-core = { path = "../permo-core" }
 permo-events = { path = "../permo-events" }
 permo-store = { path = "../permo-store" }
+permo-mod-permits = { path = "../../modules/permo-mod-permits" }
+chrono = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-chrono = { workspace = true }
 sqlx = { workspace = true }
 tokio = { workspace = true }
 permo-pack = { path = "../permo-pack" }
 permo-spatial = { path = "../permo-spatial" }
-permo-mod-permits = { path = "../../modules/permo-mod-permits" }
 permo-mod-zones = { path = "../../modules/permo-mod-zones" }

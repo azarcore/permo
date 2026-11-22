@@ -87,6 +87,11 @@ pub enum CommandRejected {
     /// be replayed; nothing is recorded and the state is unchanged.
     #[error("event cannot be recorded: {reason}")]
     Unrecordable { reason: String },
+    /// The command time is too far ahead of the server clock (checked by the
+    /// service, not by `SiteState`): accepting it would make every later
+    /// command `TimeWentBackwards`.
+    #[error("command time {now} is ahead of the server clock {server}")]
+    FutureTime { now: Timestamp, server: Timestamp },
 }
 
 /// Deepest `Shape::Union` nesting a command volume may have.

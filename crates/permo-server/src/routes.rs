@@ -23,7 +23,7 @@ use permo_core::{ActivityId, ActorId, Clock, PermitId, RoleId, SiteId, SystemClo
 use permo_events::dto::DecisionDto;
 use permo_events::{Command, RoleBook, SITE_ADMIN, SignatureInput, decode};
 use permo_service::SiteService;
-use permo_store::throttle::UNKNOWN_IP;
+use permo_store::throttle::{LoginAttempt, UNKNOWN_IP};
 use permo_store::{Principal, Store, StoreError};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -474,14 +474,15 @@ async fn issue_token(
         ));
     }
     let now = state.clock.now();
-    check_throttle(&state, &req.username, &peer, now).await?;
+    // Admitted (and recorded as a pending failure) before any hashing.
+    let attempt = admit(&state, &req.username, &peer, now).await?;
     let verified = state
         .store
         .verify_password(&req.username, &req.password)
         .await?;
     state
         .store
-        .record_login(&req.username, peer.as_str(), verified.is_some(), now)
+        .finish_login(attempt, verified.is_some())
         .await?;
     let principal = verified.ok_or(ApiError::InvalidCredentials)?;
     let (token_id, token) = state
@@ -512,15 +513,12 @@ async fn issue_signing_ticket(
         .username_of(&principal.account)
         .await?
         .ok_or(ApiError::Unauthorized)?;
-    check_throttle(&state, &username, &peer, now).await?;
+    let attempt = admit(&state, &username, &peer, now).await?;
     let issued = state
         .store
         .issue_signing_ticket(&principal, &req.password, now)
         .await?;
-    state
-        .store
-        .record_login(&username, peer.as_str(), issued.is_some(), now)
-        .await?;
+    state.store.finish_login(attempt, issued.is_some()).await?;
     let (ticket, expires_at) = issued.ok_or(ApiError::InvalidCredentials)?;
     Ok((
         StatusCode::CREATED,
@@ -550,19 +548,22 @@ impl<S: Send + Sync> FromRequestParts<S> for PeerIp {
     }
 }
 
-/// Refuses with `429 too_many_attempts` while `username` or `ip` is
+/// Atomically admits an attempt (recording it as a pending failure) or
+/// refuses with `429 too_many_attempts` while `username` or `ip` is
 /// blocked. Runs before any password hashing and answers the same whether
-/// or not the username exists.
-async fn check_throttle(
+/// or not the username exists. `Retry-After` rounds up to whole seconds.
+async fn admit(
     state: &AppState,
     username: &str,
     ip: &str,
     now: Timestamp,
-) -> Result<(), ApiError> {
-    match state.store.login_allowed(username, ip, now).await? {
-        Ok(()) => Ok(()),
+) -> Result<LoginAttempt, ApiError> {
+    match state.store.begin_login(username, ip, now).await? {
+        Ok(attempt) => Ok(attempt),
         Err(retry) => Err(ApiError::TooManyAttempts {
-            retry_after_secs: retry.num_seconds().max(1).unsigned_abs(),
+            retry_after_secs: u64::try_from((retry.num_milliseconds() + 999) / 1000)
+                .unwrap_or(1)
+                .max(1),
         }),
     }
 }
@@ -1114,7 +1115,6 @@ async fn serve_connections(
 ) {
     use hyper_util::rt::{TokioIo, TokioTimer};
     use hyper_util::server::graceful::GracefulShutdown;
-    use hyper_util::service::TowerToHyperService;
 
     let mut builder = hyper::server::conn::http1::Builder::new();
     builder
@@ -1140,9 +1140,14 @@ async fn serve_connections(
         };
         let (stream, peer) = stream;
         // The handlers see the connection's peer address (`ConnectInfo`).
-        let service = app.clone().layer(axum::Extension(ConnectInfo(peer)));
-        let conn =
-            builder.serve_connection(TokioIo::new(stream), TowerToHyperService::new(service));
+        let app = app.clone();
+        let service =
+            hyper::service::service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
+                req.extensions_mut().insert(ConnectInfo(peer));
+                let mut app = app.clone();
+                async move { tower::Service::call(&mut app, req).await }
+            });
+        let conn = builder.serve_connection(TokioIo::new(stream), service);
         let conn = graceful.watch(conn);
         connections.spawn(async move {
             if let Err(error) = conn.await {

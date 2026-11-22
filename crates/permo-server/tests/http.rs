@@ -2531,10 +2531,12 @@ async fn throttled_before_hashing(pool: PgPool) {
     let store = store_of(pool.clone()).await;
     let now = at(7, 0);
     for _ in 0..5 {
-        store
-            .record_login("alice", "10.0.0.1", false, now)
+        let a = store
+            .begin_login("alice", "10.0.0.1", now)
             .await
+            .unwrap()
             .unwrap();
+        store.finish_login(a, false).await.unwrap();
     }
     // A store that has never hashed anything: its peak must stay 0.
     let fresh = Store::from_pool(pool);
@@ -2629,4 +2631,30 @@ async fn throttle_uses_the_connection_peer_address(_pool: PgPoolOptions, opts: P
         .unwrap()
         .unwrap()
         .unwrap();
+}
+
+/// Racing guesses are admitted atomically: of 50 concurrent wrong-password
+/// logins for one username, at most 5 are verified (401), the rest 429.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn concurrent_guesses_are_bounded(pool: PgPool) {
+    let (app, _clock) = throttled_app(store_of(pool).await);
+    let mut tasks = Vec::new();
+    for i in 0..50 {
+        let app = app.clone();
+        tasks.push(tokio::spawn(async move {
+            let ip = format!("10.0.2.{i}");
+            send_full(&app, login_req("alice", "wrong password!!", &ip))
+                .await
+                .0
+        }));
+    }
+    let (mut unauthorized, mut throttled) = (0, 0);
+    for t in tasks {
+        match t.await.unwrap() {
+            StatusCode::UNAUTHORIZED => unauthorized += 1,
+            StatusCode::TOO_MANY_REQUESTS => throttled += 1,
+            other => panic!("unexpected {other}"),
+        }
+    }
+    assert_eq!((unauthorized, throttled), (5, 45));
 }

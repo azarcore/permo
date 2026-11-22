@@ -1,0 +1,529 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use chrono::{TimeZone, Utc};
+use permo_core::{
+    ActivityId, ActorId, ControlKindId, PermitId, RoleId, SpaceId, TimeWindow, Timestamp,
+    WorkTypeId,
+};
+use permo_events::*;
+use permo_mod_permits::Transition;
+use permo_mod_zones::SiteModel;
+use permo_pack::{PackSources, load_pack_from_sources, read_pack_sources};
+use permo_spatial::{Aabb, Shape, Vec3};
+
+const VOCAB: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../packs/_vocabulary/hazards.toml"
+);
+const FACILITY: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../packs/facility-maintenance"
+);
+const BUILDING: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../scenarios/sites/demo-building.toml"
+);
+
+fn sources() -> PackSources {
+    read_pack_sources(Path::new(FACILITY)).unwrap()
+}
+
+fn pin_of(sources: &PackSources) -> PackPin {
+    let pack = load_pack_from_sources(sources).unwrap();
+    PackPin {
+        id: pack.manifest.id.clone(),
+        version: pack.manifest.version.to_string(),
+        content_hash: content_hash(sources),
+    }
+}
+
+fn pin() -> PackPin {
+    pin_of(&sources())
+}
+
+fn resolver() -> MemoryResolver {
+    let s = sources();
+    MemoryResolver(BTreeMap::from([(pin_of(&s), s)]))
+}
+
+fn model_text() -> String {
+    std::fs::read_to_string(BUILDING).unwrap()
+}
+
+fn site_created() -> EventBody {
+    let model = SiteModel::from_toml_str("site_model.toml", &model_text()).unwrap();
+    EventBody::SiteCreated {
+        site: model.site.as_str().to_string(),
+        site_model_toml: model_text(),
+        vocabulary_toml: std::fs::read_to_string(VOCAB).unwrap(),
+        packs: vec![pin()],
+        admins: vec!["root".into()],
+    }
+}
+
+fn at(h: u32, m: u32) -> Timestamp {
+    Utc.with_ymd_and_hms(2026, 11, 23, h, m, 0).unwrap()
+}
+
+fn win(h0: u32, h1: u32) -> TimeWindow {
+    TimeWindow::new(at(h0, 0), Some(at(h1, 0))).unwrap()
+}
+
+fn plant_room() -> Shape {
+    let model = SiteModel::from_toml_str("site_model.toml", &model_text()).unwrap();
+    model
+        .space_shape(&SpaceId::new("L2-plant-room"))
+        .unwrap()
+        .clone()
+}
+
+fn near_plant_room() -> Shape {
+    Shape::Box(Aabb {
+        min: Vec3 {
+            x: 15.0,
+            y: 0.0,
+            z: 4.0,
+        },
+        max: Vec3 {
+            x: 16.0,
+            y: 10.0,
+            z: 8.0,
+        },
+    })
+}
+
+/// A site under test: the live state plus every event body produced.
+struct Log {
+    state: SiteState,
+    bodies: Vec<EventBody>,
+    resolver: MemoryResolver,
+}
+
+impl Log {
+    fn new() -> Log {
+        let resolver = resolver();
+        let created = site_created();
+        let state = match SiteState::create(&created, &resolver) {
+            Ok(s) => s,
+            Err(e) => panic!("create: {e:?}"),
+        };
+        Log {
+            state,
+            bodies: vec![created],
+            resolver,
+        }
+    }
+
+    fn run(&mut self, actor: Option<&str>, now: Timestamp, command: Command) -> EventBody {
+        let env = CommandEnvelope {
+            actor: actor.map(ActorId::new),
+            now,
+            command,
+        };
+        let body = self.state.execute(env, &self.resolver).unwrap();
+        self.bodies.push(body.clone());
+        body
+    }
+
+    fn grant(&mut self, now: Timestamp, actor: &str, role: &str) -> EventBody {
+        self.run(
+            Some("root"),
+            now,
+            Command::GrantRole {
+                actor: ActorId::new(actor),
+                role: RoleId::new(role),
+            },
+        )
+    }
+
+    fn create(&mut self, now: Timestamp, id: &str, ty: &str, volume: Shape) -> EventBody {
+        self.run(
+            Some("alice"),
+            now,
+            Command::CreatePermit {
+                permit: PermitId::new(id),
+                permit_type: format!("facility-maintenance/{ty}"),
+                holder: ActorId::new("alice"),
+                volume,
+                window: win(8, 12),
+            },
+        )
+    }
+
+    fn transition(&mut self, now: Timestamp, actor: &str, id: &str, t: Transition) -> EventBody {
+        self.run(
+            Some(actor),
+            now,
+            Command::Transition {
+                permit: PermitId::new(id),
+                transition: t,
+            },
+        )
+    }
+
+    fn state_of(&self, id: &str) -> String {
+        dto::state_name(
+            &self
+                .state
+                .runtime
+                .permits
+                .get(&PermitId::new(id))
+                .unwrap()
+                .state,
+        )
+        .to_string()
+    }
+}
+
+fn outcome(body: &EventBody) -> OutcomeDto {
+    match body {
+        EventBody::PacksActivated { outcome, .. }
+        | EventBody::RoleGranted { outcome, .. }
+        | EventBody::RoleRevoked { outcome, .. }
+        | EventBody::AreaClosed { outcome, .. }
+        | EventBody::AreaReopened { outcome, .. }
+        | EventBody::PermitCreated { outcome, .. }
+        | EventBody::PermitTransitioned { outcome, .. }
+        | EventBody::ControlConfirmed { outcome, .. }
+        | EventBody::Ticked { outcome, .. } => outcome.clone(),
+        other => panic!("no outcome on {other:?}"),
+    }
+}
+
+fn err(name: &str) -> OutcomeDto {
+    OutcomeDto::Error { error: name.into() }
+}
+
+fn state(name: &str) -> OutcomeDto {
+    OutcomeDto::State { state: name.into() }
+}
+
+fn staffed() -> Log {
+    let mut log = Log::new();
+    log.grant(at(7, 0), "alice", "requester");
+    log.grant(at(7, 0), "bob", "area-authority");
+    log.grant(at(7, 0), "ivan", "issuer");
+    log.grant(at(7, 0), "fran", "fire-watch");
+    log
+}
+
+/// The gas-leak day: gas-line work goes active, hot work nearby is blocked,
+/// the area authority closes the area, the day ticks past the window.
+fn gas_leak_day() -> Log {
+    let mut log = staffed();
+    log.create(at(7, 5), "gas", "gas-line-work", plant_room());
+    log.transition(at(7, 10), "alice", "gas", Transition::Request);
+    log.transition(at(7, 20), "bob", "gas", Transition::Approve);
+    let issued = log.transition(at(8, 0), "ivan", "gas", Transition::Issue);
+    assert_eq!(outcome(&issued), state("active"));
+
+    log.create(at(8, 5), "hot", "hot-work", near_plant_room());
+    log.transition(at(8, 10), "alice", "hot", Transition::Request);
+    let blocked = log.transition(at(8, 15), "bob", "hot", Transition::Approve);
+    assert_eq!(outcome(&blocked), err("Blocked"));
+    let confirmed = log.run(
+        Some("fran"),
+        at(8, 20),
+        Command::ConfirmControl {
+            permit: PermitId::new("hot"),
+            control: ControlKindId::new("fire-watch"),
+        },
+    );
+    assert_eq!(outcome(&confirmed), OutcomeDto::Ok);
+    let check = log.run(
+        Some("alice"),
+        at(8, 25),
+        Command::Check {
+            work_type: WorkTypeId::new("facility-maintenance/hot-work"),
+            volume: near_plant_room(),
+            window: win(9, 10),
+        },
+    );
+    let EventBody::CheckRecorded { decision, .. } = &check else {
+        panic!("{check:?}");
+    };
+    assert_eq!(decision.verdict, "red");
+
+    let activated = log.run(
+        Some("root"),
+        at(8, 30),
+        Command::ActivatePacks { packs: vec![pin()] },
+    );
+    assert_eq!(outcome(&activated), OutcomeDto::Ok);
+
+    let closed = log.run(
+        Some("bob"),
+        at(9, 0),
+        Command::CloseArea {
+            area: ActivityId::new("closure"),
+            label: "Gas leak".into(),
+            volume: plant_room(),
+            window: win(9, 11),
+        },
+    );
+    assert_eq!(outcome(&closed), OutcomeDto::Ok);
+    let EventBody::AreaClosed { rechecks, .. } = &closed else {
+        panic!("{closed:?}");
+    };
+    assert!(
+        rechecks.iter().any(|r| r.activity == "permit:gas"),
+        "{rechecks:?}"
+    );
+    let reopened = log.run(
+        Some("bob"),
+        at(11, 0),
+        Command::ReopenArea {
+            area: ActivityId::new("closure"),
+        },
+    );
+    assert_eq!(outcome(&reopened), OutcomeDto::Ok);
+
+    let ticked = log.run(None, at(12, 30), Command::Tick);
+    assert_eq!(outcome(&ticked), OutcomeDto::Ok);
+    log
+}
+
+#[test]
+fn sr_aud_001_replay_reproduces_every_outcome() {
+    let log = gas_leak_day();
+    // apply re-executes every body and requires encode(produced) == encode(stored).
+    let replayed = match replay(&log.bodies, &log.resolver) {
+        Ok(s) => s,
+        Err(e) => panic!("replay: {e}"),
+    };
+    for p in log.state.runtime.permits.permits() {
+        let r = replayed.runtime.permits.get(&p.id).unwrap();
+        assert_eq!(r.state, p.state, "{}", p.id);
+        assert_eq!(r.last_decision, p.last_decision, "{}", p.id);
+    }
+    assert_eq!(
+        replayed.runtime.permits.permits().count(),
+        log.state.runtime.permits.permits().count()
+    );
+    assert_eq!(replayed.roles, log.state.roles);
+    assert_eq!(replayed.packs, log.state.packs);
+    assert_eq!(replayed.seq, log.state.seq);
+    assert_eq!(replayed.seq, i64::try_from(log.bodies.len()).unwrap());
+    assert_eq!(replayed.last_now, log.state.last_now);
+    assert_eq!(replayed.site, log.state.site);
+}
+
+fn position(log: &Log, pred: impl Fn(&EventBody) -> bool) -> usize {
+    log.bodies.iter().position(pred).unwrap()
+}
+
+#[test]
+fn sr_aud_002_altered_outcome_detected() {
+    let log = gas_leak_day();
+
+    // An issued permit's outcome rewritten to `approved`.
+    let i = position(
+        &log,
+        |b| matches!(b, EventBody::PermitTransitioned { outcome, .. } if *outcome == state("active")),
+    );
+    let mut bodies = log.bodies.clone();
+    if let EventBody::PermitTransitioned { outcome, .. } = &mut bodies[i] {
+        *outcome = state("approved");
+    }
+    match replay(&bodies, &log.resolver) {
+        Err(ReplayError::Divergence { seq, .. }) => {
+            assert_eq!(seq, i64::try_from(i).unwrap() + 1);
+        }
+        Err(e) => panic!("expected Divergence, got {e}"),
+        Ok(_) => panic!("altered outcome replayed"),
+    }
+
+    // The blocked approval's red verdict rewritten to green.
+    let j = position(
+        &log,
+        |b| matches!(b, EventBody::PermitTransitioned { outcome, .. } if *outcome == err("Blocked")),
+    );
+    let mut bodies = log.bodies.clone();
+    if let EventBody::PermitTransitioned {
+        decision: Some(d), ..
+    } = &mut bodies[j]
+    {
+        assert_eq!(d.verdict, "red");
+        d.verdict = "green".into();
+    }
+    match replay(&bodies, &log.resolver) {
+        Err(ReplayError::Divergence { seq, .. }) => {
+            assert_eq!(seq, i64::try_from(j).unwrap() + 1);
+        }
+        Err(e) => panic!("expected Divergence, got {e}"),
+        Ok(_) => panic!("altered verdict replayed"),
+    }
+}
+
+#[test]
+fn roles_come_from_grants_not_caller() {
+    let mut log = Log::new();
+    log.grant(at(7, 0), "alice", "requester");
+    log.create(at(7, 5), "gas", "gas-line-work", plant_room());
+    log.transition(at(7, 10), "alice", "gas", Transition::Request);
+    let denied = log.transition(at(7, 15), "alice", "gas", Transition::Approve);
+    assert_eq!(outcome(&denied), err("Forbidden"));
+    assert_eq!(log.state_of("gas"), "requested");
+
+    log.grant(at(7, 20), "alice", "area-authority");
+    let approved = log.transition(at(7, 25), "alice", "gas", Transition::Approve);
+    assert_eq!(outcome(&approved), state("approved"));
+    assert!(replay(&log.bodies, &log.resolver).is_ok());
+}
+
+#[test]
+fn non_admin_cannot_grant_or_activate() {
+    let mut log = Log::new();
+    let granted = log.run(
+        Some("bob"),
+        at(7, 0),
+        Command::GrantRole {
+            actor: ActorId::new("bob"),
+            role: RoleId::new(SITE_ADMIN),
+        },
+    );
+    assert_eq!(outcome(&granted), err("Forbidden"));
+    assert!(!log.state.roles.has(&ActorId::new("bob"), SITE_ADMIN));
+
+    let activated = log.run(
+        Some("bob"),
+        at(7, 5),
+        Command::ActivatePacks { packs: vec![pin()] },
+    );
+    assert_eq!(outcome(&activated), err("Forbidden"));
+
+    let closed = log.run(
+        Some("bob"),
+        at(7, 10),
+        Command::CloseArea {
+            area: ActivityId::new("closure"),
+            label: "x".into(),
+            volume: plant_room(),
+            window: win(9, 10),
+        },
+    );
+    assert_eq!(outcome(&closed), err("Forbidden"));
+    assert_eq!(log.state.seq, 4);
+    assert!(replay(&log.bodies, &log.resolver).is_ok());
+}
+
+#[test]
+fn last_admin_cannot_be_revoked() {
+    let mut log = Log::new();
+    let revoke = |actor: &str| Command::RevokeRole {
+        actor: ActorId::new(actor),
+        role: RoleId::new(SITE_ADMIN),
+    };
+    let refused = log.run(Some("root"), at(7, 0), revoke("root"));
+    assert_eq!(outcome(&refused), err("LastAdmin"));
+    assert!(log.state.roles.has(&ActorId::new("root"), SITE_ADMIN));
+
+    log.grant(at(7, 5), "carol", SITE_ADMIN);
+    let revoked = log.run(Some("carol"), at(7, 10), revoke("root"));
+    assert_eq!(outcome(&revoked), OutcomeDto::Ok);
+    assert!(!log.state.roles.has(&ActorId::new("root"), SITE_ADMIN));
+    let refused = log.run(Some("carol"), at(7, 15), revoke("carol"));
+    assert_eq!(outcome(&refused), err("LastAdmin"));
+    assert!(replay(&log.bodies, &log.resolver).is_ok());
+}
+
+#[test]
+fn command_time_cannot_go_backwards() {
+    let mut log = Log::new();
+    log.run(None, at(9, 0), Command::Tick);
+    let seq = log.state.seq;
+    let env = CommandEnvelope {
+        actor: None,
+        now: at(8, 59),
+        command: Command::Tick,
+    };
+    let rejected = log.state.execute(env, &log.resolver);
+    assert_eq!(
+        rejected,
+        Err(CommandRejected::TimeWentBackwards {
+            last: at(9, 0),
+            now: at(8, 59),
+        })
+    );
+    assert_eq!(log.state.seq, seq);
+    assert_eq!(log.state.last_now, Some(at(9, 0)));
+
+    // A non-tick command without an actor is rejected without an event.
+    let env = CommandEnvelope {
+        actor: None,
+        now: at(9, 5),
+        command: Command::ReopenArea {
+            area: ActivityId::new("closure"),
+        },
+    };
+    assert_eq!(
+        log.state.execute(env, &log.resolver),
+        Err(CommandRejected::MissingActor)
+    );
+    assert_eq!(log.state.seq, seq);
+    assert_eq!(log.state.last_now, Some(at(9, 0)));
+
+    // The same instant is allowed (non-decreasing).
+    log.run(None, at(9, 0), Command::Tick);
+    assert_eq!(log.state.seq, seq + 1);
+}
+
+#[test]
+fn failed_command_still_recorded_and_replayed() {
+    let mut log = staffed();
+    log.create(at(7, 5), "gas", "gas-line-work", plant_room());
+    log.transition(at(7, 10), "alice", "gas", Transition::Request);
+    log.transition(at(7, 20), "bob", "gas", Transition::Approve);
+    log.transition(at(8, 0), "ivan", "gas", Transition::Issue);
+    log.create(at(8, 5), "hot", "hot-work", near_plant_room());
+    log.transition(at(8, 10), "alice", "hot", Transition::Request);
+    let seq_before = log.state.seq;
+    let blocked = log.transition(at(8, 15), "bob", "hot", Transition::Approve);
+    assert_eq!(log.state.seq, seq_before + 1);
+    let EventBody::PermitTransitioned {
+        outcome, decision, ..
+    } = &blocked
+    else {
+        panic!("{blocked:?}");
+    };
+    assert_eq!(*outcome, err("Blocked"));
+    assert_eq!(decision.as_ref().unwrap().verdict, "red");
+    assert_eq!(log.state_of("hot"), "requested");
+
+    let replayed = match replay(&log.bodies, &log.resolver) {
+        Ok(s) => s,
+        Err(e) => panic!("replay: {e}"),
+    };
+    assert_eq!(replayed.seq, log.state.seq);
+}
+
+#[test]
+fn pack_hash_mismatch_refused() {
+    let mut altered = sources();
+    let matrix = altered["matrix.toml"].replace("forbidden", "allowed");
+    altered.insert("matrix.toml".into(), matrix);
+    let resolver = MemoryResolver(BTreeMap::from([(pin(), altered)]));
+    match SiteState::create(&site_created(), &resolver) {
+        Err(ReplayError::PackHashMismatch { .. }) => {}
+        Err(e) => panic!("expected PackHashMismatch, got {e}"),
+        Ok(_) => panic!("altered pack loaded"),
+    }
+}
+
+#[test]
+fn replay_must_start_with_site_created() {
+    let log = gas_leak_day();
+    match replay(&log.bodies[1..], &log.resolver) {
+        Err(ReplayError::NotSiteCreated) => {}
+        Err(e) => panic!("expected NotSiteCreated, got {e}"),
+        Ok(_) => panic!("replayed without site_created"),
+    }
+}

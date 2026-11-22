@@ -569,6 +569,7 @@ dependencies = [
  "permo-core",
  "permo-engine",
  "permo-mod-permits",
+ "permo-mod-zones",
  "permo-pack",
  "permo-runtime",
  "permo-spatial",

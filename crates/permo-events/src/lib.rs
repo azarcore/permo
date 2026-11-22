@@ -13,17 +13,23 @@
 //! normative: changing them invalidates every stored chain.
 
 pub mod body;
+pub mod command;
 pub mod dto;
 pub mod encode;
 pub mod hash;
+pub mod roles;
+pub mod state;
 
 pub use body::EventBody;
+pub use command::{Command, CommandEnvelope, CommandRejected};
 pub use dto::{
     ControlDto, DecisionDto, OutcomeDto, PackPin, PinRef, ReasonDto, RecheckDto, TransitionDto,
     WindowDto,
 };
 pub use encode::{EncodeError, decode, encode};
 pub use hash::{chain_hash, content_hash, text_hash, truncate_micros};
+pub use roles::RoleBook;
+pub use state::{MemoryResolver, ReplayError, ResolveError, SiteState, SourceResolver, replay};
 
 pub const SCHEMA_VERSION: i32 = 1;
 /// `prev_hash` of the first event of every site: 64 `'0'` characters.

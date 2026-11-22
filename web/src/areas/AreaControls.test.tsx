@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TOKEN_KEY } from "../api/auth";
 import { json, mockFetch, on, renderApp } from "../test/harness";
@@ -140,15 +140,97 @@ describe("area controls", () => {
     const user = userEvent.setup();
     renderApp("/sites/s1/map");
     const r = within(await region());
-    const list = await r.findByRole("list", { name: "Areas closed now" });
+    const list = await r.findByRole("list", { name: "Closed areas" });
     const item = within(list).getByRole("listitem");
     expect(item).toHaveTextContent("Plant room evacuated");
     expect(item).toHaveTextContent("EVAC-1");
     expect(await within(item).findByText("Level 2 plant room")).toBeInTheDocument();
 
     await user.click(within(item).getByRole("button", { name: "Reopen Plant room evacuated" }));
+    await user.click(within(item).getByRole("button", { name: "Reopen" }));
     await r.findByText("Done");
     expect(seen.filter((q) => q.method === "DELETE")).toHaveLength(1);
     expect(await r.findByText("No areas are closed.")).toBeInTheDocument();
+  });
+
+  it("reopen_requires_confirmation", async () => {
+    const { seen } = mockFetch(
+      on("DELETE", "/api/sites/s1/areas/EVAC-1", () =>
+        json(201, recorded({ kind: "area_reopened", area: "EVAC-1", outcome: { result: "ok" }, rechecks: [] })),
+      ),
+      on("GET", "/api/sites/s1/areas", () => json(200, areas)),
+      ...siteRoutes({ roles: ["area-authority"] }),
+    );
+    const deletes = () => seen.filter((q) => q.method === "DELETE").length;
+    const user = userEvent.setup();
+    renderApp("/sites/s1/map");
+    const r = within(await region());
+    const item = within(within(await r.findByRole("list", { name: "Closed areas" })).getByRole("listitem"));
+    const start = item.getByRole("button", { name: "Reopen Plant room evacuated" });
+
+    // The first click only asks; "Keep closed" has focus and sends nothing.
+    await user.click(start);
+    const ask = item.getByRole("group", {
+      name: "Reopen Plant room evacuated? Its spaces become available for work again.",
+    });
+    expect(within(ask).getByRole("button", { name: "Keep closed" })).toHaveFocus();
+    await user.click(within(ask).getByRole("button", { name: "Keep closed" }));
+    expect(item.queryByRole("group")).toBeNull();
+    expect(item.getByRole("button", { name: "Reopen Plant room evacuated" })).toHaveFocus();
+
+    // Escape cancels too.
+    await user.click(item.getByRole("button", { name: "Reopen Plant room evacuated" }));
+    await user.keyboard("{Escape}");
+    expect(item.queryByRole("group")).toBeNull();
+    expect(deletes()).toBe(0);
+
+    // Only the confirm sends the reopen.
+    await user.click(item.getByRole("button", { name: "Reopen Plant room evacuated" }));
+    await user.click(item.getByRole("button", { name: "Reopen" }));
+    await r.findByText("Done");
+    expect(deletes()).toBe(1);
+  });
+});
+
+describe("close area start", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("close_area_default_start_is_now", async () => {
+    const NOW = Date.parse("2026-11-23T09:00:40Z");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+    const { seen } = mockFetch(
+      on("POST", "/api/sites/s1/areas", (req) =>
+        json(201, recorded({ kind: "area_closed", ...(req.body as object), outcome: { result: "ok" }, rechecks: [] })),
+      ),
+      on("GET", "/api/sites/s1/areas", () => json(200, [])),
+      ...siteRoutes({ roles: ["site-admin"] }),
+    );
+    const user = userEvent.setup();
+    renderApp("/sites/s1/map");
+    const r = within(await region());
+    // Shown: this minute (not the next one).
+    const shown = new Date(Math.floor(NOW / 60_000) * 60_000);
+    const p = (n: number) => String(n).padStart(2, "0");
+    expect(r.getByLabelText("From")).toHaveValue(
+      `${shown.getFullYear()}-${p(shown.getMonth() + 1)}-${p(shown.getDate())}T${p(shown.getHours())}:${p(shown.getMinutes())}`,
+    );
+    await user.type(r.getByLabelText("Area id"), "EVAC-3");
+    await user.type(r.getByLabelText("Label"), "Riser");
+    const space = r.getByLabelText("Space");
+    await waitFor(() => expect(within(space).getAllByRole("option").length).toBeGreaterThan(1));
+    await user.selectOptions(space, "L2-plant");
+    vi.setSystemTime(NOW + 5_000);
+    await user.click(r.getByRole("button", { name: "Close area" }));
+    await r.findByText("Done");
+    const body = seen.find((q) => q.method === "POST")?.body as { window: Record<string, unknown> };
+    // Sent: the time of sending.
+    expect(body.window).toEqual({ start: "2026-11-23T09:00:45Z" });
+    // The form is cleared for the next closure, the volume included.
+    expect(r.getByLabelText("Area id")).toHaveValue("");
+    expect(r.getByLabelText("Label")).toHaveValue("");
+    expect(r.getByLabelText("Space")).toHaveValue("");
   });
 });

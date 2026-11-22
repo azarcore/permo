@@ -100,3 +100,23 @@ export function siteRoutes(opts: { roles: string[]; permit?: () => unknown }): R
 export function recorded(event: Record<string, unknown>) {
   return { seq: 40, event: { now: "2026-11-23T10:00:00Z", by: "u-olga", ...event } };
 }
+
+/** A site stream the test pushes frames into. */
+export function pushableStream() {
+  let push: (text: string) => void = () => undefined;
+  const route: Route = (req) => {
+    if (!req.url.startsWith("/api/sites/s1/stream")) return undefined;
+    const enc = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        push = (text) => c.enqueue(enc.encode(text));
+      },
+    });
+    return new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+  };
+  return { route, push: (text: string) => push(text) };
+}
+
+export function frame(seq: number, kind: string) {
+  return `id: ${seq}\nevent: ${kind}\ndata: ${JSON.stringify({ kind })}\n\n`;
+}

@@ -5,17 +5,19 @@
 // the signing dialog with the packs' `override` statement. The checks here
 // only help fill the form in; the server decides and its recorded outcome is
 // shown. After any result the permit and the overrides report are
-// re-fetched.
+// re-fetched. The button stays enabled when the permit view is out of date
+// (a failed refresh): an emergency path is not blocked by the client's
+// staleness — it says so, and the server decides.
 
 import * as Dialog from "@radix-ui/react-dialog";
 import { useQueryClient } from "@tanstack/react-query";
-import { useId, useState, type FormEvent } from "react";
+import { useId, useRef, useState, type FormEvent } from "react";
 import { useParams } from "react-router";
 
 import { api, apiPath } from "../api/client";
 import type { EventBody } from "../api/events";
 import { keys } from "../api/keys";
-import { useCatalog, type PermitView } from "../api/queries";
+import { useCatalog, usePermit, type PermitView } from "../api/queries";
 import { copy } from "../copy";
 import type { ExplainContext } from "../outcome/explain";
 import { Outcome } from "../outcome/Outcome";
@@ -61,12 +63,18 @@ export function OverrideAction({ permit }: { permit: PermitView }) {
   const { site = "" } = useParams();
   const queryClient = useQueryClient();
   const catalog = useCatalog(site);
+  // The same query as the permit screen (no extra request): its status.
+  const permitQuery = usePermit(site, permit.id);
+  const stale = permitQuery.status !== "success";
   const { run, dialog } = useSignedAction(site);
   const id = useId();
   const [open, setOpen] = useState(false);
   const [fields, setFields] = useState<Fields>(EMPTY);
   const [problems, setProblems] = useState<Problems>({});
   const [last, setLast] = useState<{ event: EventBody; context: ExplainContext } | null>(null);
+  const reasonRef = useRef<HTMLTextAreaElement>(null);
+  const categoryRef = useRef<HTMLSelectElement>(null);
+  const durationRef = useRef<HTMLInputElement>(null);
 
   // Only the button follows `can_override`: a live refetch that turns it
   // off must not take away a form, a signing or an outcome on screen.
@@ -80,7 +88,13 @@ export function OverrideAction({ permit }: { permit: PermitView }) {
     if (rules === null) return;
     const found = checkOverride(fields, rules.categories, rules.max_minutes);
     setProblems(found);
-    if (Object.keys(found).length > 0) return;
+    if (Object.keys(found).length > 0) {
+      // The first field to fix gets focus; its error is in its description.
+      const first =
+        found.reason !== undefined ? reasonRef : found.category !== undefined ? categoryRef : durationRef;
+      first.current?.focus();
+      return;
+    }
 
     const body = {
       reason: fields.reason.trim(),
@@ -108,8 +122,14 @@ export function OverrideAction({ permit }: { permit: PermitView }) {
 
   const err = (name: keyof Problems) => `${id}-${name}-error`;
   const hint = (name: string) => `${id}-${name}-hint`;
-  const describedBy = (name: keyof Problems) =>
-    [hint(name), problems[name] !== undefined ? err(name) : null].filter((x) => x !== null).join(" ");
+  /** Only ids of elements on screen: a hint that is not rendered is not named. */
+  const describedBy = (name: keyof Problems, hinted: boolean) => {
+    const ids = [hinted ? hint(name) : null, problems[name] !== undefined ? err(name) : null].filter(
+      (x) => x !== null,
+    );
+    return ids.length > 0 ? ids.join(" ") : undefined;
+  };
+  const problemCount = Object.keys(problems).length;
   const fieldError = (name: keyof Problems) =>
     problems[name] === undefined ? null : (
       <p id={err(name)} className="small field__error">
@@ -137,6 +157,7 @@ export function OverrideAction({ permit }: { permit: PermitView }) {
             </button>
           </Dialog.Trigger>
         )}
+        {permit.can_override && stale && <p className="notice small">{copy.override.outOfDate}</p>}
         <Dialog.Portal>
           <Dialog.Overlay className="sign-dialog__overlay" />
           <Dialog.Content
@@ -168,11 +189,12 @@ export function OverrideAction({ permit }: { permit: PermitView }) {
                 <label className="field">
                   <span>{copy.override.reason}</span>
                   <textarea
+                    ref={reasonRef}
                     value={fields.reason}
                     rows={3}
                     autoComplete="off"
                     aria-invalid={problems.reason !== undefined || undefined}
-                    aria-describedby={describedBy("reason")}
+                    aria-describedby={describedBy("reason", true)}
                     onChange={(e) => set({ reason: e.target.value })}
                   />
                 </label>
@@ -184,6 +206,7 @@ export function OverrideAction({ permit }: { permit: PermitView }) {
                 <label className="field">
                   <span>{copy.override.category}</span>
                   <select
+                    ref={categoryRef}
                     value={fields.category}
                     aria-invalid={problems.category !== undefined || undefined}
                     aria-describedby={problems.category !== undefined ? err("category") : undefined}
@@ -202,6 +225,7 @@ export function OverrideAction({ permit }: { permit: PermitView }) {
                 <label className="field">
                   <span>{copy.override.duration}</span>
                   <input
+                    ref={durationRef}
                     type="number"
                     inputMode="numeric"
                     min={1}
@@ -209,7 +233,7 @@ export function OverrideAction({ permit }: { permit: PermitView }) {
                     step={1}
                     value={fields.duration}
                     aria-invalid={problems.duration !== undefined || undefined}
-                    aria-describedby={describedBy("duration")}
+                    aria-describedby={describedBy("duration", rules !== null)}
                     onChange={(e) => set({ duration: e.target.value })}
                   />
                 </label>
@@ -220,6 +244,11 @@ export function OverrideAction({ permit }: { permit: PermitView }) {
                 )}
                 {fieldError("duration")}
 
+                {problemCount > 0 && (
+                  <p className="small field__error" role="alert">
+                    {copy.override.fixErrors}
+                  </p>
+                )}
                 <div className="sign-dialog__actions">
                   <button type="submit" className="button button--emergency" disabled={rules === null}>
                     {copy.override.continueToSign}

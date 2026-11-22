@@ -1,12 +1,14 @@
 // Closing and reopening areas (unsigned): the areas closed now, each with
 // a reopen button, and a form to close one (id, label, volume — a space or
-// a numeric box — and a window whose end is optional). Shown to site admins
+// a numeric box — and a window whose end is optional). Reopening asks for a
+// confirmation first: a misclick must not lift a safety closure. Shown to
+// site admins
 // and area authorities only (from the caller's roles at the site); that is
 // a convenience — the server decides and its recorded outcome, a refusal
 // included, is always shown.
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 
 import { api, apiPath, userMessage } from "../api/client";
 import type { EventBody, Shape } from "../api/events";
@@ -42,8 +44,20 @@ function AreaPanel({ site }: { site: string }) {
   const [area, setArea] = useState("");
   const [label, setLabel] = useState("");
   const [volume, setVolume] = useState<Shape | null>(null);
-  const [start, setStart] = useState(() => toLocalInput(Math.ceil(Date.now() / MINUTE) * MINUTE));
+  // null: "now" — the time the closure is sent, not a time fixed earlier.
+  const [start, setStart] = useState<string | null>(null);
   const [end, setEnd] = useState("");
+  // Remounts the volume picker to clear it after a close.
+  const [formKey, setFormKey] = useState(0);
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const reopenButtons = useRef(new Map<string, HTMLButtonElement>());
+  // After "Keep closed", focus goes back to that area's Reopen button once it is shown again.
+  const [refocus, setRefocus] = useState<string | null>(null);
+  useEffect(() => {
+    if (refocus === null) return;
+    reopenButtons.current.get(refocus)?.focus();
+    setRefocus(null);
+  }, [refocus]);
   const [errors, setErrors] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -78,7 +92,7 @@ function AreaPanel({ site }: { site: string }) {
     if (area.trim() === "") out.push(copy.areas.missingId);
     if (label.trim() === "") out.push(copy.areas.missingLabel);
     if (volume === null) out.push(copy.areas.missingVolume);
-    const startAt = fromLocalInput(start);
+    const startAt = start === null ? Date.now() : fromLocalInput(start);
     if (Number.isNaN(startAt)) out.push(copy.areas.missingStart);
     else if (end !== "" && !(fromLocalInput(end) > startAt)) out.push(copy.areas.endBeforeStart);
     return out;
@@ -90,7 +104,9 @@ function AreaPanel({ site }: { site: string }) {
     const problems = check();
     setErrors(problems);
     if (problems.length > 0 || volume === null) return;
-    const window: { start: string; end?: string } = { start: toRfc3339(fromLocalInput(start)) };
+    const window: { start: string; end?: string } = {
+      start: toRfc3339(start === null ? Date.now() : fromLocalInput(start)),
+    };
     // No end: closed until reopened.
     if (end !== "") window.end = toRfc3339(fromLocalInput(end));
     const event = await record(() =>
@@ -104,16 +120,32 @@ function AreaPanel({ site }: { site: string }) {
     if (event !== null && "outcome" in event && event.outcome.result !== "error") {
       setArea("");
       setLabel("");
+      setVolume(null);
+      setStart(null);
+      setEnd("");
+      setFormKey((k) => k + 1);
     }
+  }
+
+  function keepClosed(area: string) {
+    setConfirming(null);
+    setRefocus(area);
   }
 
   function reopen(a: AreaView) {
     if (busy) return;
+    setConfirming(null);
     void record(() => api.del<Recorded>(apiPath`/api/sites/${site}/areas/${a.area}`));
   }
 
+  function onConfirmKey(e: KeyboardEvent<HTMLDivElement>, area: string) {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      keepClosed(area);
+    }
+  }
+
   const titleId = `${id}-title`;
-  const listId = `${id}-list`;
   const formTitleId = `${id}-form`;
   const list = areas.data ?? [];
 
@@ -139,10 +171,7 @@ function AreaPanel({ site }: { site: string }) {
       {areas.isSuccess && list.length === 0 && <p className="muted">{copy.areas.none}</p>}
       {list.length > 0 && (
         <>
-          <h3 id={listId} className="visually-hidden">
-            {copy.areas.listLabel}
-          </h3>
-          <ul className="areas__list" aria-labelledby={listId}>
+          <ul className="areas__list" aria-labelledby={titleId}>
             {list.map((a) => (
               <li key={a.area} className="areas__item">
                 <div>
@@ -152,15 +181,40 @@ function AreaPanel({ site }: { site: string }) {
                   <p className="small">{describeVolume(a.volume, spaces)}</p>
                   <p className="muted small">{windowText(a.window)}</p>
                 </div>
-                <button
-                  type="button"
-                  className="button"
-                  disabled={busy}
-                  aria-label={copy.areas.reopen(a.label)}
-                  onClick={() => reopen(a)}
-                >
-                  {copy.areas.reopenShort}
-                </button>
+                {confirming === a.area ? (
+                  <div
+                    className="areas__confirm"
+                    role="group"
+                    aria-labelledby={`${id}-confirm-${a.area}`}
+                    onKeyDown={(e) => onConfirmKey(e, a.area)}
+                  >
+                    <p id={`${id}-confirm-${a.area}`} className="areas__confirm-text">
+                      {copy.areas.reopenConfirm(a.label)}
+                    </p>
+                    <div className="permit-actions__buttons">
+                      <button type="button" className="button" autoFocus onClick={() => keepClosed(a.area)}>
+                        {copy.areas.keepClosed}
+                      </button>
+                      <button type="button" className="button" disabled={busy} onClick={() => reopen(a)}>
+                        {copy.areas.reopenShort}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={busy}
+                    aria-label={copy.areas.reopen(a.label)}
+                    ref={(el) => {
+                      if (el === null) reopenButtons.current.delete(a.area);
+                      else reopenButtons.current.set(a.area, el);
+                    }}
+                    onClick={() => setConfirming(a.area)}
+                  >
+                    {copy.areas.reopenShort}
+                  </button>
+                )}
               </li>
             ))}
           </ul>
@@ -194,24 +248,32 @@ function AreaPanel({ site }: { site: string }) {
           {copy.areas.labelHint}
         </p>
 
-        <VolumePicker site={site} onChange={setVolume} />
+        <VolumePicker key={formKey} site={site} onChange={setVolume} />
 
         <div className="create-permit__window">
           <label className="field">
             <span>{copy.areas.start}</span>
-            <input type="datetime-local" value={start} onChange={(e) => setStart(e.target.value)} />
+            <input
+              type="datetime-local"
+              value={start ?? toLocalInput(Math.floor(Date.now() / MINUTE) * MINUTE)}
+              aria-describedby={`${id}-start-hint`}
+              onChange={(e) => setStart(e.target.value)}
+            />
           </label>
           <label className="field">
             <span>{copy.areas.end}</span>
             <input
               type="datetime-local"
               value={end}
-              min={start}
+              min={start ?? undefined}
               aria-describedby={`${id}-end-hint`}
               onChange={(e) => setEnd(e.target.value)}
             />
           </label>
         </div>
+        <p id={`${id}-start-hint`} className="muted small field__hint">
+          {copy.areas.startHint}
+        </p>
         <p id={`${id}-end-hint`} className="muted small field__hint">
           {copy.areas.endHint}
         </p>

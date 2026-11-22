@@ -4,7 +4,16 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { TOKEN_KEY } from "../api/auth";
 import { json, mockFetch, on, renderApp } from "../test/harness";
-import { OVERRIDE_HASH, PASSWORD, TICKET, permitView, recorded, siteRoutes } from "./fixtures";
+import {
+  OVERRIDE_HASH,
+  PASSWORD,
+  TICKET,
+  frame,
+  permitView,
+  pushableStream,
+  recorded,
+  siteRoutes,
+} from "./fixtures";
 
 const OVERRIDE_URL = "/api/sites/s1/permits/HOT-1/override";
 
@@ -49,6 +58,10 @@ describe("emergency override", () => {
     expect(form.getByText("Choose a category.")).toBeInTheDocument();
     expect(form.getByText("Enter a whole number of minutes from 1 to 120.")).toBeInTheDocument();
     expect(screen.queryByRole("dialog", { name: /Sign:/ })).toBeNull();
+    // Announced: a summary alert, and focus on the first field to fix, which names its error.
+    expect(form.getByRole("alert")).toHaveTextContent("Fix the fields marked below.");
+    expect(form.getByLabelText("Reason")).toHaveFocus();
+    expect(form.getByLabelText("Reason")).toHaveAccessibleDescription(/Give a reason\./);
 
     // Too long a reason, a duration over the site's maximum.
     await user.click(form.getByLabelText("Reason"));
@@ -59,6 +72,7 @@ describe("emergency override", () => {
     expect(form.getByText("The reason may be at most 500 characters.")).toBeInTheDocument();
     expect(form.queryByText("Choose a category.")).toBeNull();
     expect(form.getByText("Enter a whole number of minutes from 1 to 120.")).toBeInTheDocument();
+    expect(form.getByLabelText("Reason")).toHaveFocus();
 
     // A zero duration is not allowed either.
     await user.clear(form.getByLabelText("Duration (minutes)"));
@@ -149,5 +163,28 @@ describe("emergency override", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: /Sign:/ })).toBeNull());
     const again = within(screen.getByRole("dialog", { name: "Emergency override" }));
     expect(again.getByLabelText("Reason")).toHaveValue("Fire in the riser");
+  });
+
+  it("override_enabled_with_warning_when_stale", async () => {
+    current = permitView({ can_override: true });
+    const stream = pushableStream();
+    let failing = false;
+    mockFetch(
+      stream.route,
+      (req) =>
+        failing && req.url === "/api/sites/s1/permits/HOT-1"
+          ? json(500, { error: "internal", message: "boom" })
+          : undefined,
+      ...siteRoutes({ roles: ["override-authority"], permit: () => current }),
+    );
+    await openDetail();
+    const button = await screen.findByRole("button", { name: "Emergency override" });
+    expect(screen.queryByText(/The override stays available/)).toBeNull();
+    failing = true;
+    stream.push(frame(41, "permit_transitioned"));
+    expect(await screen.findByText(/The override stays available/)).toBeInTheDocument();
+    // An emergency path is not blocked by the client's staleness.
+    expect(screen.getByRole("button", { name: "Emergency override" })).toBe(button);
+    expect(button).toBeEnabled();
   });
 });

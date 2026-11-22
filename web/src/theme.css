@@ -1100,3 +1100,15 @@ a {
   margin: 0;
   font-size: 1rem;
 }
+.areas__confirm {
+  display: grid;
+  gap: var(--space-2);
+  flex-basis: 100%;
+  padding: var(--space-3);
+  background: var(--surface-2);
+  border-left: 4px solid var(--border-strong);
+  border-radius: var(--radius);
+}
+.areas__confirm-text {
+  font-weight: 600;
+}

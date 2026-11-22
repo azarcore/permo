@@ -337,8 +337,11 @@ impl PermitBook {
         Ok(next)
     }
 
-    /// Emergency override (spec §15.9): puts an `Approved` (also blocked) or
-    /// `Suspended` permit into `ActiveOverridden` for `duration_minutes`.
+    /// Emergency override (spec §15.9): puts a `Requested`, `Approved` (also
+    /// blocked) or `Suspended` permit into `ActiveOverridden` for
+    /// `duration_minutes`. From `Requested` (typically after an `Approve`
+    /// refused as Blocked) the override stands in for the approval chain:
+    /// the permit's activity is inserted into the site (ruling S9).
     /// The engine's verdict is not changed (it is recorded as the permit's
     /// `last_decision`, typically Red); controls are not required to be
     /// confirmed but are still attached. Order: role `override-authority`
@@ -369,7 +372,7 @@ impl PermitBook {
         let invalid = |m: String| Err(PermitError::InvalidOverride(m));
         if !matches!(
             permit.state,
-            PermitState::Approved { .. } | PermitState::Suspended { .. }
+            PermitState::Requested | PermitState::Approved { .. } | PermitState::Suspended { .. }
         ) {
             return invalid(format!("not allowed from state {}", permit.state.name()));
         }

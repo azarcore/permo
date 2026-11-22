@@ -1023,6 +1023,94 @@ mod tests {
     #[test]
     fn sr_ovr_002_override_suspends_neighbours() {
         let mut rt = runtime();
+        hot_work_active(&mut rt);
+        // An urgent gas-leak repair next to the active hot work: its approval
+        // is refused, the permit stays Requested.
+        let plant = plant(&rt);
+        rt.permit_create(
+            pid("gas"),
+            "facility-maintenance/gas-line-work",
+            ActorId::new("alice"),
+            plant.clone(),
+            win(8, 12),
+        )
+        .unwrap();
+        rt.permit_transition(
+            &actor("alice", "requester"),
+            &pid("gas"),
+            Transition::Request,
+            at(8, 30),
+        )
+        .unwrap();
+        let err = rt
+            .permit_transition(
+                &actor("bob", "area-authority"),
+                &pid("gas"),
+                Transition::Approve,
+                at(8, 45),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, RuntimeError::Permit(PermitError::Blocked(ref d)) if d.verdict.is_red()),
+            "{err:?}"
+        );
+        assert_eq!(state_of(&rt, "gas"), PermitState::Requested);
+        assert!(rt.site.activity(&permit_activity_id(&pid("gas"))).is_none());
+
+        rt.take_recheck_log();
+        let s = rt
+            .override_permit(
+                &oscar(),
+                &pid("gas"),
+                "gas leak in the plant room".into(),
+                "environmental-release".into(),
+                60,
+                at(9, 0),
+            )
+            .unwrap();
+        assert!(matches!(s, PermitState::ActiveOverridden { .. }), "{s:?}");
+        assert_eq!(state_of(&rt, "gas"), s);
+        assert!(rt.site.activity(&permit_activity_id(&pid("gas"))).is_some());
+        // The conflicting Active hot work is suspended at once, naming the
+        // override.
+        let PermitState::Suspended { by_system, reason } = hot_state(&rt) else {
+            panic!("expected Suspended, got {:?}", hot_state(&rt));
+        };
+        assert!(by_system);
+        assert!(
+            reason.starts_with("override of permit gas by oscar (environmental-release): "),
+            "{reason}"
+        );
+        // The engine's verdict for the gas work is still Red.
+        let d = rt.check(
+            &WorkTypeId::new("facility-maintenance/gas-line-work"),
+            plant,
+            win(8, 12),
+            at(9, 1),
+        );
+        assert!(d.verdict.is_red(), "{d:?}");
+        let log = rt.take_recheck_log();
+        let ids: Vec<&str> = log.iter().map(|o| o.activity.as_str()).collect();
+        assert_eq!(ids, ["permit:gas", "permit:hot"]);
+        assert!(log.iter().all(|o| o.decision.verdict.is_red()));
+        // Resuming the hot work stays blocked while the override runs.
+        let err = rt
+            .permit_transition(
+                &actor("ivan", "issuer"),
+                &pid("hot"),
+                Transition::Resume,
+                at(9, 10),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, RuntimeError::Permit(PermitError::Blocked(_))),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn override_suspends_neighbour_with_ended_window() {
+        let mut rt = runtime();
         gas_then_hot(&mut rt);
         // 10:05, before any tick: the gas work's window has ended, so it
         // reaches open-ended into the hot work's window while still Active.

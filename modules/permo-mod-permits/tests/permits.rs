@@ -1246,3 +1246,47 @@ fn override_expiry_resuspends_or_reactivates() {
         assert_eq!(p.overrides[0].expires_at, at(9, 30));
     }
 }
+
+#[test]
+fn override_from_requested_inserts_activity() {
+    let mut w = world();
+    let plant = space(&w, "L2-plant-room");
+    approved(&mut w, "hot", "hot-work", near_plant_room(), win(8, 12));
+    go(&mut w, &ivan(), "hot", Transition::Issue, at(8, 0)).unwrap();
+    create(&mut w, "gas", "gas-line-work", plant, win(8, 12));
+    go(&mut w, &alice(), "gas", Transition::Request, at(8, 30)).unwrap();
+    let err = go(&mut w, &bob(), "gas", Transition::Approve, at(8, 45)).unwrap_err();
+    assert!(matches!(err, PermitError::Blocked(_)), "{err:?}");
+    assert_eq!(state(&w, "gas"), PermitState::Requested);
+    assert!(w.site.activity(&activity_id("gas")).is_none());
+
+    let rules = w.site.packs().override_rules().unwrap();
+    let s = w
+        .book
+        .override_permit(
+            &mut w.site,
+            &w.engine,
+            &oscar(),
+            &pid("gas"),
+            "gas leak".into(),
+            "environmental-release".into(),
+            60,
+            &rules,
+            at(9, 0),
+        )
+        .unwrap();
+    assert!(matches!(s, PermitState::ActiveOverridden { .. }), "{s:?}");
+    let a = &w.site.activity(&activity_id("gas")).unwrap().activity;
+    assert!(a.gated);
+    assert_eq!(a.window, win(8, 12));
+    assert!(
+        w.book
+            .get(&pid("gas"))
+            .unwrap()
+            .last_decision
+            .as_ref()
+            .unwrap()
+            .verdict
+            .is_red()
+    );
+}

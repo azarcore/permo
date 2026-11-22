@@ -1326,6 +1326,33 @@ fn override_replays_exactly() {
     assert_eq!(body.kind(), "permit_overridden");
     assert_eq!(body.now(), Some(at(9, 0)));
 
+    // The emergency start: a gas repair whose approval is refused stays
+    // Requested and is overridden from there.
+    log.create(at(9, 1), "gas", "gas-line-work", plant_room());
+    log.transition(at(9, 2), "alice", "gas", Transition::Request);
+    let refused = log.transition(at(9, 3), "bob", "gas", Transition::Approve);
+    let EventBody::PermitTransitioned {
+        outcome: refused, ..
+    } = &refused
+    else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(*refused, err("Blocked"));
+    assert_eq!(log.state_of("gas"), "requested");
+    let started = log.run(
+        Some("oscar"),
+        at(9, 5),
+        override_cmd("gas", "gas leak", "environmental-release", 60),
+    );
+    assert_eq!(outcome_of_override(&started), state("active_overridden"));
+    let EventBody::PermitOverridden { rechecks, .. } = &started else {
+        panic!("{started:?}");
+    };
+    assert!(
+        rechecks.iter().any(|r| r.activity == "permit:gas"),
+        "{rechecks:?}"
+    );
+
     // Before expiry nothing changes; at expiry the tick re-suspends it.
     let quiet = log.run(None, at(9, 15), Command::Tick);
     let EventBody::Ticked { changed, .. } = &quiet else {
@@ -1338,7 +1365,8 @@ fn override_replays_exactly() {
     };
     assert_eq!(changed, &["hot".to_string()]);
     assert_eq!(log.state_of("hot"), "suspended_system");
-    assert_eq!(log.state.runtime.overrides().len(), 1);
+    assert_eq!(log.state_of("gas"), "active_overridden");
+    assert_eq!(log.state.runtime.overrides().len(), 2);
 
     let replayed = replay(&log.bodies, &log.resolver).unwrap();
     assert_eq!(replayed.seq, log.state.seq);

@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use permo_core::ActorId;
 use permo_events::CommandRejected;
 use permo_service::ServiceError;
-use permo_store::StoreError;
+use permo_store::{ChainError, StoreError};
 use serde_json::json;
 
 use crate::actor::{ActorError, HandleError};
@@ -57,6 +57,10 @@ pub enum ApiError {
     SiteExists,
     #[error("unknown or erased actor {0}")]
     UnknownActor(ActorId),
+    /// `/verify` found the event chain broken. `detail` is the integrity
+    /// error's text (no secrets); `seq` the offending event, if it has one.
+    #[error("{detail}")]
+    ChainBroken { seq: Option<i64>, detail: String },
     /// Details are logged when the response is built, never sent.
     #[error("internal server error")]
     Internal(String),
@@ -87,7 +91,9 @@ impl ApiError {
             | ApiError::Timeout
             | ApiError::Quarantined
             | ApiError::ShuttingDown => StatusCode::SERVICE_UNAVAILABLE,
-            ApiError::Conflict | ApiError::SiteExists => StatusCode::CONFLICT,
+            ApiError::Conflict | ApiError::SiteExists | ApiError::ChainBroken { .. } => {
+                StatusCode::CONFLICT
+            }
             ApiError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -116,6 +122,7 @@ impl ApiError {
             ApiError::ShuttingDown => "shutting_down",
             ApiError::Conflict => "conflict",
             ApiError::SiteExists => "site_exists",
+            ApiError::ChainBroken { .. } => "chain_broken",
             ApiError::UnknownActor(_) => "unknown_actor",
             ApiError::Internal(_) => "internal",
         }
@@ -141,7 +148,14 @@ impl IntoResponse for ApiError {
             }
             other => other.to_string(),
         };
-        let mut resp = error_body(status, self.code(), &message);
+        let mut resp = match &self {
+            ApiError::ChainBroken { seq, .. } => (
+                status,
+                Json(json!({"error": self.code(), "message": message, "seq": seq})),
+            )
+                .into_response(),
+            _ => error_body(status, self.code(), &message),
+        };
         match self {
             ApiError::Busy => {
                 resp.headers_mut()
@@ -154,6 +168,26 @@ impl IntoResponse for ApiError {
             _ => {}
         }
         resp
+    }
+}
+
+impl From<ChainError> for ApiError {
+    fn from(e: ChainError) -> Self {
+        let seq = match &e {
+            ChainError::Gap { found_seq, .. } => Some(*found_seq),
+            ChainError::HeadMismatch { last_seq, .. } => Some(*last_seq),
+            ChainError::BrokenLink { seq }
+            | ChainError::HashMismatch { seq }
+            | ChainError::UnsupportedSchema { seq }
+            | ChainError::Undecodable { seq }
+            | ChainError::KindMismatch { seq } => Some(*seq),
+            ChainError::Empty | ChainError::NotSiteCreated => None,
+            ChainError::Store(e) => return ApiError::Internal(format!("verify: {e}")),
+        };
+        ApiError::ChainBroken {
+            seq,
+            detail: e.to_string(),
+        }
     }
 }
 

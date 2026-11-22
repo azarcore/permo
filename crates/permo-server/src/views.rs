@@ -305,6 +305,19 @@ impl VerdictMapQuery {
 }
 
 /// `GET /verify`.
-pub fn verify_view(r: &VerifyReport) -> Value {
-    json!({"events": r.events, "head_seq": r.head_seq, "head_hash": r.head_hash})
+#[derive(Debug, Serialize)]
+pub struct VerifyView {
+    pub events: usize,
+    pub head_seq: i64,
+    pub head_hash: String,
+}
+
+impl From<VerifyReport> for VerifyView {
+    fn from(r: VerifyReport) -> VerifyView {
+        VerifyView {
+            events: r.events,
+            head_seq: r.head_seq,
+            head_hash: r.head_hash,
+        }
+    }
 }

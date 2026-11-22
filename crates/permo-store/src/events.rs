@@ -88,19 +88,19 @@ pub(crate) async fn fetch_events<'e>(
         .bind(site.as_str())
         .fetch_all(ex)
         .await?;
-    rows.iter()
-        .map(|r| {
-            Ok(StoredEvent {
-                seq: r.try_get("seq")?,
-                kind: r.try_get("kind")?,
-                schema_version: r.try_get("schema_version")?,
-                recorded_at: r.try_get("recorded_at")?,
-                payload: r.try_get("payload")?,
-                prev_hash: r.try_get("prev_hash")?,
-                hash: r.try_get("hash")?,
-            })
-        })
-        .collect()
+    rows.iter().map(stored_from_row).collect()
+}
+
+fn stored_from_row(r: &sqlx::postgres::PgRow) -> Result<StoredEvent, StoreError> {
+    Ok(StoredEvent {
+        seq: r.try_get("seq")?,
+        kind: r.try_get("kind")?,
+        schema_version: r.try_get("schema_version")?,
+        recorded_at: r.try_get("recorded_at")?,
+        payload: r.try_get("payload")?,
+        prev_hash: r.try_get("prev_hash")?,
+        hash: r.try_get("hash")?,
+    })
 }
 
 /// `(head_seq, head_hash)` of `site`, read through `ex`.
@@ -194,6 +194,25 @@ impl Store {
     /// Every event of `site`, ordered by `seq` (empty for an unknown site).
     pub async fn read_events(&self, site: &SiteId) -> Result<Vec<StoredEvent>, StoreError> {
         fetch_events(&self.pool, site).await
+    }
+
+    /// Up to `limit` events of `site` with `seq >= from`, ordered by `seq`.
+    pub async fn read_events_page(
+        &self,
+        site: &SiteId,
+        from: i64,
+        limit: i64,
+    ) -> Result<Vec<StoredEvent>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT seq, kind, schema_version, recorded_at, payload, prev_hash, hash \
+             FROM events WHERE site_id = $1 AND seq >= $2 ORDER BY seq LIMIT $3",
+        )
+        .bind(site.as_str())
+        .bind(from)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(stored_from_row).collect()
     }
 
     /// `(head_seq, head_hash)` of `site`.

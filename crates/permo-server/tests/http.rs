@@ -1335,3 +1335,30 @@ async fn non_member_commands_404(pool: PgPool) {
     assert_eq!(status, StatusCode::CREATED, "{resp}");
     assert_eq!(resp["seq"], 5);
 }
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn verify_reports_tamper_as_chain_broken(pool: PgPool) {
+    let w = world(pool.clone(), ActorConfig::default()).await;
+    w.site("demo").await;
+    let (status, _) = w.get("root", "/api/sites/demo/verify").await;
+    assert_eq!(status, StatusCode::OK);
+
+    sqlx::query("ALTER TABLE events DISABLE TRIGGER ALL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE events SET payload = payload || ' ' WHERE site_id = 'demo' AND seq = 2")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE events ENABLE TRIGGER ALL")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (status, body) = w.get("root", "/api/sites/demo/verify").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "chain_broken");
+    assert_eq!(body["seq"], 2);
+    assert!(body["message"].as_str().unwrap().contains("hash"), "{body}");
+}

@@ -527,3 +527,54 @@ async fn view_log_is_outside_the_chain(pool: PgPool) {
             .is_err()
     );
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn read_events_page_pages_by_seq(pool: PgPool) {
+    let store = Store::from_pool(pool);
+    store
+        .create_site(
+            &site(),
+            NewEvent {
+                body: site_created(None),
+                recorded_at: at(8, 0),
+            },
+        )
+        .await
+        .unwrap();
+    store
+        .append(&site(), 1, &[tick(9, 0), tick(9, 1), tick(9, 2)])
+        .await
+        .unwrap();
+    let seqs = |v: Vec<permo_store::StoredEvent>| v.iter().map(|e| e.seq).collect::<Vec<_>>();
+    let all = store.read_events(&site()).await.unwrap();
+    assert_eq!(
+        seqs(store.read_events_page(&site(), 0, 10).await.unwrap()),
+        [1, 2, 3, 4]
+    );
+    assert_eq!(
+        seqs(store.read_events_page(&site(), 2, 2).await.unwrap()),
+        [2, 3]
+    );
+    assert_eq!(
+        seqs(store.read_events_page(&site(), 4, 5).await.unwrap()),
+        [4]
+    );
+    assert!(
+        store
+            .read_events_page(&site(), 5, 5)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        store
+            .read_events_page(&SiteId::new("nope"), 0, 5)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store.read_events_page(&site(), 3, 1).await.unwrap(),
+        all[2..3]
+    );
+}

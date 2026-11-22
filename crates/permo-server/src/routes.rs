@@ -22,16 +22,16 @@ use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 
 use crate::actor::ActorConfig;
-use crate::actor::SiteSnapshot;
+use crate::actor::{HandleError, SiteSnapshot};
 use crate::auth::Authenticated;
 use crate::config::ServerConfig;
 use crate::error::{ApiError, error_body};
-use crate::registry::SiteRegistry;
+use crate::registry::{RegistryError, SiteRegistry};
 use crate::views::{
     ActivatePacksRequest, CheckRequest, CloseAreaRequest, ConfirmControlRequest,
     CreatePermitRequest, CreateSiteRequest, EventView, EventsQuery, GrantRoleRequest, PermitView,
-    SiteListItem, SiteView, SpaceVerdict, TransitionRequest, VerdictMapQuery, recorded_view,
-    verify_view,
+    SiteListItem, SiteView, SpaceVerdict, TransitionRequest, VerdictMapQuery, VerifyView,
+    recorded_view,
 };
 
 /// Shared by every request handler. Cheap to clone.
@@ -417,13 +417,17 @@ async fn list_sites(
         if out.len() >= MAX_LISTED_SITES {
             break;
         }
-        // A site that cannot be served right now (quarantined, busy) is
-        // left out of the list rather than failing it.
-        let Ok(handle) = state.registry.get(&site).await else {
-            continue;
+        // A site that cannot be served right now is left out of the list;
+        // any other failure (store, replay) fails it.
+        let handle = match state.registry.get(&site).await {
+            Ok(handle) => handle,
+            Err(RegistryError::Quarantined | RegistryError::Closed) => continue,
+            Err(e) => return Err(e.into()),
         };
-        let Ok(snapshot) = handle.snapshot().await else {
-            continue;
+        let snapshot = match handle.snapshot().await {
+            Ok(snapshot) => snapshot,
+            Err(HandleError::Busy | HandleError::Timeout) => continue,
+            Err(e) => return Err(e.into()),
         };
         let roles = roles_of_caller(&snapshot, &principal);
         if !roles.is_empty() {
@@ -487,9 +491,12 @@ async fn events(
 ) -> Result<Json<Vec<EventView>>, ApiError> {
     let (from, limit) = query.validated()?;
     readable(&state, &site, &principal).await?;
-    let stored = state.store.read_events(&site).await?;
+    let stored = state
+        .store
+        .read_events_page(&site, from, i64::try_from(limit).unwrap_or(i64::MAX))
+        .await?;
     let mut out = Vec::new();
-    for e in stored.into_iter().filter(|e| e.seq >= from).take(limit) {
+    for e in stored {
         let body = decode(&e.payload)
             .map_err(|err| ApiError::Internal(format!("event {} undecodable: {err}", e.seq)))?;
         let event = serde_json::to_value(&body)
@@ -510,17 +517,13 @@ async fn verify(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
     Path(site): Path<SiteId>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<VerifyView>, ApiError> {
     let snapshot = readable(&state, &site, &principal).await?;
     if !snapshot.state.roles.has(&principal.actor, SITE_ADMIN) {
         return Err(ApiError::Forbidden);
     }
-    let report = state
-        .store
-        .verify_chain(&site)
-        .await
-        .map_err(|e| ApiError::Internal(format!("verify: {e}")))?;
-    Ok(Json(verify_view(&report)))
+    let report = state.store.verify_chain(&site).await?;
+    Ok(Json(VerifyView::from(report)))
 }
 
 /// `GET /verdict-map`: the advisory decision for every space of the site

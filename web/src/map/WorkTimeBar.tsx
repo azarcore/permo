@@ -76,24 +76,24 @@ export function WorkTimeBar({
             />
           </label>
         )}
-        <div className="work-time__until">
-          <label className="field work-time__field">
-            <span>{copy.map.until}</span>
-            <input
-              type="datetime-local"
-              aria-describedby="work-time-until-hint"
-              value={Number.isNaN(endAt) ? "" : toLocalInput(endAt)}
-              onChange={(e) => {
-                const at = new Date(e.target.value).getTime();
-                onEnd(e.target.value === "" || Number.isNaN(at) ? undefined : toRfc3339(at));
-              }}
-            />
-          </label>
-          <p id="work-time-until-hint" className="muted small work-time__hint">
-            {copy.map.untilHint}
-          </p>
-        </div>
       </fieldset>
+      <div className="work-time__until">
+        <label className="field work-time__field">
+          <span>{copy.map.until}</span>
+          <input
+            type="datetime-local"
+            aria-describedby="work-time-until-hint"
+            value={Number.isNaN(endAt) ? "" : toLocalInput(endAt)}
+            onChange={(e) => {
+              const at = new Date(e.target.value).getTime();
+              onEnd(e.target.value === "" || Number.isNaN(at) ? undefined : toRfc3339(at));
+            }}
+          />
+        </label>
+        <p id="work-time-until-hint" className="muted small work-time__hint">
+          {copy.map.untilHint}
+        </p>
+      </div>
     </form>
   );
 }

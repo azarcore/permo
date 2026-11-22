@@ -206,7 +206,6 @@ export function MapScreen() {
                   <DecisionPanel
                     decision={decisions.get(selectedSpace.id)}
                     space={selectedSpace}
-                    permits={permits.data ?? []}
                     current={current}
                   />
                 )}

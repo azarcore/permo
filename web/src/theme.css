@@ -391,9 +391,17 @@ a {
 }
 
 @media (max-width: 40rem) {
+  /* One row of sections on a phone; it scrolls sideways if it ever must. */
   .shell__nav {
     order: 3;
     flex-basis: 100%;
+    flex-wrap: nowrap;
+    gap: 0;
+    overflow-x: auto;
+  }
+  .shell__nav a {
+    flex: none;
+    padding: 0 var(--space-2);
   }
 }
 
@@ -449,10 +457,12 @@ a {
 .map__header p {
   margin: 0 0 var(--space-4);
 }
+/* Work type, time and "until" read as one row: labels on one line, controls
+   on the next (the legend is floated so it sits in the row like a label). */
 .work-time {
   display: flex;
   flex-wrap: wrap;
-  align-items: end;
+  align-items: flex-start;
   gap: var(--space-4);
   margin-bottom: var(--space-4);
 }
@@ -471,16 +481,22 @@ a {
 .work-time__time {
   display: flex;
   flex-wrap: wrap;
-  align-items: end;
-  gap: var(--space-3);
+  align-items: center;
+  gap: 0 var(--space-4);
   margin: 0;
   padding: 0;
   border: 0;
 }
 .work-time__time legend {
+  float: left;
+  width: 100%;
   padding: 0;
   margin-bottom: var(--space-1);
   font-weight: 600;
+}
+.work-time__time .work-time__field {
+  flex-basis: 100%;
+  margin-top: var(--space-2);
 }
 .radio,
 .check {
@@ -595,9 +611,7 @@ a {
   padding: 0;
 }
 .space-list__level {
-  font-size: 0.875rem;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-size: 0.9375rem;
   color: var(--text-muted);
   margin: var(--space-3) 0 var(--space-1);
 }
@@ -652,6 +666,30 @@ a {
 }
 .decision__message {
   font-weight: 600;
+}
+/* Related permit links are tap targets (44 px) on a phone too. */
+.decision__related {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.decision ul.decision__related {
+  padding-left: 0;
+}
+.decision__related a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  min-width: var(--tap);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  text-decoration: none;
+  font-weight: 600;
+}
+.decision__related a:hover {
+  background: var(--surface-2);
 }
 .decision__stale {
   margin: var(--space-2) 0 0;
@@ -841,6 +879,7 @@ a {
 }
 .permits__table a {
   display: inline-block;
+  white-space: nowrap;
   min-height: var(--tap);
   line-height: var(--tap);
 }
@@ -1150,9 +1189,7 @@ a {
   list-style: none;
 }
 .check-here__level {
-  font-size: 0.875rem;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-size: 0.9375rem;
   color: var(--text-muted);
   margin: var(--space-4) 0 var(--space-1);
 }

@@ -25,6 +25,8 @@ export default defineConfig({
     chunkSizeWarningLimit: 1100,
   },
   test: {
+    // Unit tests only; web/e2e is Playwright (scripts/e2e.sh).
+    include: ["src/**/*.test.{ts,tsx}"],
     environment: "jsdom",
     globals: true,
     setupFiles: ["src/test/setup.ts"],

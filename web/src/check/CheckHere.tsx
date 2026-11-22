@@ -198,7 +198,6 @@ export function CheckHere() {
                   <DecisionPanel
                     decision={check.data.decision}
                     space={space}
-                    permits={[]}
                     current={live.current && !changedSince(check.data, live)}
                     notCurrentText={live.current ? copy.check.changed : undefined}
                   />

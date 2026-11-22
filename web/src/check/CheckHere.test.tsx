@@ -54,7 +54,7 @@ const redDecision = {
       code: "conflict",
       source: "core/gas-line",
       message: "Gas-line work is active in this space.",
-      related: ["P-7"],
+      related: ["permit:P-7"],
     },
   ],
   evaluated_at: "2026-11-23T10:00:00Z",
@@ -185,7 +185,7 @@ describe("check here", () => {
     await waitFor(() => expect(within(result).getByText(copy.verdict.red)).toBeInTheDocument());
     expect(within(result).getByText("Gas-line work is active in this space.")).toBeInTheDocument();
     expect(within(result).getByText("core/gas-line")).toBeInTheDocument();
-    expect(within(result).getByText("P-7")).toBeInTheDocument();
+    expect(within(result).getByRole("link", { name: "P-7" })).toHaveAttribute("href", "/sites/s1/permits/P-7");
     expect(
       within(result).getByText(copy.decision.evaluatedAt(new Date("2026-11-23T10:00:00Z").toLocaleString())),
     ).toBeInTheDocument();

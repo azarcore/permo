@@ -102,7 +102,7 @@ function verdictMapBase(hot: boolean) {
               code: "conflict",
               source: "core/gas-line",
               message: "Gas-line work is active in this space.",
-              related: ["P-7"],
+              related: ["permit:P-7"],
             },
           ],
         }),

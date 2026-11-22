@@ -1,14 +1,18 @@
 // "Why is this red": the server's decision for one space — verdict,
-// reasons (message and source), required controls and the permits involved.
+// reasons (message and source), required controls and the permits involved
+// (each reason's `related` activities; `permit:<id>` links to the permit).
 // Shown as the server sent it; nothing here is inferred by the UI.
 
 import { Link, useParams } from "react-router";
 
 import type { Decision } from "../api/events";
-import type { PermitView, SpaceView } from "../api/queries";
+import type { SpaceView } from "../api/queries";
 import { paths } from "../app/paths";
 import { copy } from "../copy";
 import { Verdict } from "../verdict/Verdict";
+
+/** Reasons name the activities involved; a permit is `permit:<id>`. */
+const PERMIT_REF = "permit:";
 
 function when(t: string): string {
   const d = new Date(t);
@@ -18,24 +22,20 @@ function when(t: string): string {
 export function DecisionPanel({
   decision,
   space,
-  permits,
   current,
   notCurrentText = copy.decision.notCurrent,
 }: {
   /** The server's decision; undefined while there is none to show. */
   decision: Decision | undefined;
   space: SpaceView;
-  /** The site's permits, to link the ones a reason names. */
-  permits: readonly PermitView[];
   current: boolean;
   /** Why it is not current, when not current (default: the feed is not live). */
   notCurrentText?: string;
 }) {
   const { site = "" } = useParams();
-  const permitIds = new Set(permits.map((p) => p.id));
   const related = [...new Set(decision?.reasons.flatMap((r) => r.related) ?? [])];
-  const relatedPermits = related.filter((id) => permitIds.has(id));
-  const relatedOther = related.filter((id) => !permitIds.has(id));
+  const relatedPermits = related.filter((id) => id.startsWith(PERMIT_REF)).map((id) => id.slice(PERMIT_REF.length));
+  const relatedOther = related.filter((id) => !id.startsWith(PERMIT_REF));
   const headingId = `decision-${space.id}`;
 
   return (

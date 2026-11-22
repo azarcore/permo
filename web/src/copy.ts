@@ -536,6 +536,7 @@ export const copy = {
     checking: "Checking with the server…",
     forWork: (work: string) => `For: ${work}`,
     recorded: "This check is recorded in the site log.",
+    changed: "Things have changed since this check. Check again.",
     unexpected: "The server's answer could not be read. Check again.",
     again: "Check again",
     otherWork: "Other work type",

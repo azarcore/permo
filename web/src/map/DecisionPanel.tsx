@@ -20,6 +20,7 @@ export function DecisionPanel({
   space,
   permits,
   current,
+  notCurrentText = copy.decision.notCurrent,
 }: {
   /** The server's decision; undefined while there is none to show. */
   decision: Decision | undefined;
@@ -27,6 +28,8 @@ export function DecisionPanel({
   /** The site's permits, to link the ones a reason names. */
   permits: readonly PermitView[];
   current: boolean;
+  /** Why it is not current, when not current (default: the feed is not live). */
+  notCurrentText?: string;
 }) {
   const { site = "" } = useParams();
   const permitIds = new Set(permits.map((p) => p.id));
@@ -45,7 +48,7 @@ export function DecisionPanel({
         <Verdict value={decision?.verdict} current={current} size="large" />
       </p>
       {!current && decision !== undefined && (
-        <p className="decision__stale small">{copy.decision.notCurrent}</p>
+        <p className="decision__stale small">{notCurrentText}</p>
       )}
       {decision !== undefined && (
         <>

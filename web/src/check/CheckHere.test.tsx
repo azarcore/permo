@@ -2,11 +2,14 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { act } from "react";
+import { MemoryRouter, useNavigate, type NavigateFunction } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TOKEN_KEY } from "../api/auth";
+import { AppProviders, makeQueryClient } from "../app/App";
+import { AppRoutes } from "../app/routes";
 import { copy } from "../copy";
 import { json, mockFetch, on, renderApp, type Route, type SeenRequest } from "../test/harness";
 
@@ -105,6 +108,25 @@ async function checkSpace(space: string, workType: string) {
   fireEvent.click(await screen.findByRole("button", { name: workType }));
   return screen.findByRole("region", { name: space });
 }
+
+/** A site stream the test can push frames into. */
+function pushableStream() {
+  let push: (text: string) => void = () => undefined;
+  const route: Route = (req) => {
+    if (!req.url.startsWith("/api/sites/s1/stream")) return undefined;
+    const enc = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        push = (text) => c.enqueue(enc.encode(text));
+      },
+    });
+    return new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+  };
+  return { route, push: (text: string) => push(text) };
+}
+
+const event = (seq: number, kind: string) =>
+  `id: ${seq}\nevent: ${kind}\ndata: ${JSON.stringify({ kind })}\n\n`;
 
 beforeEach(() => {
   sessionStorage.setItem(TOKEN_KEY, "tok");
@@ -227,13 +249,102 @@ describe("check here", () => {
     const result = await checkSpace("Level 2 plant room", "Hot work");
     await waitFor(() => expect(within(result).getByText(copy.verdict.red)).toBeInTheDocument());
 
-    // Leave by the nav link (as the phone's back button would), then pick
-    // the same space again: the work types are asked for, no old answer shown.
+    // Leave by the nav link (the URL loses the space without "Other space"),
+    // then pick the same space again: the work types are asked for, the old
+    // pick and answer are void.
     fireEvent.click(screen.getByRole("link", { name: copy.shell.check }));
     fireEvent.click(await screen.findByRole("button", { name: "Level 2 plant room" }));
     expect(await screen.findByRole("button", { name: "Hot work" })).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Level 2 plant room" })).toBeNull();
     expect(screen.queryByText(copy.verdict.red)).toBeNull();
+  });
+
+  it("check_result_greys_after_later_event", async () => {
+    const stream = pushableStream();
+    let seq = 11;
+    mockFetch(
+      stream.route,
+      ...siteRoutes((req) =>
+        isCheck(req) ? recorded(req.body as Record<string, unknown>, redDecision, seq) : undefined,
+      ),
+    );
+    renderApp("/sites/s1/check");
+    // The check is recorded at seq 11.
+    const result = await checkSpace("Level 2 plant room", "Hot work");
+    await waitFor(() => expect(within(result).getByText(copy.verdict.red)).toBeInTheDocument());
+
+    // An event before the check changes nothing.
+    stream.push(event(10, "permit_transitioned"));
+    stream.push(event(11, "check_recorded"));
+    await act(() => new Promise((r) => setTimeout(r, 20)));
+    expect(within(result).getByText(copy.verdict.red)).toBeInTheDocument();
+
+    // The site changed after the check: no longer known-current.
+    stream.push(event(12, "permit_transitioned"));
+    await waitFor(() => expect(within(result).getByText(copy.verdict.unknown)).toBeInTheDocument());
+    expect(within(result).queryByText(copy.verdict.red)).toBeNull();
+    expect(within(result).getByText(copy.check.changed)).toBeInTheDocument();
+    expect(within(result).queryByText(copy.decision.notCurrent)).toBeNull();
+    expect(screen.getByRole("button", { name: copy.check.again })).toBeEnabled();
+
+    // Checking again (recorded at a later seq) shows the new answer in colour.
+    seq = 13;
+    fireEvent.click(screen.getByRole("button", { name: copy.check.again }));
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("region", { name: "Level 2 plant room" })).getByText(copy.verdict.red),
+      ).toBeInTheDocument(),
+    );
+  });
+
+  it("check_result_stays_after_other_checks", async () => {
+    const stream = pushableStream();
+    mockFetch(stream.route, ...siteRoutes(answerWith(redDecision)));
+    renderApp("/sites/s1/check");
+    const result = await checkSpace("Level 2 plant room", "Hot work");
+    await waitFor(() => expect(within(result).getByText(copy.verdict.red)).toBeInTheDocument());
+
+    // Another user's check changes nothing on the site.
+    stream.push(event(12, "check_recorded"));
+    stream.push(event(13, "check_recorded"));
+    await act(() => new Promise((r) => setTimeout(r, 20)));
+    expect(within(result).getByText(copy.verdict.red)).toBeInTheDocument();
+    expect(within(result).queryByText(copy.check.changed)).toBeNull();
+    expect(within(result).queryByText(copy.verdict.unknown)).toBeNull();
+  });
+
+  it("check_result_is_void_after_history_back_to_another_space", async () => {
+    mockFetch(...siteRoutes(answerWith(redDecision)));
+    // The app with a handle on the router's history (the phone's back button).
+    let navigate: NavigateFunction = () => undefined;
+    function History() {
+      navigate = useNavigate();
+      return null;
+    }
+    const client = makeQueryClient();
+    client.setDefaultOptions({ queries: { retry: false } });
+    render(
+      <MemoryRouter initialEntries={["/sites/s1/check"]}>
+        <AppProviders client={client}>
+          <History />
+          <AppRoutes />
+        </AppProviders>
+      </MemoryRouter>,
+    );
+
+    // Yard first, then another space, then plant room is checked.
+    fireEvent.click(await screen.findByRole("button", { name: "Yard" }));
+    fireEvent.click(await screen.findByRole("button", { name: copy.check.changeSpace }));
+    const result = await checkSpace("Level 2 plant room", "Hot work");
+    await waitFor(() => expect(within(result).getByText(copy.verdict.red)).toBeInTheDocument());
+
+    // Back twice: to the space list, then to the Yard's work types.
+    await act(async () => navigate(-1));
+    await act(async () => navigate(-1));
+    expect(await screen.findByText("Yard")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Hot work" })).toBeInTheDocument();
+    expect(screen.queryByText(copy.verdict.red)).toBeNull();
+    expect(screen.queryByRole("region", { name: "Level 2 plant room" })).toBeNull();
   });
 
   it("check_failure_is_an_error_with_retry", async () => {

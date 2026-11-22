@@ -31,6 +31,15 @@ export interface Live {
   lastSeq: number | null;
   /** Live, a frame within the last 20 s, and every shown query re-fetched since connecting. */
   current: boolean;
+  /**
+   * Highest seq after which the site may have changed: of the last event
+   * other than `check_recorded`, or a control frame's `last_seq` (events up
+   * to it may have been skipped). Null before any. An answer recorded at
+   * seq N is no longer known to be current once this exceeds N.
+   */
+  lastChangeSeq: number | null;
+  /** Bumped when the site log was reset (seqs start over): older seqs mean nothing. */
+  logEpoch: number;
 }
 
 /** No frame for this long (keep-alives come every 15 s): not current. */
@@ -156,6 +165,8 @@ export function LiveProvider({
   const [link, setLink] = useState<Link>("connecting");
   const [stale, setStale] = useState(false);
   const [lastSeq, setLastSeq] = useState<number | null>(null);
+  const [lastChangeSeq, setLastChangeSeq] = useState<number | null>(null);
+  const [logEpoch, setLogEpoch] = useState(0);
   const [connectedAt, setConnectedAt] = useState<number | null>(null);
   const fresh = useFreshSince(client, site, connectedAt);
 
@@ -164,6 +175,8 @@ export function LiveProvider({
     const stop = new AbortController();
     let seq: number | null = null;
     const invalidate = invalidator(client, site);
+    const changedAt = (at: number) =>
+      setLastChangeSeq((prev) => (prev === null || at > prev ? at : prev));
 
     const leave = () => {
       setLink("revoked");
@@ -216,6 +229,7 @@ export function LiveProvider({
             onEvent: (e) => {
               seq = e.seq;
               setLastSeq(e.seq);
+              if (e.kind !== "check_recorded") changedAt(e.seq);
               invalidate(e.kind);
             },
             onControl: (c) => {
@@ -223,6 +237,7 @@ export function LiveProvider({
               if (last !== null) {
                 seq = last;
                 setLastSeq(last);
+                changedAt(last);
               }
               if (c.kind === "revoked") end.revoked = true;
               if (c.kind === "unavailable") down = "unavailable";
@@ -238,7 +253,11 @@ export function LiveProvider({
             // 404: no longer a member (or no such site).
             else if (e.status === 404) end.revoked = true;
             // 422: `from` is beyond the head (the log was reset): start live.
-            else if (e.status === 422) seq = null;
+            else if (e.status === 422) {
+              seq = null;
+              setLastChangeSeq(null);
+              setLogEpoch((n) => n + 1);
+            }
             else if (e.status === 503 && e.code === "quarantined") down = "unavailable";
           }
           // Anything else is a dropped connection: reconnect.
@@ -277,8 +296,8 @@ export function LiveProvider({
 
   const status: LiveStatus = link === "live" && stale ? "stale" : link;
   const value = useMemo<Live>(
-    () => ({ status, lastSeq, current: status === "live" && fresh }),
-    [status, lastSeq, fresh],
+    () => ({ status, lastSeq, current: status === "live" && fresh, lastChangeSeq, logEpoch }),
+    [status, lastSeq, fresh, lastChangeSeq, logEpoch],
   );
   return <LiveContext.Provider value={value}>{children}</LiveContext.Provider>;
 }

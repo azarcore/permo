@@ -14,7 +14,7 @@ import { isEventOf, type Decision } from "../api/events";
 import { toRfc3339, useCatalog, useModel, type SpaceView, type WorkTypeView } from "../api/queries";
 import { ErrorNotice } from "../app/ErrorNotice";
 import { copy, localName } from "../copy";
-import { useLive } from "../live/LiveProvider";
+import { useLive, type Live } from "../live/LiveProvider";
 import { DecisionPanel } from "../map/DecisionPanel";
 import { groupByLevel } from "../map/SpaceList";
 import type { Recorded } from "../sign/useSignedAction";
@@ -25,8 +25,23 @@ interface CheckInput {
 }
 
 interface CheckResult {
+  /** The seq the server recorded the check at. */
   seq: number;
+  /** The live layer's log epoch when the check was sent. */
+  epoch: number;
   decision: Decision;
+}
+
+/**
+ * True when the site may have changed after the check was recorded: a
+ * later event other than a check, or a reset log. Staleness by sequence
+ * only; the verdict itself is never re-judged here.
+ */
+function changedSince(result: CheckResult, live: Live): boolean {
+  return (
+    result.epoch !== live.logEpoch ||
+    (live.lastChangeSeq !== null && live.lastChangeSeq > result.seq)
+  );
 }
 
 /** A 201 that is not a recorded check (never expected from the server). */
@@ -45,6 +60,10 @@ export function CheckHere() {
   const { site = "" } = useParams();
   const [params, setParams] = useSearchParams();
   const live = useLive();
+  const liveRef = useRef(live);
+  useEffect(() => {
+    liveRef.current = live;
+  }, [live]);
   const model = useModel(site);
   const catalog = useCatalog(site);
 
@@ -61,6 +80,7 @@ export function CheckHere() {
 
   const check = useMutation({
     mutationFn: async ({ space: s, workType: w }: CheckInput): Promise<CheckResult> => {
+      const epoch = liveRef.current.logEpoch;
       const recorded = await api.post<Recorded>(apiPath`/api/sites/${site}/checks`, {
         work_type: w.id,
         // The space's shape as /model sent it.
@@ -69,7 +89,7 @@ export function CheckHere() {
         window: { start: toRfc3339(Date.now()) },
       });
       if (!isEventOf("check_recorded", recorded.event)) throw new UnexpectedAnswer();
-      return { seq: recorded.seq, decision: recorded.event.decision };
+      return { seq: recorded.seq, epoch, decision: recorded.event.decision };
     },
   });
 
@@ -85,8 +105,9 @@ export function CheckHere() {
     headingRef.current?.focus();
   }, [step]);
 
+  // A new mutate supersedes any earlier one (its answer is dropped), so
+  // clearing the pick is enough to never show an old answer.
   const pickSpace = (id: string | null) => {
-    check.reset();
     setPicked(null);
     setParams((prev) => {
       const next = new URLSearchParams(prev);
@@ -101,10 +122,7 @@ export function CheckHere() {
     check.mutate({ space: s, workType: w });
   };
 
-  const otherWork = () => {
-    check.reset();
-    setPicked(null);
-  };
+  const otherWork = () => setPicked(null);
 
   return (
     <section className="screen check-here" aria-labelledby="check-title">
@@ -181,7 +199,8 @@ export function CheckHere() {
                     decision={check.data.decision}
                     space={space}
                     permits={[]}
-                    current={live.current}
+                    current={live.current && !changedSince(check.data, live)}
+                    notCurrentText={live.current ? copy.check.changed : undefined}
                   />
                   <p className="muted small">{copy.check.recorded}</p>
                 </>

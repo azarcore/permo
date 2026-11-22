@@ -177,6 +177,12 @@ enum ScenarioCommand {
     /// Run scenario files; prints one line per step, exits 1 on any failure.
     /// With `--database-url` every step is recorded in the event store and a
     /// final `replay` step verifies the site re-opens to the same state.
+    ///
+    /// WARNING: a recorded run signs every signable step (transitions,
+    /// control confirmations, overrides, pack activations) on the scenario
+    /// actors' behalf WITHOUT re-authenticating anyone: the signatures it
+    /// writes are fabricated. Use it for scenarios and testing only, never
+    /// against a store holding real sites.
     Run {
         #[arg(required = true)]
         files: Vec<PathBuf>,

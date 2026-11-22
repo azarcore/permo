@@ -886,17 +886,22 @@ fn replay_refuses_other_engine_version() {
         panic!("site_created");
     };
     assert_eq!(engine_version, ENGINE_VERSION);
-    let mut other = site_created();
-    if let EventBody::SiteCreated { engine_version, .. } = &mut other {
-        *engine_version = "0.0.0-other".into();
-    }
-    match SiteState::create(&other, &resolver()) {
-        Err(ReplayError::EngineVersion { recorded, running }) => {
-            assert_eq!(recorded, "0.0.0-other");
-            assert_eq!(running, ENGINE_VERSION);
+    // The safety workflow changed command semantics (ruling S23).
+    assert_eq!(ENGINE_VERSION, "0.2.0");
+    // Logs written before it ("0.1.0") are refused explicitly.
+    for version in ["0.0.0-other", "0.1.0"] {
+        let mut other = site_created();
+        if let EventBody::SiteCreated { engine_version, .. } = &mut other {
+            *engine_version = version.into();
         }
-        Err(e) => panic!("expected EngineVersion, got {e}"),
-        Ok(_) => panic!("replayed with another engine version"),
+        match SiteState::create(&other, &resolver()) {
+            Err(ReplayError::EngineVersion { recorded, running }) => {
+                assert_eq!(recorded, version);
+                assert_eq!(running, ENGINE_VERSION);
+            }
+            Err(e) => panic!("expected EngineVersion, got {e}"),
+            Ok(_) => panic!("replayed with another engine version"),
+        }
     }
 }
 

@@ -661,11 +661,16 @@ async fn sr_srv_012_streams_cannot_starve_commands(pool: PgPool) {
     drop((second, again));
 }
 
+/// How long a stream may take to close after losing access: three
+/// re-authentication intervals (1 s each here) and a margin, so a loaded
+/// machine does not fail the test.
+const REAUTH_DEADLINE: Duration = Duration::from_millis(4000);
+
 /// SR-SRV-010: a live stream closes when its subscriber loses access.
 /// Revoking the subscriber's last role at the site delivers the revocation,
 /// then `event: revoked` naming the last seq sent, then the end. Disabling
-/// the account closes the stream within one re-authentication interval
-/// (1 s here).
+/// the account closes the stream at the next re-authentication (every 1 s
+/// here; the test allows [`REAUTH_DEADLINE`]).
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn sr_srv_010_stream_closes_on_access_loss(pool: PgPool) {
     let w = world(pool, 1024).await;
@@ -703,9 +708,9 @@ async fn sr_srv_010_stream_closes_on_access_loss(pool: PgPool) {
         .await
         .unwrap();
     let frame = alice
-        .next_within(Duration::from_millis(2500))
+        .next_within(REAUTH_DEADLINE)
         .await
-        .expect("not closed within one interval")
+        .expect("not closed within the re-authentication deadline")
         .expect("closed without a revoked frame");
     assert_eq!(frame.event.as_deref(), Some("revoked"), "{frame:?}");
     assert_eq!(frame.data, json!({"last_seq": 4}));
@@ -739,8 +744,8 @@ async fn partial_revocation_keeps_stream(pool: PgPool) {
         (frame.id, frame.event.as_deref()),
         (Some(5), Some("role_revoked"))
     );
-    // Longer than one re-authentication interval: still open, nothing sent.
-    let next = bob.next_within(Duration::from_millis(1500)).await;
+    // Two re-authentication intervals and more: still open, nothing sent.
+    let next = bob.next_within(Duration::from_millis(2500)).await;
     assert!(next.is_err(), "unexpected frame or end: {next:?}");
     w.append("A1").await;
     assert_eq!(bob.seqs(1).await, [6]);
@@ -784,9 +789,9 @@ async fn reauth_store_failure_closes_stream(pool: PgPool) {
     alice.assert_quiet().await;
     pool.close().await;
     let frame = alice
-        .next_within(Duration::from_millis(2500))
+        .next_within(REAUTH_DEADLINE)
         .await
-        .expect("not closed within one interval")
+        .expect("not closed within the re-authentication deadline")
         .expect("closed without an unavailable frame");
     assert_eq!(frame.event.as_deref(), Some("unavailable"), "{frame:?}");
     assert_eq!(

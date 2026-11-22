@@ -1687,7 +1687,6 @@ fn config_shutdown_and_concurrency_fields() {
     for (limits, ok) in [
         ("max_concurrent_requests = 16\nmax_streams = 16", false),
         ("max_concurrent_requests = 16\nmax_streams = 17", false),
-        ("max_concurrent_requests = 1", false),
         ("max_concurrent_requests = 16\nmax_streams = 15", true),
     ] {
         let parsed =
@@ -1706,6 +1705,25 @@ fn config_shutdown_and_concurrency_fields() {
                 "{limits}: {parsed:?}"
             );
         }
+    }
+    // A single request slot leaves none for streams: the error names
+    // max_concurrent_requests, whether or not max_streams is set.
+    for limits in [
+        "max_concurrent_requests = 1",
+        "max_concurrent_requests = 1\nmax_streams = 1",
+    ] {
+        let parsed =
+            ServerConfig::from_toml(&format!("database_url = \"x\"\n{limits}"), &BTreeMap::new());
+        assert!(
+            matches!(
+                parsed,
+                Err(ConfigError::Invalid {
+                    field: "max_concurrent_requests",
+                    reason,
+                }) if reason.contains("at least 2")
+            ),
+            "{limits}: {parsed:?}"
+        );
     }
 }
 

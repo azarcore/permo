@@ -1121,6 +1121,10 @@ async fn register_actors(
 /// created with that admin, each `[[actor]]`'s roles granted at `start`, and
 /// every step executed as a recorded command. A final `replay` step re-opens
 /// the site and compares it with the live state.
+///
+/// Signable steps are signed with the packs' statements as if each actor
+/// had just re-authenticated, without any re-authentication: the recorded
+/// signatures are fabricated. For scenarios and testing only.
 pub async fn run_scenario_recorded(
     path: &Path,
     store: &Store,

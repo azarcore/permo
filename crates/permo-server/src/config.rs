@@ -284,6 +284,13 @@ impl ServerConfig {
             file.max_concurrent_requests.unwrap_or(512),
             "max_concurrent_requests",
         )?;
+        // At least one live-stream slot and one request slot besides it.
+        if max_concurrent_requests < 2 {
+            return Err(ConfigError::Invalid {
+                field: "max_concurrent_requests",
+                reason: "must be at least 2 (one slot is kept for requests besides live streams)",
+            });
+        }
         // Unset: 256, but always leaving room for commands and reads.
         let max_streams = positive(
             file.max_streams

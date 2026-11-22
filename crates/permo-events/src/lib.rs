@@ -36,8 +36,11 @@ pub use state::{MemoryResolver, ReplayError, ResolveError, SiteState, SourceReso
 pub const SCHEMA_VERSION: i32 = 1;
 /// Version of the engine that executes commands. A log is replayed only by
 /// the engine version that wrote it (recorded in `SiteCreated`): any change
-/// to engine behaviour could otherwise surface as a divergence.
-pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// to engine behaviour could otherwise surface as a divergence. Bump it with
+/// every change to command semantics (0.2.0: the safety workflow — signed
+/// commands, handover, override, approval provenance), so older logs are
+/// refused explicitly instead of diverging.
+pub const ENGINE_VERSION: &str = "0.2.0";
 /// `prev_hash` of the first event of every site: 64 `'0'` characters.
 pub const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 /// Reserved core role required for pack activation and role grants/revokes.

@@ -72,24 +72,39 @@ impl PackSet {
             }
         }
 
-        // Ruling R18: a control kind belongs to exactly one pack, so its
-        // confirming role and validity are never ambiguous.
-        let mut control_owners: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        // A control kind may be defined by several packs only when every
+        // definition is identical, so the confirming role and validity are
+        // never ambiguous.
+        let mut first_def: BTreeMap<&str, (&str, &ControlDef)> = BTreeMap::new();
         for p in &packs {
-            let kinds: BTreeSet<&str> = p.controls.iter().map(|c| c.kind.as_str()).collect();
-            for kind in kinds {
-                control_owners
-                    .entry(kind)
-                    .or_default()
-                    .push(p.manifest.id.as_str());
-            }
-        }
-        for (kind, owners) in &control_owners {
-            if owners.len() > 1 {
-                issues.push(PackIssue::new(
-                    "controls.toml",
-                    format!("control kind {kind:?} is defined by more than one pack: {owners:?}"),
-                ));
+            for c in &p.controls {
+                let pack_id = p.manifest.id.as_str();
+                match first_def.get(c.kind.as_str()) {
+                    None => {
+                        first_def.insert(c.kind.as_str(), (pack_id, c));
+                    }
+                    Some((other_id, other)) if *other_id != pack_id => {
+                        let field = if other.confirm_role != c.confirm_role {
+                            Some("confirm_role")
+                        } else if other.valid_for_minutes != c.valid_for_minutes {
+                            Some("valid_for_minutes")
+                        } else {
+                            None
+                        };
+                        if let Some(field) = field {
+                            issues.push(PackIssue::new(
+                                "controls.toml",
+                                format!(
+                                    "control kind {:?} is defined differently by packs {:?} and {:?}: {field} differs",
+                                    c.kind.as_str(),
+                                    other_id,
+                                    pack_id
+                                ),
+                            ));
+                        }
+                    }
+                    Some(_) => {}
+                }
             }
         }
 
@@ -229,7 +244,7 @@ impl PackSet {
         }
     }
 
-    /// The definition of `kind`; at most one pack defines it (ruling R18).
+    /// The definition of `kind`; packs defining it agree (checked in `new`).
     pub fn control(&self, kind: &ControlKindId) -> Option<&ControlDef> {
         self.packs
             .iter()

@@ -311,14 +311,25 @@ fn sr_pck_001_duplicate_ids_within_a_pack_are_errors() {
 }
 
 #[test]
-fn sr_pck_001_control_kind_defined_by_two_packs_is_rejected() {
+fn identical_shared_control_kind_accepted() {
     let mut p2 = other();
     p2.controls = mini().controls;
+    let set = PackSet::new(vec![mini(), p2], &vocab(), vec![]).unwrap();
+    let def = set.control(&ControlKindId::new("fire-watch")).unwrap();
+    assert_eq!(def, &mini().controls[0]);
+}
+
+#[test]
+fn sr_pck_001_differing_shared_control_kind_rejected() {
+    let mut p2 = other();
+    p2.controls = mini().controls;
+    p2.controls[0].valid_for_minutes = Some(120);
     let errs = PackSet::new(vec![mini(), p2], &vocab(), vec![]).unwrap_err();
     assert!(
         errs.iter().any(|i| i.message.contains("\"fire-watch\"")
             && i.message.contains("\"mini\"")
-            && i.message.contains("\"other\"")),
+            && i.message.contains("\"other\"")
+            && i.message.contains("valid_for_minutes")),
         "{errs:#?}"
     );
 }

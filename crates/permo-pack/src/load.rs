@@ -1,5 +1,6 @@
 //! Loads a pack directory into a [`Pack`].
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use permo_core::{AREA_CLOSED, HazardTag, WorkTypeId};
@@ -24,22 +25,48 @@ pub enum PackError {
     InvalidId { path: PathBuf, id: String },
 }
 
-fn read<T: DeserializeOwned>(path: &Path) -> Result<T, PackError> {
-    let text = std::fs::read_to_string(path).map_err(|source| PackError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    toml::from_str(&text).map_err(|e| PackError::Parse {
-        path: path.to_path_buf(),
+/// Pack file name (for example `"pack.toml"`) to file content.
+pub type PackSources = BTreeMap<String, String>;
+
+const PACK_FILES: [&str; 7] = [
+    "pack.toml",
+    "hazards.toml",
+    "work_types.toml",
+    "matrix.toml",
+    "controls.toml",
+    "roles.toml",
+    "permit_types.toml",
+];
+
+fn parse<T: DeserializeOwned>(name: &str, text: &str) -> Result<T, PackError> {
+    toml::from_str(text).map_err(|e| PackError::Parse {
+        path: PathBuf::from(name),
         message: e.to_string(),
     })
 }
 
-pub fn load_vocabulary(path: &Path) -> Result<Vocabulary, PackError> {
-    let file: VocabularyFile = read(path)?;
+fn read<T: DeserializeOwned>(sources: &PackSources, name: &str) -> Result<T, PackError> {
+    let text = sources.get(name).ok_or_else(|| PackError::Io {
+        path: PathBuf::from(name),
+        source: std::io::Error::new(std::io::ErrorKind::NotFound, "required pack file missing"),
+    })?;
+    parse(name, text)
+}
+
+/// Parses a vocabulary TOML text. `name` is used only in error messages.
+pub fn load_vocabulary_from_str(name: &str, toml: &str) -> Result<Vocabulary, PackError> {
+    let file: VocabularyFile = parse(name, toml)?;
     Ok(Vocabulary {
         tags: file.hazard.into_iter().map(|e| e.tag).collect(),
     })
+}
+
+pub fn load_vocabulary(path: &Path) -> Result<Vocabulary, PackError> {
+    let text = std::fs::read_to_string(path).map_err(|source| PackError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    load_vocabulary_from_str(&path.display().to_string(), &text)
 }
 
 #[derive(Deserialize)]
@@ -79,44 +106,65 @@ struct PermitTypesFile {
     permit_type: Vec<PermitTypeDef>,
 }
 
-fn namespace(pack: &str, local: &WorkTypeId, path: &Path) -> Result<WorkTypeId, PackError> {
+fn namespace(pack: &str, local: &WorkTypeId, file: &str) -> Result<WorkTypeId, PackError> {
     let l = local.as_str();
     if l.is_empty() || l.contains('/') {
         return Err(PackError::InvalidId {
-            path: path.to_path_buf(),
+            path: PathBuf::from(file),
             id: l.to_string(),
         });
     }
     Ok(WorkTypeId::namespaced(pack, l))
 }
 
+/// Reads the seven pack files from `dir` (a missing one is an error).
+pub fn read_pack_sources(dir: &Path) -> Result<PackSources, PackError> {
+    let mut sources = PackSources::new();
+    for name in PACK_FILES {
+        let path = dir.join(name);
+        let text =
+            std::fs::read_to_string(&path).map_err(|source| PackError::Io { path, source })?;
+        sources.insert(name.to_string(), text);
+    }
+    Ok(sources)
+}
+
 /// Loads `pack.toml`, `hazards.toml`, `work_types.toml`, `matrix.toml`,
 /// `controls.toml`, `roles.toml` and `permit_types.toml` from `dir`.
 pub fn load_pack(dir: &Path) -> Result<Pack, PackError> {
-    let manifest: PackManifest = read(&dir.join("pack.toml"))?;
-    let hazards = read::<HazardsFile>(&dir.join("hazards.toml"))?.hazard;
+    load_pack_from_sources(&read_pack_sources(dir)?)
+}
 
-    let wt_path = dir.join("work_types.toml");
-    let mut work_types = read::<WorkTypesFile>(&wt_path)?.work_type;
+/// Loads a pack from in-memory file contents keyed by file name. All seven
+/// files are required and no other file name is accepted.
+pub fn load_pack_from_sources(sources: &PackSources) -> Result<Pack, PackError> {
+    if let Some(extra) = sources.keys().find(|k| !PACK_FILES.contains(&k.as_str())) {
+        return Err(PackError::Parse {
+            path: PathBuf::from(extra),
+            message: "unknown pack file".to_string(),
+        });
+    }
+    let manifest: PackManifest = read(sources, "pack.toml")?;
+    let hazards = read::<HazardsFile>(sources, "hazards.toml")?.hazard;
+
+    let mut work_types = read::<WorkTypesFile>(sources, "work_types.toml")?.work_type;
     for wt in &mut work_types {
-        wt.id = namespace(&manifest.id, &wt.id, &wt_path)?;
+        wt.id = namespace(&manifest.id, &wt.id, "work_types.toml")?;
         wt.sensitive_to.insert(HazardTag::new(AREA_CLOSED));
     }
 
-    let m_path = dir.join("matrix.toml");
-    let mut matrix = read::<MatrixFile>(&m_path)?.rule;
+    let mut matrix = read::<MatrixFile>(sources, "matrix.toml")?.rule;
     for r in &mut matrix {
-        r.a = namespace(&manifest.id, &r.a, &m_path)?;
-        r.b = namespace(&manifest.id, &r.b, &m_path)?;
+        r.a = namespace(&manifest.id, &r.a, "matrix.toml")?;
+        r.b = namespace(&manifest.id, &r.b, "matrix.toml")?;
     }
 
-    let controls = read::<ControlsFile>(&dir.join("controls.toml"))?.control;
-    let roles = read::<RolesFile>(&dir.join("roles.toml"))?.role;
+    let controls = read::<ControlsFile>(sources, "controls.toml")?.control;
+    let roles = read::<RolesFile>(sources, "roles.toml")?.role;
 
-    let p_path = dir.join("permit_types.toml");
-    let mut permit_types = read::<PermitTypesFile>(&p_path)?.permit_type;
+    let mut permit_types = read::<PermitTypesFile>(sources, "permit_types.toml")?.permit_type;
     for p in &mut permit_types {
-        p.work_type = namespace(&manifest.id, &p.work_type, &p_path)?;
+        p.work_type = namespace(&manifest.id, &p.work_type, "permit_types.toml")?;
     }
 
     Ok(Pack {

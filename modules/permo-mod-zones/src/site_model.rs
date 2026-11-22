@@ -9,8 +9,11 @@ use serde::{Deserialize, Serialize};
 pub enum ZonesError {
     #[error("cannot read site model: {0}")]
     Io(#[from] std::io::Error),
-    #[error("cannot parse site model: {0}")]
-    Parse(#[from] toml::de::Error),
+    #[error("cannot parse site model {name}: {source}")]
+    Parse {
+        name: String,
+        source: toml::de::Error,
+    },
     #[error("invalid shape for space {space:?}: {source}")]
     Shape {
         space: SpaceId,
@@ -119,6 +122,16 @@ impl SiteModel {
         })
     }
 
+    /// Parses and validates a site model from TOML text. `name` (for example
+    /// a file name) is used only in error messages.
+    pub fn from_toml_str(name: &str, toml: &str) -> Result<SiteModel, ZonesError> {
+        let file = toml::from_str(toml).map_err(|source| ZonesError::Parse {
+            name: name.to_string(),
+            source,
+        })?;
+        SiteModel::from_file(file)
+    }
+
     #[cfg(test)]
     fn to_file(&self) -> SiteFile {
         SiteFile {
@@ -167,11 +180,7 @@ impl SiteModel {
 /// Loads and validates a site model from TOML (`[site]` + `[[space]]`).
 pub fn load_site_model(path: &Path) -> Result<SiteModel, ZonesError> {
     let text = std::fs::read_to_string(path)?;
-    parse_site_model(&text)
-}
-
-fn parse_site_model(text: &str) -> Result<SiteModel, ZonesError> {
-    SiteModel::from_file(toml::from_str(text)?)
+    SiteModel::from_toml_str(&path.display().to_string(), &text)
 }
 
 #[cfg(test)]
@@ -211,30 +220,40 @@ mod tests {
     }
 
     #[test]
+    fn site_model_from_str_equals_file() {
+        let text = std::fs::read_to_string(demo_path()).unwrap();
+        let from_str = SiteModel::from_toml_str("demo-building.toml", &text).unwrap();
+        assert_eq!(from_str, load_site_model(&demo_path()).unwrap());
+    }
+
+    #[test]
     fn demo_building_round_trips_through_serde() {
         let m = load_site_model(&demo_path()).unwrap();
         let text = toml::to_string(&m.to_file()).unwrap();
-        let again = parse_site_model(&text).unwrap();
+        let again = SiteModel::from_toml_str("t", &text).unwrap();
         assert_eq!(m, again);
     }
 
     #[test]
     fn unknown_fields_rejected() {
         let text = format!("{}bogus = 1\n", doc(&[("a", None)]));
-        assert!(matches!(parse_site_model(&text), Err(ZonesError::Parse(_))));
+        assert!(matches!(
+            SiteModel::from_toml_str("t", &text),
+            Err(ZonesError::Parse { .. })
+        ));
     }
 
     #[test]
     fn missing_parent_rejected() {
-        let r = parse_site_model(&doc(&[("a", Some("ghost"))]));
+        let r = SiteModel::from_toml_str("t", &doc(&[("a", Some("ghost"))]));
         assert!(matches!(r, Err(ZonesError::MissingParent { .. })));
     }
 
     #[test]
     fn parent_cycle_rejected() {
-        let r = parse_site_model(&doc(&[("a", Some("b")), ("b", Some("a"))]));
+        let r = SiteModel::from_toml_str("t", &doc(&[("a", Some("b")), ("b", Some("a"))]));
         assert!(matches!(r, Err(ZonesError::ParentCycle(_))));
-        let r = parse_site_model(&doc(&[("a", Some("a"))]));
+        let r = SiteModel::from_toml_str("t", &doc(&[("a", Some("a"))]));
         assert!(matches!(r, Err(ZonesError::ParentCycle(_))));
     }
 
@@ -242,10 +261,10 @@ mod tests {
     fn invalid_shape_and_duplicate_rejected() {
         let bad = doc(&[("a", None)]).replace("max = { x = 1,", "max = { x = -1,");
         assert!(matches!(
-            parse_site_model(&bad),
+            SiteModel::from_toml_str("t", &bad),
             Err(ZonesError::Shape { .. })
         ));
-        let r = parse_site_model(&doc(&[("a", None), ("a", None)]));
+        let r = SiteModel::from_toml_str("t", &doc(&[("a", None), ("a", None)]));
         assert!(matches!(r, Err(ZonesError::DuplicateSpace(_))));
     }
 }

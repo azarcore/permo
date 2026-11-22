@@ -13,7 +13,10 @@ pub mod schema;
 pub mod set;
 pub mod validate;
 
-pub use load::{PackError, load_pack, load_vocabulary};
+pub use load::{
+    PackError, PackSources, load_pack, load_pack_from_sources, load_vocabulary,
+    load_vocabulary_from_str, read_pack_sources,
+};
 pub use schema::{
     ControlDef, HazardDef, MatrixRule, MatrixVerdict, Pack, PackManifest, PermitTypeDef, RoleDef,
     TransitionName, Vocabulary, WorkTypeDef,

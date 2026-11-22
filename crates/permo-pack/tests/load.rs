@@ -2,7 +2,9 @@
 use std::path::PathBuf;
 
 use permo_core::{HazardTag, WorkTypeId};
-use permo_pack::{MatrixVerdict, PackError, load_pack, load_vocabulary};
+use permo_pack::{
+    MatrixVerdict, PackError, load_pack, load_pack_from_sources, load_vocabulary, read_pack_sources,
+};
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -90,4 +92,28 @@ fn missing_matrix_verdict_rejected() {
     let err = load_pack(&fixture("no_verdict")).unwrap_err();
     assert!(err.to_string().contains("matrix.toml"), "{err}");
     assert!(err.to_string().contains("verdict"), "{err}");
+}
+
+#[test]
+fn sources_load_equals_dir_load() {
+    let dir = fixture("mini");
+    let from_sources = load_pack_from_sources(&read_pack_sources(&dir).unwrap()).unwrap();
+    let from_dir = load_pack(&dir).unwrap();
+    assert_eq!(format!("{from_sources:?}"), format!("{from_dir:?}"));
+}
+
+#[test]
+fn missing_source_file_named() {
+    let mut sources = read_pack_sources(&fixture("mini")).unwrap();
+    sources.remove("matrix.toml");
+    let err = load_pack_from_sources(&sources).unwrap_err();
+    assert!(err.to_string().contains("matrix.toml"), "{err}");
+}
+
+#[test]
+fn unknown_source_file_rejected() {
+    let mut sources = read_pack_sources(&fixture("mini")).unwrap();
+    sources.insert("extra.toml".into(), String::new());
+    let err = load_pack_from_sources(&sources).unwrap_err();
+    assert!(err.to_string().contains("extra.toml"), "{err}");
 }

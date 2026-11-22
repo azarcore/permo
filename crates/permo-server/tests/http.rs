@@ -1543,6 +1543,7 @@ async fn openapi_lists_every_route(pool: PgPool) {
         "TransitionRequest",
         "ConfirmControlRequest",
         "ActivatePacksRequest",
+        "OverrideRequest",
     ] {
         let s = &doc["components"]["schemas"][schema];
         assert_eq!(s["properties"]["signing_ticket"]["type"], "string", "{s}");
@@ -2405,6 +2406,323 @@ async fn signed_transition_records_statement_hash(pool: PgPool) {
     assert_eq!(stored["event"]["signature"], *signature, "{stored}");
     let (status, verify) = w.get("root", "/api/sites/demo/verify").await;
     assert_eq!(status, StatusCode::OK, "{verify}");
+}
+
+// ---------------------------------------------------------------------------
+// Handover, emergency override and statements
+// ---------------------------------------------------------------------------
+
+/// The facility pack as loaded from disk.
+fn facility_pack() -> permo_pack::Pack {
+    permo_pack::load_pack(std::path::Path::new(&format!(
+        "{ROOT}/packs/facility-maintenance"
+    )))
+    .unwrap()
+}
+
+/// `root` grants `who` the role `role` at `demo`.
+async fn grant(w: &World, who: &str, role: &str) {
+    let (status, body) = w
+        .post(
+            "root",
+            "/api/sites/demo/roles",
+            &json!({"actor": w.actor(who), "role": role}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["event"]["outcome"], json!({"result": "ok"}), "{body}");
+}
+
+/// GAS active (08:00); HOT next to it, requested and refused approval
+/// (Red) at 08:05.
+async fn hot_blocked_next_to_gas(w: &World) {
+    gas_active(w).await;
+    w.clock.set(at(8, 5));
+    let (status, resp) = w
+        .post(
+            "alice",
+            "/api/sites/demo/permits",
+            &json!({
+                "permit": "HOT",
+                "permit_type": "facility-maintenance/hot-work",
+                "holder": w.actor("alice"),
+                "volume": boxed([15.0, 0.0, 4.0], [16.0, 10.0, 8.0]),
+                "window": window(8, 12),
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{resp}");
+    for (who, name) in [("alice", "request"), ("bob", "approve")] {
+        let (status, resp) = w
+            .post_signed(
+                who,
+                "/api/sites/demo/permits/HOT/transitions",
+                &json!({"transition": {"name": name}}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{resp}");
+    }
+    // Approval was refused (Red): still requested.
+    let (_, hot) = w.get("alice", "/api/sites/demo/permits/HOT").await;
+    assert_eq!(hot["state"], "requested", "{hot}");
+}
+
+const HOT_OVERRIDE: &str = "/api/sites/demo/permits/HOT/override";
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn override_over_http_and_report(pool: PgPool) {
+    let w = world(pool, ActorConfig::default()).await;
+    w.site("demo").await;
+    grant(&w, "ivan", "override-authority").await;
+    hot_blocked_next_to_gas(&w).await;
+    let hot_state = w.get("alice", "/api/sites/demo/permits/HOT").await.1["state"].clone();
+    let reason = "Leaking gas line must be cut and capped now";
+    let body = json!({"reason": reason, "category": "life-safety", "duration_minutes": 60});
+
+    // Without a valid ticket: 422 (missing) or 401 (unknown), no event.
+    let before = head(&w).await;
+    let (status, resp) = w.post("ivan", HOT_OVERRIDE, &body).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{resp}");
+    assert!(
+        resp["message"].as_str().unwrap().contains("signing_ticket"),
+        "{resp}"
+    );
+    let mut unknown = body.clone();
+    unknown["signing_ticket"] = json!("pst_unknown");
+    let (status, resp) = w.post("ivan", HOT_OVERRIDE, &unknown).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{resp}");
+    assert_eq!(resp["error"], "reauthentication_required");
+    // Unknown fields (a client-chosen actor or time) are refused.
+    let mut extra = body.clone();
+    extra["expires_at"] = json!(at(23, 0));
+    let (status, resp) = w.post_signed("ivan", HOT_OVERRIDE, &extra).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{resp}");
+    assert_eq!(head(&w).await, before, "no event without a valid request");
+
+    // Outside the pack's rules: recorded errors, permit unchanged.
+    for bad in [
+        json!({"reason": reason, "category": "convenience", "duration_minutes": 60}),
+        json!({"reason": reason, "category": "life-safety", "duration_minutes": 121}),
+        json!({"reason": "", "category": "life-safety", "duration_minutes": 60}),
+    ] {
+        let (status, resp) = w.post_signed("ivan", HOT_OVERRIDE, &bad).await;
+        assert_eq!(status, StatusCode::CREATED, "{resp}");
+        assert_eq!(resp["event"]["kind"], "permit_overridden", "{resp}");
+        assert_eq!(
+            resp["event"]["outcome"]["error"], "InvalidOverride",
+            "{resp}"
+        );
+    }
+    // Without the override-authority role: recorded Forbidden.
+    let (status, resp) = w.post_signed("bob", HOT_OVERRIDE, &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{resp}");
+    assert_eq!(resp["event"]["outcome"]["error"], "Forbidden", "{resp}");
+    let (_, hot) = w.get("alice", "/api/sites/demo/permits/HOT").await;
+    assert_eq!(hot["state"], hot_state, "{hot}");
+    assert_eq!(hot["override"], Value::Null, "{hot}");
+
+    // The override, signed with the pack's override statement.
+    let (status, resp) = w.post_signed("ivan", HOT_OVERRIDE, &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{resp}");
+    let event = &resp["event"];
+    assert_eq!(event["kind"], "permit_overridden", "{resp}");
+    assert_eq!(event["by"], json!(w.actor("ivan")));
+    assert_eq!(
+        event["outcome"],
+        json!({"result": "state", "state": "active_overridden"}),
+        "{resp}"
+    );
+    let pack = facility_pack();
+    let statement = pack
+        .statements
+        .iter()
+        .find(|s| s.action == permo_pack::SignableAction::Override)
+        .unwrap();
+    assert_eq!(event["signature"]["statement_id"], json!(statement.id));
+    assert_eq!(
+        event["signature"]["statement_hash"],
+        json!(permo_pack::statement_hash(&statement.text))
+    );
+
+    // The permit view shows it; the neighbour is suspended by the system.
+    let (_, hot) = w.get("alice", "/api/sites/demo/permits/HOT").await;
+    assert_eq!(hot["state"], "active_overridden", "{hot}");
+    assert_eq!(hot["last_decision"]["verdict"], "red", "{hot}");
+    let ov = &hot["override"];
+    assert_eq!(ov["by"], json!(w.actor("ivan")), "{hot}");
+    assert_eq!(ov["reason"], reason);
+    assert_eq!(ov["category"], "life-safety");
+    assert_eq!(ts(&ov["signed_at"]), at(8, 5));
+    assert_eq!(ts(&ov["expires_at"]), at(9, 5));
+    assert_eq!(hot["pending_handover"], Value::Null, "{hot}");
+    let (_, gas) = w.get("alice", "/api/sites/demo/permits/GAS").await;
+    assert_eq!(gas["state"], "suspended_system", "{gas}");
+    assert_eq!(gas["override"], Value::Null, "{gas}");
+
+    // The overrides report: site admins and area authorities.
+    for who in ["bob", "root"] {
+        let (status, report) = w.get(who, "/api/sites/demo/overrides").await;
+        assert_eq!(status, StatusCode::OK, "{who}: {report}");
+        let rows = report.as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{report}");
+        let row = &rows[0];
+        assert_eq!(row["permit"], "HOT");
+        assert_eq!(row["by"], json!(w.actor("ivan")));
+        assert_eq!(row["reason"], reason);
+        assert_eq!(row["category"], "life-safety");
+        assert_eq!(ts(&row["signed_at"]), at(8, 5));
+        assert_eq!(ts(&row["expires_at"]), at(9, 5));
+        assert_eq!(row["active"], true);
+    }
+    // A plain requester (and the override authority itself): 403.
+    for who in ["alice", "ivan"] {
+        let (status, body) = w.get(who, "/api/sites/demo/overrides").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{who}: {body}");
+        assert_eq!(body["error"], "forbidden");
+    }
+    // A non-member: 404, for the report and the override alike.
+    let (status, resp) = w.get("mallory", "/api/sites/demo/overrides").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{resp}");
+    let before = head(&w).await;
+    let (status, resp) = w.post_signed("mallory", HOT_OVERRIDE, &body).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{resp}");
+    assert_eq!(head(&w).await, before);
+
+    let (status, verify) = w.get("root", "/api/sites/demo/verify").await;
+    assert_eq!(status, StatusCode::OK, "{verify}");
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn handover_over_http_two_parties(pool: PgPool) {
+    let w = world(pool, ActorConfig::default()).await;
+    w.site("demo").await;
+    grant(&w, "ivan", "requester").await;
+    gas_active(&w).await;
+    const GAS: &str = "/api/sites/demo/permits/GAS";
+    const GAS_TRANSITIONS: &str = "/api/sites/demo/permits/GAS/transitions";
+    let step = |who: &'static str, transition: Value| {
+        let w = &w;
+        async move {
+            let (status, resp) = w
+                .post_signed(who, GAS_TRANSITIONS, &json!({"transition": transition}))
+                .await;
+            assert_eq!(status, StatusCode::CREATED, "{resp}");
+            resp
+        }
+    };
+    let offer = json!({"name": "handover", "to": w.actor("ivan")});
+
+    // The holder offers: the holder is unchanged, the offer is shown.
+    w.clock.set(at(8, 10));
+    let resp = step("alice", offer.clone()).await;
+    assert_eq!(resp["event"]["outcome"]["state"], "active", "{resp}");
+    let (_, gas) = w.get("bob", GAS).await;
+    assert_eq!(gas["holder"], json!(w.actor("alice")), "{gas}");
+    let pending = &gas["pending_handover"];
+    assert_eq!(pending["to"], json!(w.actor("ivan")), "{gas}");
+    assert_eq!(pending["offered_by"], json!(w.actor("alice")));
+    assert_eq!(ts(&pending["offered_at"]), at(8, 10));
+
+    // Someone other than the recipient cannot accept.
+    let resp = step("bob", json!({"name": "accept_handover"})).await;
+    assert_eq!(resp["event"]["outcome"]["result"], "error", "{resp}");
+    let (_, gas) = w.get("bob", GAS).await;
+    assert_eq!(gas["holder"], json!(w.actor("alice")), "{gas}");
+    assert!(gas["pending_handover"].is_object(), "{gas}");
+
+    // The holder withdraws the offer.
+    let resp = step("alice", json!({"name": "withdraw_handover"})).await;
+    assert_eq!(resp["event"]["outcome"]["state"], "active", "{resp}");
+    let (_, gas) = w.get("bob", GAS).await;
+    assert_eq!(gas["pending_handover"], Value::Null, "{gas}");
+    // Nothing to accept any more.
+    let resp = step("ivan", json!({"name": "accept_handover"})).await;
+    assert_eq!(
+        resp["event"]["outcome"]["error"], "InvalidTransition",
+        "{resp}"
+    );
+
+    // Offered again and accepted by the recipient, each signing.
+    step("alice", offer.clone()).await;
+    w.clock.set(at(8, 20));
+    let resp = step("ivan", json!({"name": "accept_handover"})).await;
+    assert_eq!(resp["event"]["outcome"]["state"], "active", "{resp}");
+    assert_eq!(resp["event"]["by"], json!(w.actor("ivan")));
+    let statement = facility_pack()
+        .statements
+        .into_iter()
+        .find(|s| s.action == permo_pack::SignableAction::AcceptHandover)
+        .unwrap();
+    assert_eq!(
+        resp["event"]["signature"]["statement_id"],
+        json!(statement.id)
+    );
+    let (_, gas) = w.get("bob", GAS).await;
+    assert_eq!(gas["holder"], json!(w.actor("ivan")), "{gas}");
+    assert_eq!(gas["pending_handover"], Value::Null, "{gas}");
+
+    // Only the holder offers (S8), and never to themself.
+    let resp = step("alice", json!({"name": "handover", "to": w.actor("alice")})).await;
+    assert_eq!(resp["event"]["outcome"]["error"], "Forbidden", "{resp}");
+    let resp = step("ivan", json!({"name": "handover", "to": w.actor("ivan")})).await;
+    assert_eq!(
+        resp["event"]["outcome"]["error"], "InvalidTransition",
+        "{resp}"
+    );
+    let (_, gas) = w.get("bob", GAS).await;
+    assert_eq!(gas["holder"], json!(w.actor("ivan")), "{gas}");
+    assert_eq!(gas["pending_handover"], Value::Null, "{gas}");
+
+    // accept/withdraw take no fields.
+    let (status, resp) = w
+        .post_signed(
+            "ivan",
+            GAS_TRANSITIONS,
+            &json!({"transition": {"name": "accept_handover", "to": w.actor("ivan")}}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{resp}");
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn statements_endpoint_lists_text(pool: PgPool) {
+    let w = world(pool, ActorConfig::default()).await;
+    w.site("demo").await;
+    let pack = facility_pack();
+
+    let (status, listed) = w.get("alice", "/api/sites/demo/statements").await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let rows = listed.as_array().unwrap();
+    assert_eq!(rows.len(), pack.statements.len(), "{listed}");
+    for s in &pack.statements {
+        let row = rows
+            .iter()
+            .find(|r| r["id"] == json!(s.id))
+            .unwrap_or_else(|| panic!("statement {} missing: {listed}", s.id));
+        assert_eq!(row["version"], json!(s.version), "{row}");
+        assert_eq!(row["text"], json!(s.text), "{row}");
+        assert_eq!(
+            row["hash"],
+            json!(permo_pack::statement_hash(&s.text)),
+            "{row}"
+        );
+        assert!(row["action"].is_string(), "{row}");
+    }
+    let ov = pack
+        .statements
+        .iter()
+        .find(|s| s.action == permo_pack::SignableAction::Override)
+        .unwrap();
+    let row = rows.iter().find(|r| r["id"] == json!(ov.id)).unwrap();
+    assert_eq!(row["action"], "override");
+
+    // Every member may read them; a non-member gets 404.
+    let (status, same) = w.get("bob", "/api/sites/demo/statements").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(same, listed);
+    let (status, body) = w.get("mallory", "/api/sites/demo/statements").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"], "not_found");
 }
 
 // ---------------------------------------------------------------------------

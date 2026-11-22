@@ -42,3 +42,6 @@ pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 /// Reserved core role required for pack activation and role grants/revokes.
 pub const SITE_ADMIN: &str = "site-admin";
+/// Pack role allowed to close and reopen areas (besides `SITE_ADMIN`) and
+/// to read the overrides report.
+pub const AREA_AUTHORITY: &str = "area-authority";

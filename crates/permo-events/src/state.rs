@@ -30,10 +30,7 @@ use crate::dto::{
 use crate::encode::{EncodeError, decode, encode};
 use crate::hash::content_hash;
 use crate::roles::RoleBook;
-use crate::{ENGINE_VERSION, SITE_ADMIN};
-
-/// Pack role allowed to close and reopen areas (besides `SITE_ADMIN`).
-const AREA_AUTHORITY: &str = "area-authority";
+use crate::{AREA_AUTHORITY, ENGINE_VERSION, SITE_ADMIN};
 
 /// Supplies the source files of a pinned pack version.
 pub trait SourceResolver {

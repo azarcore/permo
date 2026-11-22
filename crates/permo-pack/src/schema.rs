@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use permo_core::{Control, ControlKindId, HazardTag, RoleId, Verdict, WorkTypeId};
 use permo_spatial::Reach;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 /// Shared hazard-tag vocabulary (`vocabulary.toml`, `[[hazard]] tag = "…"`).
@@ -183,7 +183,7 @@ pub enum TransitionName {
 
 /// Every action a person signs with a statement: each permit transition plus
 /// the control, override and pack-activation actions.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SignableAction {
     Request,

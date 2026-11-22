@@ -21,7 +21,7 @@ use axum::{Json, Router};
 use futures::{FutureExt, StreamExt};
 use permo_core::{ActivityId, ActorId, Clock, PermitId, RoleId, SiteId, SystemClock, Timestamp};
 use permo_events::dto::DecisionDto;
-use permo_events::{Command, RoleBook, SITE_ADMIN, SignatureInput, decode};
+use permo_events::{AREA_AUTHORITY, Command, RoleBook, SITE_ADMIN, SignatureInput, decode};
 use permo_service::SiteService;
 use permo_store::throttle::{LoginAttempt, UNKNOWN_IP};
 use permo_store::{Principal, Store, StoreError};
@@ -41,9 +41,9 @@ use crate::registry::{SiteRegistry, is_unknown_site};
 use crate::views::SigningTicketRequest;
 use crate::views::{
     ActivatePacksRequest, CheckRequest, CloseAreaRequest, ConfirmControlRequest,
-    CreatePermitRequest, CreateSiteRequest, EventView, EventsQuery, GrantRoleRequest, PermitView,
-    SiteListItem, SiteView, SpaceVerdict, TransitionRequest, VerdictMapQuery, VerifyView,
-    recorded_view,
+    CreatePermitRequest, CreateSiteRequest, EventView, EventsQuery, GrantRoleRequest,
+    OverrideReportRow, OverrideRequest, PermitView, SiteListItem, SiteView, SpaceVerdict,
+    StatementView, TransitionRequest, VerdictMapQuery, VerifyView, override_report, recorded_view,
 };
 
 /// Shared by every request handler. Cheap to clone.
@@ -226,6 +226,10 @@ pub const ROUTES: &[Route] = &[
         path: "/api/sites/{site}/permits/{permit}/controls",
     },
     Route {
+        method: "POST",
+        path: "/api/sites/{site}/permits/{permit}/override",
+    },
+    Route {
         method: "GET",
         path: "/api/sites/{site}/events",
     },
@@ -240,6 +244,14 @@ pub const ROUTES: &[Route] = &[
     Route {
         method: "GET",
         path: "/api/sites/{site}/verdict-map",
+    },
+    Route {
+        method: "GET",
+        path: "/api/sites/{site}/statements",
+    },
+    Route {
+        method: "GET",
+        path: "/api/sites/{site}/overrides",
     },
     Route {
         method: "POST",
@@ -299,10 +311,13 @@ pub fn handler_of(route: &Route) -> Option<MethodRouter<AppState>> {
         ("GET", "/api/sites/{site}/permits/{permit}") => get(permit_info),
         ("POST", "/api/sites/{site}/permits/{permit}/transitions") => post(transition_permit),
         ("POST", "/api/sites/{site}/permits/{permit}/controls") => post(confirm_control),
+        ("POST", "/api/sites/{site}/permits/{permit}/override") => post(override_permit),
         ("GET", "/api/sites/{site}/events") => get(events),
         ("GET", "/api/sites/{site}/stream") => get(crate::stream::stream),
         ("GET", "/api/sites/{site}/verify") => get(verify),
         ("GET", "/api/sites/{site}/verdict-map") => get(verdict_map),
+        ("GET", "/api/sites/{site}/statements") => get(statements),
+        ("GET", "/api/sites/{site}/overrides") => get(overrides),
         ("POST", "/api/sites/{site}/areas") => post(close_area),
         ("DELETE", "/api/sites/{site}/areas/{area}") => delete(reopen_area),
         ("POST", "/api/sites/{site}/roles") => post(grant_role),
@@ -713,7 +728,8 @@ async fn execute_signed(
     match &mut command {
         Command::Transition { signature, .. }
         | Command::ConfirmControl { signature, .. }
-        | Command::ActivatePacks { signature, .. } => *signature = sig,
+        | Command::ActivatePacks { signature, .. }
+        | Command::Override { signature, .. } => *signature = sig,
         _ => return Err(ApiError::Internal("command is not signable".into())),
     }
     execute(state, site, principal, command).await
@@ -742,6 +758,19 @@ async fn confirm_control(
     Authenticated(principal): Authenticated,
     Path((site, permit)): Path<(SiteId, PermitId)>,
     StrictJson(req): StrictJson<ConfirmControlRequest>,
+) -> Result<Response, ApiError> {
+    execute_signed(&state, &site, principal, req.into_command(permit)).await
+}
+
+/// `POST /override`: an emergency override, signed with the packs'
+/// `override` statement. Whether it is allowed (role, reason, category,
+/// duration, a Red verdict, the permit's state) is the site's decision,
+/// recorded either way.
+async fn override_permit(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path((site, permit)): Path<(SiteId, PermitId)>,
+    StrictJson(req): StrictJson<OverrideRequest>,
 ) -> Result<Response, ApiError> {
     execute_signed(&state, &site, principal, req.into_command(permit)).await
 }
@@ -905,6 +934,45 @@ async fn permit_info(
     let snapshot = readable(&state, &site, &principal).await?;
     let found = snapshot.state.runtime.permits.get(&permit);
     Ok(Json(PermitView::from(found.ok_or(ApiError::NotFound)?)))
+}
+
+/// `GET /statements`: the statement a signature of each action names, from
+/// the site's active packs, so a client can show the text before signing.
+async fn statements(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path(site): Path<SiteId>,
+) -> Result<Json<Vec<StatementView>>, ApiError> {
+    let snapshot = readable(&state, &site, &principal).await?;
+    Ok(Json(
+        snapshot
+            .state
+            .runtime
+            .site
+            .packs()
+            .statements()
+            .into_iter()
+            .map(|(pack, s)| StatementView::new(pack, s))
+            .collect(),
+    ))
+}
+
+/// `GET /overrides`: every override of the site's permits, current and
+/// past, from the site state. Site admins and area authorities only (`403`
+/// for other roles, `404` for none).
+async fn overrides(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path(site): Path<SiteId>,
+) -> Result<Json<Vec<OverrideReportRow>>, ApiError> {
+    let snapshot = readable(&state, &site, &principal).await?;
+    let roles = &snapshot.state.roles;
+    if !(roles.has(&principal.actor, SITE_ADMIN) || roles.has(&principal.actor, AREA_AUTHORITY)) {
+        return Err(ApiError::Forbidden);
+    }
+    Ok(Json(override_report(
+        snapshot.state.runtime.permits.permits(),
+    )))
 }
 
 /// `GET /events?from=<seq>&limit=<n>`: events with `seq >= from`, at most

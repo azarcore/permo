@@ -321,6 +321,18 @@ impl PackSet {
         })
     }
 
+    /// The active statement of every action that has one, in action order:
+    /// the one [`PackSet::statement`] returns for it.
+    pub fn statements(&self) -> Vec<(&PackRef, &StatementDef)> {
+        let mut by_action: BTreeMap<SignableAction, (&PackRef, &StatementDef)> = BTreeMap::new();
+        for (p, r) in self.packs.iter().zip(self.refs.iter()) {
+            for s in &p.statements {
+                by_action.entry(s.action).or_insert((r, s));
+            }
+        }
+        by_action.into_values().collect()
+    }
+
     /// Strictest override rules across packs: the minimum of the maximum
     /// minutes and the union of categories. `None` if no pack defines any.
     pub fn override_rules(&self) -> Option<OverrideRules> {

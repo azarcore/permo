@@ -13,8 +13,9 @@ use utoipa::{Modify, OpenApi, ToSchema};
 
 use crate::views::{
     ActivatePacksRequest, CheckRequest, CloseAreaRequest, ConfirmControlRequest, ControlView,
-    CreatePermitRequest, CreateSiteRequest, EventView, GrantRoleRequest, PermitView, SiteListItem,
-    SiteView, SpaceVerdict, TransitionRequest, VerifyView,
+    CreatePermitRequest, CreateSiteRequest, EventView, GrantRoleRequest, OverrideReportRow,
+    OverrideRequest, OverrideView, PendingHandoverView, PermitView, SiteListItem, SiteView,
+    SpaceVerdict, StatementView, TransitionRequest, VerifyView,
 };
 
 /// A rule pack pin (`permo_events::PackPin`).
@@ -135,7 +136,8 @@ pub enum ReadErrors {
     Unavailable(ErrorBody),
 }
 
-/// Errors of the site-admin read endpoints (`/verify`).
+/// Errors of the restricted read endpoints (`/verify`: site admins;
+/// `/overrides`: site admins and area authorities).
 #[derive(utoipa::IntoResponses)]
 #[allow(dead_code)]
 pub enum AdminReadErrors {
@@ -155,7 +157,7 @@ pub enum AdminReadErrors {
     Unauthorized(ErrorBody),
     #[response(
         status = 403,
-        description = "forbidden (a member of the site without the site-admin role)"
+        description = "forbidden (a member of the site without the required role: site-admin for /verify and /release; site-admin or area-authority for /overrides)"
     )]
     Forbidden(ErrorBody),
     #[response(
@@ -190,7 +192,7 @@ pub enum CommandErrors {
     UnsupportedMediaType(ErrorBody),
     #[response(
         status = 401,
-        description = "unauthorized, or reauthentication_required (signed requests — transitions, controls, packs/activate — whose signing_ticket is unknown, expired, already used or another actor's; nothing is executed or recorded)"
+        description = "unauthorized, or reauthentication_required (signed requests — transitions, controls, override, packs/activate — whose signing_ticket is unknown, expired, already used or another actor's; nothing is executed or recorded)"
     )]
     Unauthorized(ErrorBody),
     #[response(
@@ -256,14 +258,15 @@ impl Modify for BearerAuth {
 #[openapi(
     info(title = "Permo server", version = "0.1.0",
         description = "Permit-to-work safety interlock: real-time server core."),
-    paths(health, openapi_doc, auth_token, auth_signing_ticket, whoami, list_sites, create_site, site_info, list_permits, create_permit, permit_info, transition_permit, confirm_control, events, stream, verify, verdict_map, close_area, reopen_area, grant_role, revoke_role, activate_packs, check, release_site),
+    paths(health, openapi_doc, auth_token, auth_signing_ticket, whoami, list_sites, create_site, site_info, list_permits, create_permit, permit_info, transition_permit, confirm_control, override_permit, events, stream, verify, verdict_map, statements, overrides, close_area, reopen_area, grant_role, revoke_role, activate_packs, check, release_site),
     components(schemas(
         PackPinSchema, WindowSchema, HealthResponse, TokenResponse, SigningTicketResponse, WhoamiResponse,
         SeqResponse, RecordedResponse, ErrorBody, ChainBrokenBody, ControlView,
         crate::routes::TokenRequest, crate::views::SigningTicketRequest, CreateSiteRequest, CreatePermitRequest,
         TransitionRequest, ConfirmControlRequest, CloseAreaRequest, GrantRoleRequest,
         ActivatePacksRequest, CheckRequest, PermitView, SiteView, SiteListItem,
-        EventView, SpaceVerdict, VerifyView,
+        EventView, SpaceVerdict, VerifyView, OverrideRequest, OverrideView, PendingHandoverView,
+        OverrideReportRow, StatementView,
     )),
     modifiers(&BearerAuth),
 )]
@@ -359,6 +362,15 @@ fn transition_permit() {}
 #[allow(dead_code)]
 fn confirm_control() {}
 
+#[utoipa::path(post, path = "/api/sites/{site}/permits/{permit}/override", tag = "permits", summary = "Emergency override of a Red verdict (signed: consumes signing_ticket)",
+    description = "Requires the pack role override-authority, a reason (1-500 characters, no personal data), a category from the packs' list and a duration of at most the packs' max_override_minutes; the permit must be requested, approved or suspended and its verdict Red. Anything else is recorded as an error outcome (InvalidOverride, Forbidden, ...). On success the permit becomes active_overridden until expires_at; conflicting neighbours are suspended.",
+    params(("site" = String, Path, description = "Site id"), ("permit" = String, Path, description = "Permit id")),
+    request_body = OverrideRequest,
+    responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn override_permit() {}
+
 #[utoipa::path(get, path = "/api/sites/{site}/events", tag = "audit", summary = "Events of the log, paged",
     params(("site" = String, Path, description = "Site id"), ("from" = Option<i64>, Query, description = "First seq to return (default 0)"), ("limit" = Option<i64>, Query, description = "Page size, 1 to 500 (default 100)")),
     responses((status = 200, body = Vec<EventView>), ReadErrors),
@@ -368,7 +380,7 @@ fn events() {}
 
 #[utoipa::path(get, path = "/api/sites/{site}/stream", tag = "audit", summary = "Live event stream (server-sent events)",
     params(("site" = String, Path, description = "Site id"), ("from" = Option<i64>, Query, description = "Replay stored events with seq > from first")),
-    responses((status = 200, content_type = "text/event-stream", body = String, description = "Server-sent events. Each message has `id: <seq>`, `event: <kind>` and `data: <EventBody JSON>`. Event names are the event kinds: site_created, packs_activated, role_granted, role_revoked, area_closed, area_reopened, permit_created, permit_transitioned, control_confirmed, ticked, check_recorded; `resync` (data {missed, last_seq}) after which the stream closes; `unavailable` (data {reason: \"quarantined\", last_seq}) when the site is quarantined, after which the stream closes; `revoked` (data {last_seq}) when the subscriber loses access, after which the stream closes: after a role_revoked event leaves the subscriber with no role at the site, or when the stream's token no longer authenticates (revoked token, disabled account, erased actor; re-checked every stream_reauth_secs, default 15 s); and `unavailable` (data {reason: \"auth_check_failed\", last_seq}) when that access check cannot be completed (fail-closed), after which the stream closes. After `revoked`, reconnecting is refused (401 or 404) until access is restored. On ANY disconnect (resync, unavailable, revoked, server shutdown, network error) the client must reconnect with from=<last received id>; the Last-Event-ID header is not honoured. The stream holds one of the server's live-stream slots (max_streams, separate from the request slots) while open; when every stream slot is taken the stream is refused at once with 503 too_many_streams."), ReadErrors),
+    responses((status = 200, content_type = "text/event-stream", body = String, description = "Server-sent events. Each message has `id: <seq>`, `event: <kind>` and `data: <EventBody JSON>`. Event names are the event kinds: site_created, packs_activated, role_granted, role_revoked, area_closed, area_reopened, permit_created, permit_transitioned, control_confirmed, permit_overridden, ticked, check_recorded; `resync` (data {missed, last_seq}) after which the stream closes; `unavailable` (data {reason: \"quarantined\", last_seq}) when the site is quarantined, after which the stream closes; `revoked` (data {last_seq}) when the subscriber loses access, after which the stream closes: after a role_revoked event leaves the subscriber with no role at the site, or when the stream's token no longer authenticates (revoked token, disabled account, erased actor; re-checked every stream_reauth_secs, default 15 s); and `unavailable` (data {reason: \"auth_check_failed\", last_seq}) when that access check cannot be completed (fail-closed), after which the stream closes. After `revoked`, reconnecting is refused (401 or 404) until access is restored. On ANY disconnect (resync, unavailable, revoked, server shutdown, network error) the client must reconnect with from=<last received id>; the Last-Event-ID header is not honoured. The stream holds one of the server's live-stream slots (max_streams, separate from the request slots) while open; when every stream slot is taken the stream is refused at once with 503 too_many_streams."), ReadErrors),
     security(("bearer" = [])))]
 #[allow(dead_code)]
 fn stream() {}
@@ -386,6 +398,20 @@ fn verify() {}
     security(("bearer" = [])))]
 #[allow(dead_code)]
 fn verdict_map() {}
+
+#[utoipa::path(get, path = "/api/sites/{site}/statements", tag = "packs", summary = "The statement each signed action names (show it before signing)",
+    params(("site" = String, Path, description = "Site id")),
+    responses((status = 200, body = Vec<StatementView>), ReadErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn statements() {}
+
+#[utoipa::path(get, path = "/api/sites/{site}/overrides", tag = "permits", summary = "Overrides report: every override, current and past (site admins and area authorities)",
+    params(("site" = String, Path, description = "Site id")),
+    responses((status = 200, body = Vec<OverrideReportRow>), AdminReadErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn overrides() {}
 
 #[utoipa::path(post, path = "/api/sites/{site}/areas", tag = "areas", summary = "Close an area",
     params(("site" = String, Path, description = "Site id")),

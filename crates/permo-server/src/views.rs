@@ -7,11 +7,15 @@
 
 use permo_core::WorkTypeId;
 use permo_core::{
-    ActivityId, ActorId, ControlKindId, PermitId, RoleId, SiteId, SpaceId, TimeWindow, Timestamp,
+    ActivityId, ActorId, ControlKindId, PackRef, PermitId, RoleId, SiteId, SpaceId, TimeWindow,
+    Timestamp,
 };
 use permo_events::dto::state_name;
 use permo_events::{Command, DecisionDto, PackPin, TransitionDto, WindowDto};
-use permo_mod_permits::{Permit, Transition};
+use permo_mod_permits::{
+    Override, OverrideOrigin, PendingHandover, Permit, PermitState, Transition,
+};
+use permo_pack::{StatementDef, statement_hash};
 use permo_spatial::Shape;
 use permo_store::VerifyReport;
 use serde::{Deserialize, Serialize};
@@ -109,6 +113,37 @@ impl ConfirmControlRequest {
         let command = Command::ConfirmControl {
             permit,
             control: self.control,
+            signature: None,
+        };
+        (command, self.signing_ticket)
+    }
+}
+
+/// `POST /api/sites/{site}/permits/{permit}/override`: an emergency
+/// override of a Red verdict (spec §15.9). The rules (role
+/// `override-authority`, a reason of 1–500 characters, a category from the
+/// packs' list, at most the packs' `max_override_minutes`) are the site's;
+/// a request outside them is recorded as an error.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OverrideRequest {
+    /// Free text; must not contain personal data.
+    pub reason: String,
+    /// One of the packs' override categories.
+    pub category: String,
+    pub duration_minutes: u32,
+    /// From `POST /api/auth/signing-ticket`; consumed by this request.
+    pub signing_ticket: String,
+}
+
+impl OverrideRequest {
+    /// The command (unsigned) and the request's signing ticket.
+    pub fn into_command(self, permit: PermitId) -> (Command, String) {
+        let command = Command::Override {
+            permit,
+            reason: self.reason,
+            category: self.category,
+            duration_minutes: self.duration_minutes,
             signature: None,
         };
         (command, self.signing_ticket)
@@ -248,6 +283,141 @@ pub struct PermitView {
     /// A decision; JSON object discriminated by its `kind` field.
     #[schema(value_type = Option<Object>)]
     pub last_decision: Option<DecisionDto>,
+    /// The override in effect (state `active_overridden`), else null. The
+    /// engine's verdict (`last_decision`) stays red meanwhile.
+    #[serde(rename = "override")]
+    pub override_: Option<OverrideView>,
+    /// The holder's open handover offer, else null.
+    pub pending_handover: Option<PendingHandoverView>,
+}
+
+/// An emergency override of a permit.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct OverrideView {
+    #[schema(value_type = String)]
+    pub by: ActorId,
+    pub reason: String,
+    pub category: String,
+    #[schema(value_type = String, format = DateTime)]
+    pub signed_at: Timestamp,
+    #[schema(value_type = String, format = DateTime)]
+    pub expires_at: Timestamp,
+    /// The gate the permit returns to when the override expires:
+    /// `requested`, `approved` or `suspended`.
+    pub from: &'static str,
+}
+
+impl From<&Override> for OverrideView {
+    fn from(o: &Override) -> OverrideView {
+        OverrideView {
+            by: o.by.clone(),
+            reason: o.reason.clone(),
+            category: o.category.clone(),
+            signed_at: o.signed_at,
+            expires_at: o.expires_at,
+            from: match o.from {
+                OverrideOrigin::Requested => "requested",
+                OverrideOrigin::Approved => "approved",
+                OverrideOrigin::Suspended => "suspended",
+            },
+        }
+    }
+}
+
+/// An offer to hand a permit to `to`, awaiting their acceptance.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PendingHandoverView {
+    #[schema(value_type = String)]
+    pub to: ActorId,
+    #[schema(value_type = String)]
+    pub offered_by: ActorId,
+    #[schema(value_type = String, format = DateTime)]
+    pub offered_at: Timestamp,
+}
+
+impl From<&PendingHandover> for PendingHandoverView {
+    fn from(h: &PendingHandover) -> PendingHandoverView {
+        PendingHandoverView {
+            to: h.to.clone(),
+            offered_by: h.offered_by.clone(),
+            offered_at: h.offered_at,
+        }
+    }
+}
+
+/// The override currently in effect on `p`, if any.
+fn current_override(p: &Permit) -> Option<&Override> {
+    match &p.state {
+        PermitState::ActiveOverridden { override_ } => Some(override_),
+        _ => None,
+    }
+}
+
+/// One row of `GET /overrides`: every override, current and past.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct OverrideReportRow {
+    #[schema(value_type = String)]
+    pub permit: PermitId,
+    #[schema(value_type = String)]
+    pub by: ActorId,
+    pub reason: String,
+    pub category: String,
+    #[schema(value_type = String, format = DateTime)]
+    pub signed_at: Timestamp,
+    #[schema(value_type = String, format = DateTime)]
+    pub expires_at: Timestamp,
+    /// Whether this override is the one in effect on the permit now (its
+    /// end is applied by the site's tick, so it may still be in effect for
+    /// up to one tick interval after `expires_at`).
+    pub active: bool,
+}
+
+/// The overrides report: every override of every permit, by permit id then
+/// in order.
+pub fn override_report<'a>(permits: impl Iterator<Item = &'a Permit>) -> Vec<OverrideReportRow> {
+    permits
+        .flat_map(|p| {
+            let current = current_override(p);
+            p.overrides.iter().map(move |o| OverrideReportRow {
+                permit: p.id.clone(),
+                by: o.by.clone(),
+                reason: o.reason.clone(),
+                category: o.category.clone(),
+                signed_at: o.signed_at,
+                expires_at: o.expires_at,
+                active: current == Some(o),
+            })
+        })
+        .collect()
+}
+
+/// One statement of `GET /statements`: the text a person signs for
+/// `action`, and its hash as recorded in the signature.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct StatementView {
+    pub id: String,
+    /// A transition name, `confirm_control`, `override` or `activate_packs`.
+    #[schema(value_type = String)]
+    pub action: permo_pack::SignableAction,
+    pub version: u32,
+    pub text: String,
+    /// Lowercase hex SHA-256 of `text`.
+    pub hash: String,
+    /// The pack that defines it.
+    pub pack: String,
+}
+
+impl StatementView {
+    pub fn new(pack: &PackRef, s: &StatementDef) -> StatementView {
+        StatementView {
+            id: s.id.clone(),
+            action: s.action,
+            version: s.version,
+            text: s.text.clone(),
+            hash: statement_hash(&s.text),
+            pack: pack.id.clone(),
+        }
+    }
 }
 
 impl From<&Permit> for PermitView {
@@ -270,6 +440,8 @@ impl From<&Permit> for PermitView {
                 })
                 .collect(),
             last_decision: p.last_decision.as_ref().map(DecisionDto::from),
+            override_: current_override(p).map(OverrideView::from),
+            pending_handover: p.pending_handover.as_ref().map(PendingHandoverView::from),
         }
     }
 }

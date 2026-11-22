@@ -1425,10 +1425,12 @@ dependencies = [
 name = "permo-pack"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "permo-core",
  "permo-spatial",
  "semver",
  "serde",
+ "sha2",
  "thiserror",
  "toml",
 ]

@@ -18,8 +18,9 @@ pub use load::{
     load_vocabulary_from_str, read_pack_sources,
 };
 pub use schema::{
-    ControlDef, HazardDef, MatrixRule, MatrixVerdict, Pack, PackManifest, PermitTypeDef, RoleDef,
-    TransitionName, Vocabulary, WorkTypeDef,
+    ControlDef, HazardDef, MatrixRule, MatrixVerdict, OverrideRules, Pack, PackManifest,
+    PermitTypeDef, RoleDef, SignableAction, StatementDef, TransitionName, Vocabulary, WorkTypeDef,
+    statement_hash,
 };
 pub use set::{MatrixLookup, PackSet};
 pub use validate::{PackIssue, validate};

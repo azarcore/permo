@@ -13,6 +13,8 @@ complete = ["requester"]
 close = ["area-authority"]
 cancel = ["requester", "area-authority"]
 handover = ["requester"]
+accept_handover = ["requester"]
+withdraw_handover = ["requester"]
 
 [[permit_type]]
 id = "electrical-work"
@@ -29,6 +31,8 @@ complete = ["requester"]
 close = ["area-authority"]
 cancel = ["requester", "area-authority"]
 handover = ["requester"]
+accept_handover = ["requester"]
+withdraw_handover = ["requester"]
 
 [[permit_type]]
 id = "gas-line-work"
@@ -45,6 +49,8 @@ complete = ["requester"]
 close = ["area-authority"]
 cancel = ["requester", "area-authority"]
 handover = ["requester"]
+accept_handover = ["requester"]
+withdraw_handover = ["requester"]
 
 [[permit_type]]
 id = "confined-space-entry"
@@ -61,6 +67,8 @@ complete = ["requester"]
 close = ["area-authority"]
 cancel = ["requester", "area-authority"]
 handover = ["requester"]
+accept_handover = ["requester"]
+withdraw_handover = ["requester"]
 
 [[permit_type]]
 id = "work-at-height"
@@ -77,6 +85,8 @@ complete = ["requester"]
 close = ["area-authority"]
 cancel = ["requester", "area-authority"]
 handover = ["requester"]
+accept_handover = ["requester"]
+withdraw_handover = ["requester"]
 
 [[permit_type]]
 id = "general-maintenance"
@@ -93,3 +103,5 @@ complete = ["requester"]
 close = ["area-authority"]
 cancel = ["requester", "area-authority"]
 handover = ["requester"]
+accept_handover = ["requester"]
+withdraw_handover = ["requester"]

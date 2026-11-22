@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use permo_core::{ControlKindId, HazardTag, PackRef, WorkTypeId};
 
 use crate::schema::{
-    ControlDef, HazardDef, MatrixRule, MatrixVerdict, Pack, PermitTypeDef, Vocabulary, WorkTypeDef,
+    ControlDef, HazardDef, MatrixRule, MatrixVerdict, OverrideRules, Pack, PermitTypeDef,
+    SignableAction, StatementDef, Vocabulary, WorkTypeDef,
 };
 use crate::validate::{PackIssue, check_conditional_not_empty, pair_key, validate};
 
@@ -101,6 +102,39 @@ impl PackSet {
                                 c.kind.as_str(),
                                 other_id,
                                 pack_id
+                            ),
+                        ));
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+
+        // Likewise a statement for one action: identical definitions merge,
+        // differing ones would make the signed text ambiguous.
+        let mut first_stmt: BTreeMap<SignableAction, (&str, &StatementDef)> = BTreeMap::new();
+        for p in &packs {
+            for s in &p.statements {
+                let pack_id = p.manifest.id.as_str();
+                match first_stmt.get(&s.action) {
+                    None => {
+                        first_stmt.insert(s.action, (pack_id, s));
+                    }
+                    Some((other_id, other)) if *other_id != pack_id && *other != s => {
+                        let field = if other.id != s.id {
+                            "id"
+                        } else if other.version != s.version {
+                            "version"
+                        } else if other.text != s.text {
+                            "text"
+                        } else {
+                            "definition"
+                        };
+                        issues.push(PackIssue::new(
+                            "statements.toml",
+                            format!(
+                                "statement for action {:?} is defined differently by packs {:?} and {:?}: {field} differs",
+                                s.action, other_id, pack_id
                             ),
                         ));
                     }
@@ -251,6 +285,34 @@ impl PackSet {
             .iter()
             .flat_map(|p| p.controls.iter())
             .find(|c| &c.kind == kind)
+    }
+
+    /// The statement for `action` with the pack that defines it; packs
+    /// defining one agree (checked in `new`).
+    pub fn statement(&self, action: SignableAction) -> Option<(&PackRef, &StatementDef)> {
+        self.packs.iter().zip(self.refs.iter()).find_map(|(p, r)| {
+            p.statements
+                .iter()
+                .find(|s| s.action == action)
+                .map(|s| (r, s))
+        })
+    }
+
+    /// Strictest override rules across packs: the minimum of the maximum
+    /// minutes and the union of categories. `None` if no pack defines any.
+    pub fn override_rules(&self) -> Option<OverrideRules> {
+        let mut out: Option<OverrideRules> = None;
+        for o in self.packs.iter().filter_map(|p| p.overrides.as_ref()) {
+            out = Some(match out {
+                None => o.clone(),
+                Some(mut m) => {
+                    m.max_override_minutes = m.max_override_minutes.min(o.max_override_minutes);
+                    m.categories.extend(o.categories.iter().cloned());
+                    m
+                }
+            });
+        }
+        out
     }
 
     /// `id` is namespaced: `"<pack-id>/<permit-type-id>"`.

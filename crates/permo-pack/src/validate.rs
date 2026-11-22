@@ -5,7 +5,7 @@ use std::fmt;
 
 use permo_core::{AREA_CLOSED, HazardTag, WorkTypeId};
 
-use crate::schema::{MatrixVerdict, Pack, Vocabulary};
+use crate::schema::{MatrixVerdict, Pack, SignableAction, Vocabulary};
 
 /// One validation finding, naming the pack file it concerns.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,6 +116,92 @@ fn check_verdict_controls(
                     ),
                 ));
             }
+        }
+    }
+}
+
+/// Statements: unique ids, sane versions and text, and exactly one statement
+/// for every signable action the pack's permit types can reach.
+fn check_statements(pack: &Pack, issues: &mut Vec<PackIssue>) {
+    const FILE: &str = "statements.toml";
+    check_unique(
+        pack.statements.iter().map(|s| s.id.as_str()),
+        FILE,
+        "statement",
+        issues,
+    );
+    for s in &pack.statements {
+        let ctx = format!("statement {:?}", s.id);
+        if s.version == 0 {
+            issues.push(PackIssue::new(FILE, format!("{ctx}: version must be >= 1")));
+        }
+        let len = s.text.chars().count();
+        if !(1..=2000).contains(&len) {
+            issues.push(PackIssue::new(
+                FILE,
+                format!("{ctx}: text must be 1..=2000 characters (is {len})"),
+            ));
+        }
+    }
+    let mut count: std::collections::BTreeMap<SignableAction, usize> =
+        std::collections::BTreeMap::new();
+    for s in &pack.statements {
+        *count.entry(s.action).or_default() += 1;
+    }
+    for (action, n) in &count {
+        if *n > 1 {
+            issues.push(PackIssue::new(
+                FILE,
+                format!("action {action:?} has more than one statement"),
+            ));
+        }
+    }
+    if pack.permit_types.is_empty() {
+        return;
+    }
+    let mut required: BTreeSet<SignableAction> = BTreeSet::from([
+        SignableAction::ConfirmControl,
+        SignableAction::AcceptHandover,
+        SignableAction::WithdrawHandover,
+        SignableAction::ActivatePacks,
+    ]);
+    for p in &pack.permit_types {
+        required.extend(p.approvals.keys().map(|t| SignableAction::from(*t)));
+    }
+    for action in required {
+        if !count.contains_key(&action) {
+            issues.push(PackIssue::new(
+                FILE,
+                format!("action {action:?} has no statement"),
+            ));
+        }
+    }
+}
+
+/// `overrides.toml` and the `override-authority` role stand or fall together.
+fn check_overrides(pack: &Pack, issues: &mut Vec<PackIssue>) {
+    const FILE: &str = "overrides.toml";
+    let has_role = pack
+        .roles
+        .iter()
+        .any(|r| r.id.as_str() == "override-authority");
+    match (&pack.overrides, has_role) {
+        (None, true) => issues.push(PackIssue::new(
+            FILE,
+            "role \"override-authority\" is defined but overrides.toml is missing",
+        )),
+        (Some(_), false) => issues.push(PackIssue::new(
+            FILE,
+            "overrides.toml exists but role \"override-authority\" is not defined in roles.toml",
+        )),
+        _ => {}
+    }
+    if let Some(o) = &pack.overrides {
+        if o.max_override_minutes == 0 {
+            issues.push(PackIssue::new(FILE, "max_override_minutes must be > 0"));
+        }
+        if o.categories.is_empty() {
+            issues.push(PackIssue::new(FILE, "categories must not be empty"));
         }
     }
 }
@@ -291,6 +377,9 @@ pub fn validate(pack: &Pack, vocab: &Vocabulary) -> Result<(), Vec<PackIssue>> {
             }
         }
     }
+
+    check_statements(pack, &mut issues);
+    check_overrides(pack, &mut issues);
 
     if issues.is_empty() {
         Ok(())

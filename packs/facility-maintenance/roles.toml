@@ -17,3 +17,7 @@ name = "Fire watch"
 [[role]]
 id = "gas-tester"
 name = "Gas tester"
+
+[[role]]
+id = "override-authority"
+name = "Override authority"

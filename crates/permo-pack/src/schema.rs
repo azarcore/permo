@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use permo_core::{Control, ControlKindId, HazardTag, RoleId, Verdict, WorkTypeId};
 use permo_spatial::Reach;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 /// Shared hazard-tag vocabulary (`vocabulary.toml`, `[[hazard]] tag = "…"`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -155,7 +156,7 @@ pub struct ControlDef {
     pub valid_for_minutes: Option<u32>,
 }
 
-/// `roles.toml`, `[[role]]`. `"override-authority"` is reserved for Plan 3.
+/// `roles.toml`, `[[role]]`. `"override-authority"` requires `overrides.toml`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoleDef {
@@ -164,7 +165,7 @@ pub struct RoleDef {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum TransitionName {
     Request,
     Approve,
@@ -176,6 +177,72 @@ pub enum TransitionName {
     Close,
     Cancel,
     Handover,
+    AcceptHandover,
+    WithdrawHandover,
+}
+
+/// Every action a person signs with a statement: each permit transition plus
+/// the control, override and pack-activation actions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignableAction {
+    Request,
+    Approve,
+    Reject,
+    Issue,
+    Suspend,
+    Resume,
+    Complete,
+    Close,
+    Cancel,
+    Handover,
+    AcceptHandover,
+    WithdrawHandover,
+    ConfirmControl,
+    Override,
+    ActivatePacks,
+}
+
+impl From<TransitionName> for SignableAction {
+    fn from(t: TransitionName) -> Self {
+        match t {
+            TransitionName::Request => SignableAction::Request,
+            TransitionName::Approve => SignableAction::Approve,
+            TransitionName::Reject => SignableAction::Reject,
+            TransitionName::Issue => SignableAction::Issue,
+            TransitionName::Suspend => SignableAction::Suspend,
+            TransitionName::Resume => SignableAction::Resume,
+            TransitionName::Complete => SignableAction::Complete,
+            TransitionName::Close => SignableAction::Close,
+            TransitionName::Cancel => SignableAction::Cancel,
+            TransitionName::Handover => SignableAction::Handover,
+            TransitionName::AcceptHandover => SignableAction::AcceptHandover,
+            TransitionName::WithdrawHandover => SignableAction::WithdrawHandover,
+        }
+    }
+}
+
+/// `statements.toml`, `[[statement]]`: the plain-language text a person signs.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatementDef {
+    pub id: String,
+    pub action: SignableAction,
+    pub version: u32,
+    pub text: String,
+}
+
+/// Lowercase hex SHA-256 of the exact UTF-8 statement text.
+pub fn statement_hash(text: &str) -> String {
+    hex::encode(Sha256::digest(text.as_bytes()))
+}
+
+/// `overrides.toml`: bounds of a safety override.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OverrideRules {
+    pub max_override_minutes: u32,
+    pub categories: BTreeSet<String>,
 }
 
 /// `permit_types.toml`, `[[permit_type]]`.
@@ -199,4 +266,6 @@ pub struct Pack {
     pub controls: Vec<ControlDef>,
     pub roles: Vec<RoleDef>,
     pub permit_types: Vec<PermitTypeDef>,
+    pub statements: Vec<StatementDef>,
+    pub overrides: Option<OverrideRules>,
 }

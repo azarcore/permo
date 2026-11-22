@@ -1,0 +1,83 @@
+[[statement]]
+id = "request"
+action = "request"
+version = 1
+text = "I request this permit for the stated work, time and place."
+
+[[statement]]
+id = "approve"
+action = "approve"
+version = 1
+text = "I approve this permit for the stated work."
+
+[[statement]]
+id = "reject"
+action = "reject"
+version = 1
+text = "I reject this permit request."
+
+[[statement]]
+id = "issue"
+action = "issue"
+version = 1
+text = "I issue this permit."
+
+[[statement]]
+id = "suspend"
+action = "suspend"
+version = 1
+text = "I suspend this permit."
+
+[[statement]]
+id = "resume"
+action = "resume"
+version = 1
+text = "I resume this permit."
+
+[[statement]]
+id = "complete"
+action = "complete"
+version = 1
+text = "I confirm the work is complete."
+
+[[statement]]
+id = "close"
+action = "close"
+version = 1
+text = "I close this permit."
+
+[[statement]]
+id = "cancel"
+action = "cancel"
+version = 1
+text = "I cancel this permit."
+
+[[statement]]
+id = "handover"
+action = "handover"
+version = 1
+text = "I hand this permit over to another person."
+
+[[statement]]
+id = "accept-handover"
+action = "accept_handover"
+version = 1
+text = "I accept this permit handed over to me."
+
+[[statement]]
+id = "withdraw-handover"
+action = "withdraw_handover"
+version = 1
+text = "I withdraw the handover of this permit."
+
+[[statement]]
+id = "confirm-control"
+action = "confirm_control"
+version = 1
+text = "I confirm this control is in place."
+
+[[statement]]
+id = "activate-packs"
+action = "activate_packs"
+version = 1
+text = "I activate these rule packs on this site."

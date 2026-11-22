@@ -1,0 +1,7 @@
+[[role]]
+id = "supervisor"
+name = "Supervisor"
+
+[[role]]
+id = "requester"
+name = "Requester"

@@ -1,0 +1,9 @@
+[[hazard]]
+tag = "x-hazard"
+reach = { horizontal = 5.0, floors_up = 1 }
+verdict = "conditional"
+controls = [{ kind = "fire-watch" }]
+
+[[hazard]]
+tag = "y-hazard"
+reach = { horizontal = 2.0 }

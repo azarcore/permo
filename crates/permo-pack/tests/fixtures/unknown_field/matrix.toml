@@ -1,0 +1,15 @@
+[[rule]]
+a = "a"
+b = "a"
+verdict = "allowed"
+
+[[rule]]
+a = "a"
+b = "b"
+verdict = "conditional"
+controls = [{ kind = "fire-watch" }]
+
+[[rule]]
+a = "b"
+b = "b"
+verdict = "forbidden"

@@ -2,7 +2,9 @@ use crate::{Aabb, LevelTable, Shape, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// How far an activity's effect reaches beyond its work area (metres / storeys).
+/// Unknown keys are rejected: a typo must not silently become zero reach.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Reach {
     #[serde(default)]
     pub horizontal: f64,
@@ -208,6 +210,22 @@ mod tests {
             z_min: 0.0,
             z_max: 1.0,
         }
+    }
+
+    #[test]
+    fn reach_rejects_unknown_fields() {
+        assert!(toml::from_str::<Reach>("floor_down = 1").is_err());
+        assert!(toml::from_str::<Reach>("horizontal_m = 10.0").is_err());
+        let r: Reach = toml::from_str("floors_down = 1\nhorizontal = 10.0").unwrap();
+        assert_eq!(
+            r,
+            Reach {
+                horizontal: 10.0,
+                floors_down: 1,
+                ..Reach::default()
+            }
+        );
+        assert_eq!(toml::from_str::<Reach>("").unwrap(), Reach::default());
     }
 
     #[test]

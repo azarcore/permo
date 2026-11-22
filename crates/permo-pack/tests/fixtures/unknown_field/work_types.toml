@@ -1,0 +1,11 @@
+[[work_type]]
+id = "a"
+name = "Work A"
+bogus = 1
+creates = ["x-hazard"]
+sensitive_to = ["y-hazard"]
+
+[[work_type]]
+id = "b"
+name = "Work B"
+creates = ["y-hazard"]

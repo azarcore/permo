@@ -1,0 +1,31 @@
+[[permit_type]]
+id = "permit-a"
+work_type = "a"
+max_duration_hours = 8
+[permit_type.approvals]
+request = ["requester"]
+approve = ["supervisor"]
+reject = ["supervisor"]
+issue = ["supervisor"]
+suspend = ["supervisor"]
+resume = ["supervisor"]
+complete = ["requester"]
+close = ["supervisor"]
+cancel = ["supervisor"]
+handover = ["supervisor"]
+
+[[permit_type]]
+id = "permit-b"
+work_type = "b"
+max_duration_hours = 8
+[permit_type.approvals]
+request = ["requester"]
+approve = ["supervisor"]
+reject = ["supervisor"]
+issue = ["supervisor"]
+suspend = ["supervisor"]
+resume = ["supervisor"]
+complete = ["requester"]
+close = ["supervisor"]
+cancel = ["supervisor"]
+handover = ["supervisor"]

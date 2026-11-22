@@ -2,15 +2,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::ids::{ActivityId, ControlKindId, HazardTag, PackRef};
 use crate::time::Timestamp;
 
 /// A control (mitigation) that must be in place, with free-form parameters.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Control {
     pub kind: ControlKindId,
+    #[serde(default)]
     pub params: BTreeMap<String, String>,
 }
 

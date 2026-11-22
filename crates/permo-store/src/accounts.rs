@@ -32,7 +32,7 @@ const DUMMY_PHC: &str = "$argon2id$v=19$m=19456,t=2,p=1$cGVybW8tZHVtbXktc2FsdA$R
 /// core): callers queue on the semaphore, work runs on blocking threads.
 #[derive(Debug)]
 pub(crate) struct HashLimiter {
-    sem: tokio::sync::Semaphore,
+    sem: Arc<tokio::sync::Semaphore>,
     permits: usize,
     in_flight: AtomicUsize,
     peak: AtomicUsize,
@@ -45,7 +45,7 @@ impl HashLimiter {
             .unwrap_or(1)
             .clamp(1, 8);
         Arc::new(HashLimiter {
-            sem: tokio::sync::Semaphore::new(permits),
+            sem: Arc::new(tokio::sync::Semaphore::new(permits)),
             permits,
             in_flight: AtomicUsize::new(0),
             peak: AtomicUsize::new(0),
@@ -57,23 +57,31 @@ impl HashLimiter {
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        let permit = self
-            .sem
-            .acquire()
+        // The owned permit moves into the blocking job: it is released only
+        // when the work finishes, even if the caller's future is dropped.
+        let permit = Arc::clone(&self.sem)
+            .acquire_owned()
             .await
             .map_err(|e| StoreError::Crypto(format!("hash limiter: {e}")))?;
         let me = Arc::clone(self);
-        let out = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             let now = me.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
             me.peak.fetch_max(now, Ordering::SeqCst);
-            let out = f();
-            me.in_flight.fetch_sub(1, Ordering::SeqCst);
-            out
+            let _guard = InFlightGuard(&me.in_flight);
+            f()
         })
         .await
-        .map_err(|e| StoreError::Crypto(format!("hash task: {e}")));
-        drop(permit);
-        out
+        .map_err(|e| StoreError::Crypto(format!("hash task: {e}")))
+    }
+}
+
+/// Decrements the in-flight counter on drop, also when the job panics.
+struct InFlightGuard<'a>(&'a AtomicUsize);
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 

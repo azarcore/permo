@@ -285,3 +285,44 @@ async fn second_account_for_actor_typed_error(pool: PgPool) {
         Err(StoreError::AccountExists)
     ));
 }
+
+#[sqlx::test]
+async fn cancelled_login_keeps_permit_until_hash_finishes(pool: PgPool) {
+    let store = Store::from_pool(pool);
+    let actor = store.create_actor(None, None, now()).await.unwrap();
+    store
+        .create_account(&actor, "max", PW, now())
+        .await
+        .unwrap();
+    let (permits, _) = store.hashing_stats();
+    // Start `permits` verifies and cancel each shortly after (while the
+    // blocking hash is running).
+    let mut cancelled = Vec::new();
+    for _ in 0..permits {
+        let s = store.clone();
+        cancelled.push(tokio::spawn(async move {
+            tokio::time::timeout(
+                std::time::Duration::from_millis(15),
+                s.verify_password("max", PW),
+            )
+            .await
+            .is_err()
+        }));
+    }
+    for c in cancelled {
+        c.await.unwrap();
+    }
+    // Immediately start more; the cancelled jobs may still be hashing.
+    let mut more = Vec::new();
+    for _ in 0..2 * permits {
+        let s = store.clone();
+        more.push(tokio::spawn(async move {
+            s.verify_password("max", PW).await.unwrap()
+        }));
+    }
+    for m in more {
+        assert!(m.await.unwrap().is_some());
+    }
+    let (_, peak) = store.hashing_stats();
+    assert!(peak <= permits, "peak {peak} exceeded permits {permits}");
+}

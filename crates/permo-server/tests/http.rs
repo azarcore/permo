@@ -406,6 +406,74 @@ fn config_env_overrides_file() {
     assert!(!format!("{cfg:?}").contains("postgres://env"));
 }
 
+/// `web_root` (file key or `PERMO_WEB_ROOT`) must name an existing
+/// directory holding `index.html`; unset, no web UI is served.
+#[test]
+fn web_root_must_contain_index() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("permo-webroot-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = |root: &std::path::Path| {
+        format!(
+            "database_url = \"x\"\nweb_root = {}",
+            toml_string(root.to_str().unwrap())
+        )
+    };
+    let invalid = |r: Result<ServerConfig, ConfigError>| {
+        matches!(
+            r,
+            Err(ConfigError::Invalid {
+                field: "web_root",
+                ..
+            })
+        )
+    };
+
+    let cfg = ServerConfig::from_toml("database_url = \"x\"", &BTreeMap::new()).unwrap();
+    assert_eq!(cfg.web_root, None);
+    // A directory without index.html.
+    assert!(invalid(ServerConfig::from_toml(
+        &file(&dir),
+        &BTreeMap::new()
+    )));
+    // A missing directory.
+    assert!(invalid(ServerConfig::from_toml(
+        &file(&dir.join("missing")),
+        &BTreeMap::new()
+    )));
+    std::fs::write(dir.join("index.html"), "<!doctype html>").unwrap();
+    // A file, not a directory.
+    assert!(invalid(ServerConfig::from_toml(
+        &file(&dir.join("index.html")),
+        &BTreeMap::new()
+    )));
+    let cfg = ServerConfig::from_toml(&file(&dir), &BTreeMap::new()).unwrap();
+    assert_eq!(cfg.web_root.as_deref(), Some(dir.as_path()));
+    // The environment overrides the file.
+    let other = dir.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let env = BTreeMap::from([(
+        "PERMO_WEB_ROOT".to_string(),
+        other.to_str().unwrap().to_string(),
+    )]);
+    assert!(invalid(ServerConfig::from_toml(&file(&dir), &env)));
+    std::fs::write(other.join("index.html"), "<!doctype html>").unwrap();
+    let cfg = ServerConfig::from_toml(&file(&dir), &env).unwrap();
+    assert_eq!(cfg.web_root.as_deref(), Some(other.as_path()));
+    let cfg = ServerConfig::from_toml("database_url = \"x\"", &env).unwrap();
+    assert_eq!(cfg.web_root.as_deref(), Some(other.as_path()));
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `text` as a TOML basic string.
+fn toml_string(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
 #[test]
 fn config_rejects_unknown_keys() {
     let err = ServerConfig::from_toml(

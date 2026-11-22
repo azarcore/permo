@@ -36,7 +36,7 @@ axum = "0.8"
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "service", "server-graceful", "http1"] }
 tower = "0.5"
-tower-http = { version = "0.6", features = ["trace", "timeout", "limit"] }
+tower-http = { version = "0.6", features = ["trace", "timeout", "limit", "fs", "set-header"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Test-only HTTP client (plain HTTP to localhost: no TLS backend).
 reqwest = { version = "0.13", default-features = false, features = ["stream"] }

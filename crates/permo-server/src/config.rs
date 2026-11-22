@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -64,6 +64,7 @@ const KEYS: &[&str] = &[
     "max_concurrent_requests",
     "max_streams",
     "stream_reauth_secs",
+    "web_root",
 ];
 
 impl TomlError {
@@ -164,6 +165,10 @@ pub struct ServerConfig {
     /// must be greater than zero). A stream whose token no longer
     /// authenticates (revoked token, disabled account, erased actor) closes.
     pub stream_reauth_interval: Duration,
+    /// The built web app to serve (file key `web_root`, env
+    /// `PERMO_WEB_ROOT`; default unset: the API only). When set it must be
+    /// an existing directory containing `index.html`.
+    pub web_root: Option<PathBuf>,
 }
 
 impl fmt::Debug for ServerConfig {
@@ -179,6 +184,7 @@ impl fmt::Debug for ServerConfig {
             .field("max_concurrent_requests", &self.max_concurrent_requests)
             .field("max_streams", &self.max_streams)
             .field("stream_reauth_interval", &self.stream_reauth_interval)
+            .field("web_root", &self.web_root)
             .finish()
     }
 }
@@ -197,6 +203,7 @@ struct FileConfig {
     max_concurrent_requests: Option<usize>,
     max_streams: Option<usize>,
     stream_reauth_secs: Option<u64>,
+    web_root: Option<PathBuf>,
 }
 
 /// Replaces `slot` with the parsed value of `env[var]`, if set.
@@ -224,6 +231,17 @@ fn positive<T: PartialEq + Default>(value: T, field: &'static str) -> Result<T, 
         });
     }
     Ok(value)
+}
+
+/// `root` if it is a directory containing `index.html`.
+fn web_root(root: PathBuf) -> Result<PathBuf, ConfigError> {
+    if !(root.is_dir() && root.join("index.html").is_file()) {
+        return Err(ConfigError::Invalid {
+            field: "web_root",
+            reason: "must be an existing directory containing index.html",
+        });
+    }
+    Ok(root)
 }
 
 impl ServerConfig {
@@ -276,6 +294,7 @@ impl ServerConfig {
             "PERMO_STREAM_REAUTH_SECS",
             "number of seconds",
         )?;
+        env_override(&mut file.web_root, env, "PERMO_WEB_ROOT", "path")?;
         let database_url = file
             .database_url
             .filter(|u| !u.trim().is_empty())
@@ -331,6 +350,7 @@ impl ServerConfig {
                 file.stream_reauth_secs.unwrap_or(15),
                 "stream_reauth_secs",
             )?),
+            web_root: file.web_root.map(web_root).transpose()?,
         })
     }
 

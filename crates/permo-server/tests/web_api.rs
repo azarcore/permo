@@ -659,3 +659,242 @@ async fn openapi_documents_catalog_and_allowed_actions(
 
     server.stop().await;
 }
+
+// ---------------------------------------------------------------------------
+// The web UI's static files and sign-out
+// ---------------------------------------------------------------------------
+
+const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'";
+const INDEX: &str = "<!doctype html><title>Permo</title><div id=app></div>";
+const ASSET: &str = "console.log('permo');";
+
+/// A fresh built-web-app directory: `index.html` and one hashed asset.
+/// Removed on drop.
+struct WebRoot(std::path::PathBuf);
+
+impl WebRoot {
+    fn new(name: &str) -> WebRoot {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("permo-web-{name}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        std::fs::write(dir.join("index.html"), INDEX).unwrap();
+        std::fs::write(dir.join("assets/app-abc123.js"), ASSET).unwrap();
+        WebRoot(dir)
+    }
+}
+
+impl Drop for WebRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Starts a server serving `web` (or no web root at all).
+async fn start_with_web(w: &World, web: Option<&WebRoot>) -> common::Server {
+    let mut cfg = w.cfg.clone();
+    cfg.web_root = web.map(|web| web.0.clone());
+    common::Server::start(&cfg, w.dyn_clock(), &w.client.http).await
+}
+
+/// Status, `Cache-Control`, `Content-Security-Policy` and body of a GET.
+async fn fetch(
+    w: &World,
+    server: &common::Server,
+    path: &str,
+) -> (StatusCode, String, String, String) {
+    let resp = w
+        .client
+        .http
+        .get(format!("{}{path}", server.base))
+        .send()
+        .await
+        .unwrap();
+    let header = |name: &str| {
+        resp.headers()
+            .get(name)
+            .map(|v| v.to_str().unwrap().to_string())
+            .unwrap_or_default()
+    };
+    let (cache, csp) = (header("cache-control"), header("content-security-policy"));
+    let status = resp.status();
+    (status, cache, csp, resp.text().await.unwrap())
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn web_root_serves_index_and_assets(_pool: PgPoolOptions, opts: PgConnectOptions) {
+    let w = World::new(&opts, &["root"]).await;
+    let web = WebRoot::new("serves");
+    let server = start_with_web(&w, Some(&web)).await;
+
+    for path in ["/", "/index.html"] {
+        let (status, cache, csp, body) = fetch(&w, &server, path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert_eq!(body, INDEX, "{path}");
+        assert_eq!(cache, "no-cache", "{path}");
+        assert_eq!(csp, CSP, "{path}");
+    }
+    let (status, cache, csp, body) = fetch(&w, &server, "/assets/app-abc123.js").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, ASSET);
+    assert_eq!(cache, "public, max-age=31536000, immutable");
+    assert_eq!(csp, CSP);
+
+    server.stop().await;
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn spa_fallback_for_client_routes(_pool: PgPoolOptions, opts: PgConnectOptions) {
+    let w = World::new(&opts, &["root"]).await;
+    let web = WebRoot::new("spa");
+    let server = start_with_web(&w, Some(&web)).await;
+
+    for path in ["/sites/demo/map", "/sites/demo/permits/p-1", "/login"] {
+        let (status, cache, csp, body) = fetch(&w, &server, path).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert_eq!(body, INDEX, "{path}");
+        assert_eq!(cache, "no-cache", "{path}");
+        assert_eq!(csp, CSP, "{path}");
+    }
+    // A missing hashed asset is a 404, never index.html cached for a year.
+    let (status, cache, _, body) = fetch(&w, &server, "/assets/app-gone99.js").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(!cache.contains("immutable"), "{cache}");
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["error"], "not_found");
+    // Only GET and HEAD are served.
+    let resp = w
+        .client
+        .http
+        .post(format!("{}/sites/demo/map", server.base))
+        .send()
+        .await
+        .unwrap();
+    let (status, body) = common::json_of(resp).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{body}");
+    assert_eq!(body["error"], "method_not_allowed");
+
+    server.stop().await;
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn api_404_stays_json_with_web_root(_pool: PgPoolOptions, opts: PgConnectOptions) {
+    let w = World::new(&opts, &["root"]).await;
+    let web = WebRoot::new("api404");
+    let server = start_with_web(&w, Some(&web)).await;
+
+    for path in ["/api/nope", "/api", "/api/", "/api/sites/demo/nope"] {
+        let resp = w
+            .client
+            .http
+            .get(format!("{}{path}", server.base))
+            .send()
+            .await
+            .unwrap();
+        let (status, body) = common::json_of(resp).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
+        assert_eq!(body["error"], "not_found", "{path}");
+    }
+    // The API itself is unchanged.
+    let (status, me) = w.client.get(&server, "root", "/api/whoami").await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    // An unknown method on an API route stays a JSON 405.
+    let resp = w
+        .client
+        .http
+        .put(format!("{}/api/whoami", server.base))
+        .send()
+        .await
+        .unwrap();
+    let (status, body) = common::json_of(resp).await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{body}");
+
+    server.stop().await;
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn no_web_root_keeps_api_only(_pool: PgPoolOptions, opts: PgConnectOptions) {
+    let w = World::new(&opts, &["root"]).await;
+    let server = start_with_web(&w, None).await;
+
+    for path in [
+        "/",
+        "/index.html",
+        "/sites/demo/map",
+        "/assets/app-abc123.js",
+    ] {
+        let (status, _, csp, body) = fetch(&w, &server, path).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(csp, "", "{path}");
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(body["error"], "not_found", "{path}");
+    }
+
+    server.stop().await;
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn sign_out_revokes_token(_pool: PgPoolOptions, opts: PgConnectOptions) {
+    let w = World::new(&opts, &["root", "alice"]).await;
+    let server = start_with_web(&w, None).await;
+    // A second session of alice's, which signing out the first leaves alone.
+    let resp = w
+        .client
+        .http
+        .post(format!("{}/api/auth/token", server.base))
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(
+            json!({"username": "alice", "password": common::PASSWORD, "label": "browser"})
+                .to_string(),
+        )
+        .send()
+        .await
+        .unwrap();
+    let (status, issued) = common::json_of(resp).await;
+    assert_eq!(status, StatusCode::CREATED, "{issued}");
+    let other = issued["token"].as_str().unwrap().to_string();
+
+    let sign_out = |token: String| {
+        let http = w.client.http.clone();
+        let url = format!("{}/api/auth/sign-out", server.base);
+        async move { http.post(url).bearer_auth(token).send().await.unwrap() }
+    };
+    let resp = sign_out(w.client.tokens["alice"].clone()).await;
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+    assert!(resp.text().await.unwrap().is_empty());
+
+    // The presenting token no longer authenticates, anywhere.
+    let (status, body) = w.client.get(&server, "alice", "/api/whoami").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    let resp = sign_out(w.client.tokens["alice"].clone()).await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    // Without a token: 401.
+    let resp = w
+        .client
+        .http
+        .post(format!("{}/api/auth/sign-out", server.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Other tokens are untouched.
+    let resp = w
+        .client
+        .http
+        .get(format!("{}/api/whoami", server.base))
+        .bearer_auth(&other)
+        .send()
+        .await
+        .unwrap();
+    let (status, me) = common::json_of(resp).await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    assert_eq!(me["actor"], w.actors["alice"].as_str());
+    let (status, _) = w.client.get(&server, "root", "/api/whoami").await;
+    assert_eq!(status, StatusCode::OK);
+
+    server.stop().await;
+}

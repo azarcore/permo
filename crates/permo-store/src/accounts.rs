@@ -375,6 +375,27 @@ impl Store {
         Ok(())
     }
 
+    /// Revokes the token whose plaintext is `plaintext` (matched by its
+    /// SHA-256 digest; first revocation time is kept): a client signing
+    /// out. Unknown token → `TokenNotFound`.
+    pub async fn revoke_token_by_plaintext(
+        &self,
+        plaintext: &str,
+        now: Timestamp,
+    ) -> Result<(), StoreError> {
+        let done = sqlx::query(
+            "UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, $2) WHERE token_hash = $1",
+        )
+        .bind(token_digest(plaintext))
+        .bind(truncate_micros(now))
+        .execute(&self.pool)
+        .await?;
+        if done.rows_affected() == 0 {
+            return Err(StoreError::TokenNotFound);
+        }
+        Ok(())
+    }
+
     /// Disables an account (first time kept). Its tokens stop authenticating
     /// at once. Unknown id → `AccountNotFound`.
     pub async fn disable_account(

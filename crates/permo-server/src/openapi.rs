@@ -259,7 +259,7 @@ impl Modify for BearerAuth {
 #[openapi(
     info(title = "Permo server", version = "0.1.0",
         description = "Permit-to-work safety interlock: real-time server core."),
-    paths(health, openapi_doc, auth_token, auth_signing_ticket, whoami, list_sites, create_site, site_info, list_permits, create_permit, permit_info, transition_permit, confirm_control, override_permit, events, stream, verify, verdict_map, statements, overrides, site_model, closed_areas, members, catalog, close_area, reopen_area, grant_role, revoke_role, activate_packs, check, release_site),
+    paths(health, openapi_doc, auth_token, auth_signing_ticket, auth_sign_out, whoami, list_sites, create_site, site_info, list_permits, create_permit, permit_info, transition_permit, confirm_control, override_permit, events, stream, verify, verdict_map, statements, overrides, site_model, closed_areas, members, catalog, close_area, reopen_area, grant_role, revoke_role, activate_packs, check, release_site),
     components(schemas(
         PackPinSchema, WindowSchema, HealthResponse, TokenResponse, SigningTicketResponse, WhoamiResponse,
         SeqResponse, RecordedResponse, ErrorBody, ChainBrokenBody, ControlView,
@@ -299,6 +299,13 @@ fn auth_token() {}
     security(("bearer" = [])))]
 #[allow(dead_code)]
 fn auth_signing_ticket() {}
+
+#[utoipa::path(post, path = "/api/auth/sign-out", tag = "auth", summary = "Sign out: revoke the presenting token",
+    description = "Revokes the token this request authenticates with; other tokens of the account are untouched. Afterwards the token gets 401 everywhere.",
+    responses((status = 204, description = "Signed out"), (status = 401, body = ErrorBody), (status = 405, description = "method_not_allowed", body = ErrorBody), (status = 503, description = "timeout", body = ErrorBody)),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn auth_sign_out() {}
 
 #[utoipa::path(get, path = "/api/whoami", tag = "auth", summary = "The authenticated principal",
     responses((status = 200, body = WhoamiResponse), (status = 401, body = ErrorBody)),

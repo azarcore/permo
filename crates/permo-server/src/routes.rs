@@ -36,7 +36,7 @@ use tower_http::trace::TraceLayer;
 
 use crate::actor::ActorConfig;
 use crate::actor::{HandleError, SiteSnapshot};
-use crate::auth::Authenticated;
+use crate::auth::{Authenticated, AuthenticatedToken};
 use crate::config::ServerConfig;
 use crate::error::{ApiError, error_body};
 use crate::registry::{SiteRegistry, is_unknown_site};
@@ -189,6 +189,10 @@ pub const ROUTES: &[Route] = &[
         path: "/api/auth/signing-ticket",
     },
     Route {
+        method: "POST",
+        path: "/api/auth/sign-out",
+    },
+    Route {
         method: "GET",
         path: "/api/whoami",
     },
@@ -309,7 +313,10 @@ pub fn records_command(route: &Route) -> bool {
     matches!(route.method, "POST" | "DELETE")
         && !matches!(
             route.path,
-            "/api/auth/token" | "/api/auth/signing-ticket" | "/api/sites/{site}/release"
+            "/api/auth/token"
+                | "/api/auth/signing-ticket"
+                | "/api/auth/sign-out"
+                | "/api/sites/{site}/release"
         )
 }
 
@@ -320,6 +327,7 @@ pub fn handler_of(route: &Route) -> Option<MethodRouter<AppState>> {
         ("GET", "/api/health") => get(health),
         ("POST", "/api/auth/token") => post(issue_token),
         ("POST", "/api/auth/signing-ticket") => post(issue_signing_ticket),
+        ("POST", "/api/auth/sign-out") => post(sign_out),
         ("GET", "/api/whoami") => get(whoami),
         ("GET", "/api/openapi.json") => get(openapi_json),
         ("GET", "/api/sites") => get(list_sites),
@@ -375,6 +383,7 @@ pub fn router(state: AppState) -> Router {
         state.config.max_concurrent_requests,
     ));
     let streams = Arc::new(tokio::sync::Semaphore::new(state.config.max_streams));
+    let web_root = state.config.web_root.clone();
     // A renamed stream route would silently fall under the general limit
     // (and lose its own); pinned by the `stream_path_is_the_stream_route`
     // test as well.
@@ -409,13 +418,17 @@ pub fn router(state: AppState) -> Router {
         };
         by_path.insert(route.path, merged);
     }
-    by_path
+    let routed = by_path
         .into_iter()
         .fold(Router::new(), |router, (path, handler)| {
             router.route(path, handler)
         })
-        .fallback(not_found)
-        .with_state(state)
+        .with_state(state);
+    let routed = match web_root {
+        Some(root) => routed.fallback_service(web_ui(root)),
+        None => routed.fallback(not_found),
+    };
+    routed
         .layer(RequestBodyLimitLayer::new(max_body))
         // The limit above applies; axum's own default (2 MiB) would not
         // follow the configuration.
@@ -477,6 +490,77 @@ async fn limit_streams(
     Response::from_parts(parts, Body::from_stream(held))
 }
 
+/// `Content-Security-Policy` of every web UI response.
+const WEB_CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'";
+/// `Cache-Control` of a hashed asset (its name changes with its content).
+const ASSET_CACHE: &str = "public, max-age=31536000, immutable";
+/// Where the build puts its content-hashed assets.
+const ASSETS_PREFIX: &str = "/assets/";
+
+/// The fallback when `web_root` is set: the built web app for every
+/// non-`/api` path. Unknown `/api` paths stay a JSON `404`. Hashed assets
+/// under `/assets/` are cached for a year and never fall back (a missing
+/// one is a `404`); any other GET that is not a file gets `index.html`
+/// (the client routes), which is revalidated on every use (`no-cache`).
+/// Every response carries [`WEB_CSP`]. Only GET and HEAD are served (else
+/// `405`).
+///
+/// These requests take no general request slot: they never touch the
+/// store or a site actor, so they cannot starve the API of its slots.
+/// They are bounded by the request timeout like any other request.
+fn web_ui(
+    root: std::path::PathBuf,
+) -> impl tower::Service<
+    Request,
+    Response = Response,
+    Error = std::convert::Infallible,
+    Future = impl Send,
+> + Clone
++ Send
++ Sync
++ 'static {
+    use axum::http::HeaderValue;
+    use tower_http::services::{ServeDir, ServeFile};
+    use tower_http::set_header::SetResponseHeader;
+
+    let csp = HeaderValue::from_static(WEB_CSP);
+    let pages = SetResponseHeader::overriding(
+        ServeDir::new(&root).fallback(ServeFile::new(root.join("index.html"))),
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache"),
+    );
+    let pages = SetResponseHeader::overriding(pages, header::CONTENT_SECURITY_POLICY, csp.clone());
+    // Only a served asset may be cached; an error must not be.
+    let assets = SetResponseHeader::overriding(
+        ServeDir::new(root),
+        header::CACHE_CONTROL,
+        |resp: &Response<_>| {
+            resp.status()
+                .is_success()
+                .then(|| HeaderValue::from_static(ASSET_CACHE))
+        },
+    );
+    let assets = SetResponseHeader::overriding(assets, header::CONTENT_SECURITY_POLICY, csp);
+    tower::service_fn(move |req: Request| {
+        let path = req.uri().path();
+        let api = path == "/api" || path.starts_with("/api/");
+        let asset = path.starts_with(ASSETS_PREFIX);
+        let (mut pages, mut assets) = (pages.clone(), assets.clone());
+        async move {
+            // Both services are always ready (`ServeDir`, `ServeFile`).
+            Ok(if api {
+                ApiError::NotFound.into_response()
+            } else if asset {
+                let resp = tower::Service::call(&mut assets, req).await;
+                resp.map_or_else(|never| match never {}, IntoResponse::into_response)
+            } else {
+                let resp = tower::Service::call(&mut pages, req).await;
+                resp.map_or_else(|never| match never {}, IntoResponse::into_response)
+            })
+        }
+    })
+}
+
 async fn health() -> Json<Value> {
     Json(json!({"status": "ok"}))
 }
@@ -532,6 +616,23 @@ async fn issue_token(
         Json(json!({"token_id": token_id.as_str(), "token": token})),
     )
         .into_response())
+}
+
+/// `POST /api/auth/sign-out`: revokes the presenting token (other tokens of
+/// the account are untouched); afterwards it no longer authenticates.
+async fn sign_out(
+    State(state): State<AppState>,
+    presented: AuthenticatedToken,
+) -> Result<StatusCode, ApiError> {
+    match state
+        .store
+        .revoke_token_by_plaintext(&presented.token, state.clock.now())
+        .await
+    {
+        Ok(()) => Ok(StatusCode::NO_CONTENT),
+        Err(StoreError::TokenNotFound) => Err(ApiError::Unauthorized),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// `POST /api/auth/signing-ticket`: re-verifies the token's own account

@@ -14,7 +14,9 @@ where plan N is the implementation plan that delivers or will deliver the mitiga
 | H5 | Stale or expired controls and permits are trusted | SR-PMT-004, SR-ENG-010, Review Focus 5 (plan-mandated mapping). SR-PMT-004 covers only unconfirmed controls and SR-ENG-010 ended permit windows before a tick; further staleness evidence rests on the unnumbered tests `control_expiring_exactly_now_is_expired`, `window_end_expires_permit_but_keeps_activity`, `issue_and_resume_refused_after_window_end` | mitigated (plan 1) |
 | H6 | A change after approval goes unnoticed | SR-PMT-005, SR-PMT-006 | mitigated (plan 1) |
 | H7 | Clock skew across server instances | none yet | open (plan 3) |
-| H8 | Lost or tampered audit events | none yet | open (plan 2) |
+| H8 | Lost or tampered audit events | SR-AUD-001, SR-AUD-002, SR-AUD-003, SR-AUD-004, SR-AUD-005 | mitigated (plan 2) |
+| H9 | Rules changed after the fact (pack files edited after publication) | `altered_pack_files_refused`, `publish_pack_idempotent_and_immutable` (permo-store), `pack_hash_mismatch_refused` (permo-events); unnumbered tests, see below | mitigated (plan 2) |
+| H10 | Roles asserted by the caller instead of derived from grants | `roles_come_from_grants_not_caller` (permo-events); unnumbered test, see below | mitigated (plan 2) |
 
 ## Additional mitigations (tested, not SR-numbered)
 
@@ -38,3 +40,10 @@ Tests are referenced by name.
 | H5 | An ended permit blocks its area through the runtime before any tick. | `ended_permit_blocks_before_any_tick` (runtime) |
 | H3 | Site model rejects unknown fields, missing parents, parent cycles and invalid shapes. | `unknown_fields_rejected`, `missing_parent_rejected`, `parent_cycle_rejected`, `invalid_shape_and_duplicate_rejected` (zones) |
 | H1-H6 | Canonical scenarios in `scenarios/*.toml` (gas leak blocks hot work, sparks to floor below, area closure suspends, concurrent requests, fire watch, expired permit keeps area, suspended resume re-check, completion re-checks neighbours, missing matrix entry) are run end to end by the CLI. | `all_shipped_scenarios_pass`, `broken_matrix_scenario_errors`, `scenario_step_failure_is_reported` (permo-cli) |
+| H8 | Events cannot be truncated, updated or deleted through the store; `TRUNCATE` is refused. | `truncate_is_refused`, `events_are_append_only` (permo-store) |
+| H8 | Concurrent appends at the same sequence: exactly one wins, the other is refused. | `concurrent_appends_one_wins` (permo-store) |
+| H8 | Stored payloads that are not in canonical form are rejected on decode. | `decode_rejects_non_canonical_payloads` (permo-events) |
+| H8, H9 | A command whose pack cannot be resolved is rejected and records no event. | `pack_unavailable_rejected_without_event` (permo-events) |
+| H8 | A failed append leaves the in-memory state, sequence number and clock unchanged. | `failed_append_leaves_state_unchanged` (permo-service) |
+| H9 | A published pack's files must hash to the pin; altered files are refused and re-publishing identical content is idempotent. | `altered_pack_files_refused`, `publish_pack_idempotent_and_immutable` (permo-store), `pack_hash_mismatch_refused` (permo-events) |
+| H10 | Roles are derived from recorded grants, so a caller cannot approve without the grant. | `roles_come_from_grants_not_caller` (permo-events) |

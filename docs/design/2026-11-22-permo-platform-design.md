@@ -261,7 +261,7 @@ Active/Suspended ─window ends─▶ Expired ─close─▶ Closed
 ## 10. Storage, API, audit
 
 - **PostgreSQL** via `sqlx`. Append-only `events` table is the source of truth for safety-relevant state; projections (permits, activities, spaces) are rebuilt from it. Module-owned plain tables are allowed for non-safety data.
-- **Tamper evidence**: each event stores the hash of the previous event per site (hash chain). Verification via CLI.
+- **Tamper evidence**: each event stores the hash of the previous event per site (hash chain). Verification via CLI. Events record command inputs and outputs, and replay must reproduce the recorded outputs exactly.
 - **API**: REST/JSON under `/api` (core) and `/api/m/{module}`; OpenAPI generated (e.g. `utoipa`). **SSE** stream per site for live verdict/permit changes.
 - **Auth**: local accounts + API tokens in v1; roles per site from packs. SSO (OIDC) is a later module.
 

@@ -274,6 +274,10 @@ pub struct PermitView {
     pub holder: ActorId,
     /// `permo_events::state_name`.
     pub state: &'static str,
+    /// Whether the permit went through `approve`. A permit overridden from
+    /// `requested` and then suspended is not: it must be approved before it
+    /// can be resumed.
+    pub approved: bool,
     #[schema(value_type = crate::openapi::Window)]
     pub window: WindowDto,
     /// A shape; JSON object discriminated by its `type` field.
@@ -428,6 +432,7 @@ impl From<&Permit> for PermitView {
             work_type: p.work_type.clone(),
             holder: p.holder.clone(),
             state: state_name(&p.state),
+            approved: p.approved,
             window: WindowDto::from(&p.window),
             volume: p.volume.clone(),
             controls: p

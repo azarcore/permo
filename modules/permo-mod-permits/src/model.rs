@@ -171,6 +171,11 @@ pub struct Permit {
     pub holder: ActorId,
     pub pending_handover: Option<PendingHandover>,
     pub state: PermitState,
+    /// Whether the permit went through `Approve` (ruling S18). An override
+    /// from `Requested` stands in for the approval only while it lasts: a
+    /// permit suspended under such an override must still be approved before
+    /// it can be resumed.
+    pub approved: bool,
     pub pack: PackRef,
     pub controls: Vec<AttachedControl>,
     pub signatures: Vec<Signature>,

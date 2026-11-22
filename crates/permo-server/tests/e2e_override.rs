@@ -150,6 +150,9 @@ async fn sr_ovr_003_override_expiry_survives_restart(_pool: PgPoolOptions, opts:
     assert_eq!(hot["last_decision"]["verdict"], "red", "{hot}");
     assert_eq!(hot["override"]["by"], json!(actors["oscar"]), "{hot}");
     assert_eq!(hot["override"]["from"], "requested", "{hot}");
+    // The override stands in for an approval only while it lasts.
+    assert_eq!(hot["approved"], false, "{hot}");
+    assert_eq!(view(&w, &server, GAS).await["approved"], true);
     assert_eq!(hot["override"]["expires_at"], json!(at(8, 6)), "{hot}");
     assert_eq!(view(&w, &server, GAS).await["state"], "suspended_system");
 

@@ -29,9 +29,17 @@ pub struct PermitBook {
 }
 
 /// Is `t` allowed from `state` (spec §9 diagram; handover keeps the state)?
-fn is_valid(state: &PermitState, t: &Transition) -> bool {
+/// `approved`: whether the permit went through `Approve` (ruling S18). A
+/// `Suspended` permit that never was (suspended under an override from
+/// `Requested`) cannot be resumed; it may be approved, staying `Suspended`.
+fn is_valid(state: &PermitState, approved: bool, t: &Transition) -> bool {
     use PermitState as S;
     use Transition as T;
+    match (state, t) {
+        (S::Suspended { .. }, T::Resume) => return approved,
+        (S::Suspended { .. }, T::Approve) => return !approved,
+        _ => {}
+    }
     matches!(
         (state, t),
         (S::Draft, T::Request | T::Cancel)
@@ -182,6 +190,7 @@ impl PermitBook {
             holder,
             pending_handover: None,
             state: PermitState::Draft,
+            approved: false,
             pack: pack.clone(),
             controls: Vec::new(),
             signatures: Vec::new(),
@@ -193,6 +202,9 @@ impl PermitBook {
 
     /// Applies `t` to permit `id`. Order: role check, transition validity,
     /// engine gate (Approve/Issue/Resume), control confirmation, effects.
+    /// `Resume` of a permit never approved is an `InvalidTransition`; such a
+    /// `Suspended` permit accepts `Approve`, which keeps it `Suspended`
+    /// (ruling S18).
     pub fn transition(
         &mut self,
         site: &mut Site,
@@ -224,7 +236,7 @@ impl PermitBook {
             }
             _ => true,
         };
-        if ended || !pending_ok || !is_valid(&permit.state, &t) {
+        if ended || !pending_ok || !is_valid(&permit.state, permit.approved, &t) {
             return Err(PermitError::InvalidTransition {
                 from: permit.state.name().to_string(),
                 transition: name,
@@ -291,11 +303,27 @@ impl PermitBook {
                 if d.verdict.is_red() {
                     return Err(PermitError::Blocked(d));
                 }
-                site.add_activity(permit_activity(site, permit)?)
-                    .map_err(PermitError::Site)?;
+                // A Suspended permit (overridden from Requested, then
+                // suspended) already has its activity and stays Suspended:
+                // the approval only enables a later Resume (ruling S18).
+                let next = match &permit.state {
+                    PermitState::Suspended { .. } => {
+                        if site.activity(&permit.activity_id()).is_none() {
+                            site.add_activity(permit_activity(site, permit)?)
+                                .map_err(PermitError::Site)?;
+                        }
+                        permit.state.clone()
+                    }
+                    _ => {
+                        site.add_activity(permit_activity(site, permit)?)
+                            .map_err(PermitError::Site)?;
+                        PermitState::Approved { blocked: false }
+                    }
+                };
                 attach_controls(permit, &d);
+                permit.approved = true;
                 decision = Some(d);
-                PermitState::Approved { blocked: false }
+                next
             }
             Transition::Issue | Transition::Resume => {
                 let d = engine.check(site, &check_request(permit), now);
@@ -343,7 +371,9 @@ impl PermitBook {
     /// override expiring at or before the window start, is
     /// `InvalidOverride`). From `Requested` (typically after an `Approve`
     /// refused as Blocked) the override stands in for the approval chain:
-    /// the permit's activity is inserted into the site (ruling S9).
+    /// the permit's activity is inserted into the site (ruling S9), but the
+    /// permit stays unapproved (`approved: false`): if it is suspended, it
+    /// must be approved before it can be resumed (ruling S18).
     /// The engine's verdict is not changed (it is recorded as the permit's
     /// `last_decision`, typically Red); controls are not required to be
     /// confirmed but are still attached. Order: role `override-authority`

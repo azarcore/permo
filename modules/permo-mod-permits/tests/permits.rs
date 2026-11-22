@@ -1588,3 +1588,81 @@ fn override_from_requested_inserts_activity() {
             .is_red()
     );
 }
+
+#[test]
+fn override_from_requested_suspend_resume_requires_approval() {
+    let mut w = world();
+    requested_gas(&mut w);
+    assert!(!w.book.get(&pid("gas")).unwrap().approved);
+    override_of(&mut w, "gas", 60, at(9, 0));
+    assert!(!w.book.get(&pid("gas")).unwrap().approved);
+    let s = go(
+        &mut w,
+        &bob(),
+        "gas",
+        Transition::Suspend {
+            reason: "leak contained".into(),
+        },
+        at(9, 10),
+    )
+    .unwrap();
+    assert!(matches!(s, PermitState::Suspended { by_system: false, .. }));
+    // The conflict goes away: the hot work is completed and closed.
+    go(&mut w, &alice(), "hot", Transition::Complete, at(9, 15)).unwrap();
+    go(&mut w, &bob(), "hot", Transition::Close, at(9, 16)).unwrap();
+
+    // Resume is refused: the override stood in for an approval only while
+    // it lasted.
+    let before = w.book.get(&pid("gas")).unwrap().clone();
+    let err = go(&mut w, &ivan(), "gas", Transition::Resume, at(9, 20)).unwrap_err();
+    assert_eq!(
+        err,
+        PermitError::InvalidTransition {
+            from: "Suspended".into(),
+            transition: TransitionName::Resume,
+        }
+    );
+    assert_eq!(w.book.get(&pid("gas")).unwrap(), &before);
+    // Its activity keeps blocking while Suspended.
+    assert!(w.site.activity(&activity_id("gas")).unwrap().activity.gated);
+
+    // Only the area authority approves; the permit stays Suspended.
+    assert!(matches!(
+        go(&mut w, &ivan(), "gas", Transition::Approve, at(9, 25)),
+        Err(PermitError::Forbidden { .. })
+    ));
+    let s = go(&mut w, &bob(), "gas", Transition::Approve, at(9, 25)).unwrap();
+    assert_eq!(s, before.state);
+    let p = w.book.get(&pid("gas")).unwrap();
+    assert!(p.approved);
+    assert_eq!(p.signatures.last().unwrap().transition, TransitionName::Approve);
+    assert!(w.site.activity(&activity_id("gas")).is_some());
+    // A second approval is not a valid transition.
+    assert!(matches!(
+        go(&mut w, &bob(), "gas", Transition::Approve, at(9, 26)),
+        Err(PermitError::InvalidTransition { .. })
+    ));
+
+    // Now the normal Resume follows (controls confirmed first).
+    let kinds: Vec<ControlKindId> = w
+        .book
+        .get(&pid("gas"))
+        .unwrap()
+        .controls
+        .iter()
+        .map(|c| c.control.kind.clone())
+        .collect();
+    let packs = w.site.packs().clone();
+    for k in kinds {
+        let role = packs.control(&k).unwrap().confirm_role.clone();
+        let who = ActorContext {
+            id: ActorId::new("fran"),
+            roles: BTreeSet::from([role]),
+        };
+        w.book
+            .confirm_control(&who, &pid("gas"), &k, &packs, at(9, 28))
+            .unwrap();
+    }
+    let s = go(&mut w, &ivan(), "gas", Transition::Resume, at(9, 30)).unwrap();
+    assert_eq!(s, PermitState::Active);
+}

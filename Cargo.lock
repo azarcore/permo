@@ -1171,6 +1171,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "permo-service"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "permo-core",
+ "permo-events",
+ "permo-mod-permits",
+ "permo-mod-zones",
+ "permo-pack",
+ "permo-spatial",
+ "permo-store",
+ "sqlx",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "permo-spatial"
 version = "0.1.0"
 dependencies = [

@@ -115,6 +115,7 @@ enum Refusal {
 }
 
 /// One site's state, rebuilt from its events.
+#[derive(Clone)]
 pub struct SiteState {
     pub site: SiteId,
     pub runtime: SiteRuntime,

@@ -1,4 +1,5 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 
 use permo_core::{
     ActivityId, Decision, PackRef, Reason, ReasonCode, TimeWindow, Timestamp, Verdict,
@@ -42,8 +43,11 @@ pub enum EngineError {
 
 /// Joins the verdicts of all constraints. Fail-closed: invalid input, unknown
 /// ids, constraint errors and constraint panics all yield Red with a reason.
+/// Constraints are shared (`Arc`), so cloning an engine is cheap and both
+/// copies evaluate the same immutable constraints.
+#[derive(Clone)]
 pub struct Engine {
-    constraints: Vec<Box<dyn Constraint>>,
+    constraints: Vec<Arc<dyn Constraint>>,
 }
 
 fn engine_reason(code: ReasonCode, message: String) -> Reason {
@@ -60,7 +64,9 @@ impl Engine {
         if constraints.is_empty() {
             return Err(EngineError::NoConstraints);
         }
-        Ok(Engine { constraints })
+        Ok(Engine {
+            constraints: constraints.into_iter().map(Arc::from).collect(),
+        })
     }
 
     pub fn check(&self, site: &Site, req: &CheckRequest, now: Timestamp) -> Decision {

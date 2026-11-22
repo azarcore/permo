@@ -1,0 +1,510 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::path::Path;
+use std::sync::Arc;
+
+use chrono::{TimeZone, Utc};
+use permo_core::{
+    ActorId, Clock, ManualClock, PermitId, RoleId, SiteId, SpaceId, TimeWindow, Timestamp,
+};
+use permo_events::{Command, CommandEnvelope, EventBody, OutcomeDto, PackPin, dto};
+use permo_mod_permits::Transition;
+use permo_mod_zones::SiteModel;
+use permo_pack::{PackSources, read_pack_sources};
+use permo_service::{ServiceError, SiteService};
+use permo_spatial::{Aabb, Shape, Vec3};
+use permo_store::Store;
+use sqlx::PgPool;
+
+const VOCAB: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../packs/_vocabulary/hazards.toml"
+);
+const FACILITY: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../packs/facility-maintenance"
+);
+const BUILDING: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../scenarios/sites/demo-building.toml"
+);
+
+fn at(h: u32, m: u32) -> Timestamp {
+    Utc.with_ymd_and_hms(2026, 11, 23, h, m, 0).unwrap()
+}
+
+fn win(h0: u32, h1: u32) -> TimeWindow {
+    TimeWindow::new(at(h0, 0), Some(at(h1, 0))).unwrap()
+}
+
+fn clock() -> Arc<dyn Clock> {
+    Arc::new(ManualClock::new(at(6, 0)))
+}
+
+fn site() -> SiteId {
+    SiteId::new("demo")
+}
+
+fn facility() -> PackSources {
+    read_pack_sources(Path::new(FACILITY)).unwrap()
+}
+
+fn model_text() -> String {
+    std::fs::read_to_string(BUILDING).unwrap()
+}
+
+fn space(id: &str) -> Shape {
+    SiteModel::from_toml_str("site_model.toml", &model_text())
+        .unwrap()
+        .space_shape(&SpaceId::new(id))
+        .unwrap()
+        .clone()
+}
+
+fn near_plant_room() -> Shape {
+    Shape::Box(Aabb {
+        min: Vec3 {
+            x: 15.0,
+            y: 0.0,
+            z: 4.0,
+        },
+        max: Vec3 {
+            x: 16.0,
+            y: 10.0,
+            z: 8.0,
+        },
+    })
+}
+
+async fn publish(store: &Store) -> PackPin {
+    store.publish_pack(&facility(), at(6, 0)).await.unwrap()
+}
+
+async fn create_with(store: &Store, packs: Vec<PackPin>) -> Result<SiteService, ServiceError> {
+    SiteService::create(
+        store.clone(),
+        clock(),
+        site(),
+        model_text(),
+        std::fs::read_to_string(VOCAB).unwrap(),
+        packs,
+        vec![ActorId::new("root")],
+    )
+    .await
+}
+
+async fn created(store: &Store) -> SiteService {
+    let pin = publish(store).await;
+    create_with(store, vec![pin]).await.unwrap()
+}
+
+async fn open(store: &Store) -> SiteService {
+    SiteService::open(store.clone(), clock(), site())
+        .await
+        .unwrap()
+}
+
+async fn run(
+    svc: &mut SiteService,
+    actor: Option<&str>,
+    now: Timestamp,
+    command: Command,
+) -> Result<EventBody, ServiceError> {
+    svc.execute(CommandEnvelope {
+        actor: actor.map(ActorId::new),
+        now,
+        command,
+    })
+    .await
+}
+
+fn grant(actor: &str, role: &str) -> Command {
+    Command::GrantRole {
+        actor: ActorId::new(actor),
+        role: RoleId::new(role),
+    }
+}
+
+fn create_permit(id: &str, ty: &str, volume: Shape) -> Command {
+    Command::CreatePermit {
+        permit: PermitId::new(id),
+        permit_type: format!("facility-maintenance/{ty}"),
+        holder: ActorId::new("alice"),
+        volume,
+        window: win(8, 12),
+    }
+}
+
+fn transition(id: &str, t: Transition) -> Command {
+    Command::Transition {
+        permit: PermitId::new(id),
+        transition: t,
+    }
+}
+
+fn outcome(body: &EventBody) -> OutcomeDto {
+    match body {
+        EventBody::PacksActivated { outcome, .. }
+        | EventBody::RoleGranted { outcome, .. }
+        | EventBody::PermitCreated { outcome, .. }
+        | EventBody::PermitTransitioned { outcome, .. } => outcome.clone(),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+fn state(name: &str) -> OutcomeDto {
+    OutcomeDto::State { state: name.into() }
+}
+
+fn permit_state(svc: &SiteService, id: &str) -> String {
+    dto::state_name(
+        &svc.state()
+            .runtime
+            .permits
+            .get(&PermitId::new(id))
+            .unwrap()
+            .state,
+    )
+    .to_string()
+}
+
+async fn staff(svc: &mut SiteService) {
+    for (actor, role) in [
+        ("alice", "requester"),
+        ("bob", "area-authority"),
+        ("ivan", "issuer"),
+    ] {
+        let body = run(svc, Some("root"), at(7, 0), grant(actor, role))
+            .await
+            .unwrap();
+        assert_eq!(outcome(&body), OutcomeDto::Ok);
+    }
+}
+
+/// Requests, approves and issues `id` (created earlier) → Active.
+async fn issue(svc: &mut SiteService, id: &str, h: u32) {
+    run(
+        svc,
+        Some("alice"),
+        at(h, 10),
+        transition(id, Transition::Request),
+    )
+    .await
+    .unwrap();
+    run(
+        svc,
+        Some("bob"),
+        at(h, 20),
+        transition(id, Transition::Approve),
+    )
+    .await
+    .unwrap();
+    let issued = run(
+        svc,
+        Some("ivan"),
+        at(h, 30),
+        transition(id, Transition::Issue),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome(&issued), state("active"));
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn create_then_open_round_trip(pool: PgPool) {
+    let store = Store::from_pool(pool);
+    let mut svc = created(&store).await;
+    assert_eq!(svc.site(), &site());
+    assert_eq!(svc.state().seq, 1);
+    staff(&mut svc).await;
+    run(
+        &mut svc,
+        Some("alice"),
+        at(7, 5),
+        create_permit("gas", "gas-line-work", space("L2-plant-room")),
+    )
+    .await
+    .unwrap();
+    issue(&mut svc, "gas", 7).await;
+    run(
+        &mut svc,
+        Some("alice"),
+        at(8, 5),
+        create_permit("hot", "hot-work", near_plant_room()),
+    )
+    .await
+    .unwrap();
+    run(
+        &mut svc,
+        Some("alice"),
+        at(8, 10),
+        transition("hot", Transition::Request),
+    )
+    .await
+    .unwrap();
+    let blocked = run(
+        &mut svc,
+        Some("bob"),
+        at(8, 15),
+        transition("hot", Transition::Approve),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        outcome(&blocked),
+        OutcomeDto::Error {
+            error: "Blocked".into()
+        }
+    );
+
+    let (gas, hot) = (permit_state(&svc, "gas"), permit_state(&svc, "hot"));
+    let roles = svc.state().roles.clone();
+    let seq = svc.state().seq;
+    let last_now = svc.state().last_now;
+    let packs = svc.state().packs.clone();
+    assert_eq!(seq, store.head(&site()).await.unwrap().0);
+    drop(svc);
+
+    let reopened = open(&store).await;
+    assert_eq!(permit_state(&reopened, "gas"), gas);
+    assert_eq!(permit_state(&reopened, "hot"), hot);
+    assert_eq!(gas, "active");
+    assert_eq!(reopened.state().roles, roles);
+    assert_eq!(reopened.state().seq, seq);
+    assert_eq!(reopened.state().last_now, last_now);
+    assert_eq!(reopened.state().packs, packs);
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn invalid_site_not_written(pool: PgPool) {
+    let store = Store::from_pool(pool);
+    let unpublished = PackPin {
+        id: "facility-maintenance".into(),
+        version: "0.1.0".into(),
+        content_hash: "0".repeat(64),
+    };
+    let r = create_with(&store, vec![unpublished]).await;
+    assert!(r.is_err());
+    assert!(store.list_sites().await.unwrap().is_empty());
+
+    // A published pin with a site model naming another site: also unwritten.
+    let pin = publish(&store).await;
+    let r = SiteService::create(
+        store.clone(),
+        clock(),
+        SiteId::new("other"),
+        model_text(),
+        std::fs::read_to_string(VOCAB).unwrap(),
+        vec![pin],
+        vec![ActorId::new("root")],
+    )
+    .await;
+    assert!(matches!(r, Err(ServiceError::Replay(_))));
+    assert!(store.list_sites().await.unwrap().is_empty());
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn stale_service_gets_conflict_and_reloads(pool: PgPool) {
+    let store = Store::from_pool(pool);
+    drop(created(&store).await);
+    let mut a = open(&store).await;
+    let mut b = open(&store).await;
+
+    run(&mut a, Some("root"), at(7, 0), grant("alice", "requester"))
+        .await
+        .unwrap();
+    let r = run(
+        &mut b,
+        Some("root"),
+        at(7, 1),
+        grant("bob", "area-authority"),
+    )
+    .await;
+    assert!(matches!(r, Err(ServiceError::Conflict)));
+    assert_eq!(b.state().seq, a.state().seq);
+    assert!(b.state().roles.has(&ActorId::new("alice"), "requester"));
+    assert!(!b.state().roles.has(&ActorId::new("bob"), "area-authority"));
+
+    let retried = run(
+        &mut b,
+        Some("root"),
+        at(7, 1),
+        grant("bob", "area-authority"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome(&retried), OutcomeDto::Ok);
+    assert_eq!(b.state().seq, 3);
+    assert_eq!(store.head(&site()).await.unwrap().0, 3);
+    store.verify_chain(&site()).await.unwrap();
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn failed_append_leaves_state_unchanged(pool: PgPool) {
+    let store = Store::from_pool(pool.clone());
+    let mut a = created(&store).await;
+    staff(&mut a).await;
+    run(
+        &mut a,
+        Some("alice"),
+        at(7, 5),
+        create_permit("gm", "general-maintenance", space("L2-office")),
+    )
+    .await
+    .unwrap();
+    run(
+        &mut a,
+        Some("alice"),
+        at(7, 10),
+        transition("gm", Transition::Request),
+    )
+    .await
+    .unwrap();
+    let mut b = open(&store).await;
+    assert_eq!(permit_state(&b, "gm"), "requested");
+
+    // A writes first; B's approval is stale and must not show up anywhere.
+    run(&mut a, Some("root"), at(7, 15), grant("fran", "fire-watch"))
+        .await
+        .unwrap();
+    let r = run(
+        &mut b,
+        Some("bob"),
+        at(7, 20),
+        transition("gm", Transition::Approve),
+    )
+    .await;
+    assert!(matches!(r, Err(ServiceError::Conflict)));
+    assert_eq!(permit_state(&b, "gm"), "requested");
+    assert_eq!(b.state().seq, a.state().seq);
+    assert_eq!(b.state().last_now, Some(at(7, 15)));
+    let events = store.read_events(&site()).await.unwrap();
+    assert!(
+        events
+            .iter()
+            .all(|e| e.kind != "permit_transitioned" || !e.payload.contains("\"approve\""))
+    );
+
+    // A write failure other than a conflict (no reload): the in-memory state
+    // still must not get ahead of the database.
+    sqlx::query(
+        "CREATE FUNCTION fail_insert() RETURNS trigger AS $$ \
+         BEGIN RAISE EXCEPTION 'insert refused'; END $$ LANGUAGE plpgsql",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER fail_insert BEFORE INSERT ON events \
+         FOR EACH ROW EXECUTE FUNCTION fail_insert()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let seq = b.state().seq;
+    let r = run(
+        &mut b,
+        Some("bob"),
+        at(7, 20),
+        transition("gm", Transition::Approve),
+    )
+    .await;
+    assert!(matches!(r, Err(ServiceError::Store(_))));
+    assert_eq!(permit_state(&b, "gm"), "requested");
+    assert_eq!(b.state().seq, seq);
+    assert_eq!(b.state().last_now, Some(at(7, 15)));
+    assert_eq!(store.head(&site()).await.unwrap().0, seq);
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn sr_pmt_007b_activation_recorded_and_replayed(pool: PgPool) {
+    let store = Store::from_pool(pool);
+    let mut svc = created(&store).await;
+    staff(&mut svc).await;
+    for (id, ty) in [("hot", "hot-work"), ("gm", "general-maintenance")] {
+        run(
+            &mut svc,
+            Some("alice"),
+            at(7, 5),
+            create_permit(id, ty, space("L2-office")),
+        )
+        .await
+        .unwrap();
+    }
+    issue(&mut svc, "hot", 7).await;
+    issue(&mut svc, "gm", 8).await;
+    assert_eq!(permit_state(&svc, "gm"), "active");
+
+    // A stricter copy of the pack, published as 0.2.0: hot work forbids
+    // general maintenance.
+    let mut sources = facility();
+    let v1 = "version = \"0.1.0\"";
+    assert!(sources["pack.toml"].contains(v1));
+    let manifest = sources["pack.toml"].replace(v1, "version = \"0.2.0\"");
+    sources.insert("pack.toml".into(), manifest);
+    let allowed = "a = \"hot-work\"\nb = \"general-maintenance\"\nverdict = \"allowed\"";
+    let forbidden = "a = \"hot-work\"\nb = \"general-maintenance\"\nverdict = \"forbidden\"";
+    assert!(sources["matrix.toml"].contains(allowed));
+    let matrix = sources["matrix.toml"].replace(allowed, forbidden);
+    sources.insert("matrix.toml".into(), matrix);
+    let stricter = store.publish_pack(&sources, at(8, 0)).await.unwrap();
+    assert_eq!(stricter.version, "0.2.0");
+
+    let activated = run(
+        &mut svc,
+        Some("root"),
+        at(9, 0),
+        Command::ActivatePacks {
+            packs: vec![stricter.clone()],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome(&activated), OutcomeDto::Ok);
+    let EventBody::PacksActivated { rechecks, .. } = &activated else {
+        panic!("{activated:?}");
+    };
+    assert!(
+        rechecks.iter().any(|r| r.activity == "permit:gm"),
+        "{rechecks:?}"
+    );
+    assert_eq!(permit_state(&svc, "gm"), "suspended_system");
+    assert_eq!(permit_state(&svc, "hot"), "suspended_system");
+    assert_eq!(svc.state().packs, vec![stricter.clone()]);
+    let seq = svc.state().seq;
+    drop(svc);
+
+    let reopened = open(&store).await;
+    assert_eq!(permit_state(&reopened, "gm"), "suspended_system");
+    assert_eq!(permit_state(&reopened, "hot"), "suspended_system");
+    assert_eq!(reopened.state().packs, vec![stricter]);
+    assert_eq!(reopened.state().seq, seq);
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn activating_unpublished_pin_rejected_without_event(pool: PgPool) {
+    let store = Store::from_pool(pool);
+    let mut svc = created(&store).await;
+    let missing = PackPin {
+        id: "facility-maintenance".into(),
+        version: "9.9.9".into(),
+        content_hash: "0".repeat(64),
+    };
+    let r = run(
+        &mut svc,
+        Some("root"),
+        at(9, 0),
+        Command::ActivatePacks {
+            packs: vec![missing],
+        },
+    )
+    .await;
+    assert!(matches!(r, Err(ServiceError::Rejected(_))));
+    assert_eq!(svc.state().seq, 1);
+    assert_eq!(store.head(&site()).await.unwrap().0, 1);
+}

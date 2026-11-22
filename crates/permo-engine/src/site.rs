@@ -24,7 +24,7 @@ pub enum SiteError {
 /// All activities on one site, with their effect volumes and a spatial index
 /// of their reach bounds. Mutated only through `&mut self` (single writer);
 /// `activities` and `index` are kept private so they can never diverge.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Site {
     pub id: SiteId,
     pub(crate) packs: PackSet,

@@ -43,6 +43,7 @@ pub enum RuntimeError {
 }
 
 /// One site's state. All mutating methods take `&mut self` (single writer).
+#[derive(Clone)]
 pub struct SiteRuntime {
     pub site: Site,
     pub engine: Engine,

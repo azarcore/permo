@@ -60,7 +60,7 @@ impl RTreeObject for Entry {
 /// Spatial index over activity reach bounds. Queries never miss entries whose
 /// bounds touch or overlap the query; they may only over-report via the tree
 /// and are then re-filtered with exact `Aabb::intersects`.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct SpatialIndex {
     tree: RTree<Entry>,
     bounds: BTreeMap<ActivityId, Aabb>,

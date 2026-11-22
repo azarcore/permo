@@ -1,0 +1,24 @@
+[package]
+name = "permo-service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+permo-core = { path = "../permo-core" }
+permo-events = { path = "../permo-events" }
+permo-store = { path = "../permo-store" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+chrono = { workspace = true }
+sqlx = { workspace = true }
+tokio = { workspace = true }
+permo-pack = { path = "../permo-pack" }
+permo-spatial = { path = "../permo-spatial" }
+permo-mod-permits = { path = "../../modules/permo-mod-permits" }
+permo-mod-zones = { path = "../../modules/permo-mod-zones" }

@@ -1,0 +1,4 @@
+[[rule]]
+a = "c"
+b = "c"
+verdict = "allowed"

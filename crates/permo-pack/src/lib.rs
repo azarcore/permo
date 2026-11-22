@@ -10,9 +10,13 @@
 
 pub mod load;
 pub mod schema;
+pub mod set;
+pub mod validate;
 
 pub use load::{PackError, load_pack, load_vocabulary};
 pub use schema::{
     ControlDef, HazardDef, MatrixRule, MatrixVerdict, Pack, PackManifest, PermitTypeDef, RoleDef,
     TransitionName, Vocabulary, WorkTypeDef,
 };
+pub use set::{MatrixLookup, PackSet};
+pub use validate::{PackIssue, validate};

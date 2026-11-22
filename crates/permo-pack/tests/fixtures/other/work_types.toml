@@ -1,0 +1,5 @@
+[[work_type]]
+id = "c"
+name = "Work C"
+creates = ["y-hazard"]
+sensitive_to = ["x-hazard"]

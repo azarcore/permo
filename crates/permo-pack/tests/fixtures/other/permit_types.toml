@@ -1,0 +1,7 @@
+[[permit_type]]
+id = "permit-c"
+work_type = "c"
+max_duration_hours = 4
+[permit_type.approvals]
+request = ["requester"]
+approve = ["supervisor"]

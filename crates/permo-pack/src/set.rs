@@ -1,0 +1,206 @@
+//! Several packs active on one site.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use permo_core::{ControlKindId, HazardTag, PackRef, WorkTypeId};
+
+use crate::schema::{
+    ControlDef, HazardDef, MatrixRule, MatrixVerdict, Pack, PermitTypeDef, Vocabulary, WorkTypeDef,
+};
+use crate::validate::{PackIssue, pair_key, validate};
+
+/// Result of a work-type pair lookup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MatrixLookup<'a> {
+    Rule(&'a MatrixVerdict),
+    /// Work types of different packs with no cross-matrix rule.
+    CrossPackUnspecified,
+    /// Same pack but no rule (unknown work type; validated packs are complete).
+    MissingSamePack,
+}
+
+type Pair = (WorkTypeId, WorkTypeId);
+
+#[derive(Clone, Debug)]
+pub struct PackSet {
+    packs: Vec<Pack>,
+    refs: Vec<PackRef>,
+    work_types: BTreeMap<WorkTypeId, (usize, usize)>,
+    same_pack: BTreeMap<Pair, MatrixVerdict>,
+    cross: BTreeMap<Pair, MatrixVerdict>,
+}
+
+fn merge_verdict(a: &MatrixVerdict, b: &MatrixVerdict) -> MatrixVerdict {
+    match (a, b) {
+        (MatrixVerdict::Forbidden, _) | (_, MatrixVerdict::Forbidden) => MatrixVerdict::Forbidden,
+        (
+            MatrixVerdict::Conditional { controls: x },
+            MatrixVerdict::Conditional { controls: y },
+        ) => MatrixVerdict::Conditional {
+            controls: x.union(y).cloned().collect(),
+        },
+        (c @ MatrixVerdict::Conditional { .. }, _) | (_, c @ MatrixVerdict::Conditional { .. }) => {
+            c.clone()
+        }
+        _ => MatrixVerdict::Allowed,
+    }
+}
+
+impl PackSet {
+    pub fn new(
+        packs: Vec<Pack>,
+        vocab: &Vocabulary,
+        cross_matrix: Vec<MatrixRule>,
+    ) -> Result<PackSet, Vec<PackIssue>> {
+        let mut issues = Vec::new();
+        let mut ids = BTreeSet::new();
+        for p in &packs {
+            if let Err(mut i) = validate(p, vocab) {
+                for issue in &mut i {
+                    issue.file = format!("{}/{}", p.manifest.id, issue.file);
+                }
+                issues.append(&mut i);
+            }
+            if !ids.insert(p.manifest.id.as_str()) {
+                issues.push(PackIssue::new(
+                    "pack.toml",
+                    format!("duplicate pack id {:?}", p.manifest.id),
+                ));
+            }
+        }
+
+        let mut work_types = BTreeMap::new();
+        let mut same_pack = BTreeMap::new();
+        for (pi, p) in packs.iter().enumerate() {
+            for (wi, w) in p.work_types.iter().enumerate() {
+                work_types.entry(w.id.clone()).or_insert((pi, wi));
+            }
+            for r in &p.matrix {
+                same_pack
+                    .entry(pair_key(&r.a, &r.b))
+                    .or_insert_with(|| r.verdict.clone());
+            }
+        }
+
+        let mut cross = BTreeMap::new();
+        for r in cross_matrix {
+            let ctx = format!("cross rule ({}, {})", r.a.as_str(), r.b.as_str());
+            let pa = work_types.get(&r.a).map(|(pi, _)| *pi);
+            let pb = work_types.get(&r.b).map(|(pi, _)| *pi);
+            match (pa, pb) {
+                (Some(x), Some(y)) if x != y => {}
+                (Some(_), Some(_)) => {
+                    issues.push(PackIssue::new(
+                        "cross_matrix",
+                        format!("{ctx}: work types must belong to different packs"),
+                    ));
+                    continue;
+                }
+                _ => {
+                    issues.push(PackIssue::new(
+                        "cross_matrix",
+                        format!("{ctx}: unknown work type"),
+                    ));
+                    continue;
+                }
+            }
+            if cross.insert(pair_key(&r.a, &r.b), r.verdict).is_some() {
+                issues.push(PackIssue::new(
+                    "cross_matrix",
+                    format!("{ctx}: duplicate rule for this pair"),
+                ));
+            }
+        }
+
+        if issues.is_empty() {
+            let refs = packs
+                .iter()
+                .map(|p| PackRef {
+                    id: p.manifest.id.clone(),
+                    version: p.manifest.version.clone(),
+                })
+                .collect();
+            Ok(PackSet {
+                packs,
+                refs,
+                work_types,
+                same_pack,
+                cross,
+            })
+        } else {
+            Err(issues)
+        }
+    }
+
+    pub fn work_type(&self, id: &WorkTypeId) -> Option<&WorkTypeDef> {
+        let (pi, wi) = self.work_types.get(id)?;
+        self.packs.get(*pi)?.work_types.get(*wi)
+    }
+
+    /// Merged definition across packs: component-wise max reach, most
+    /// restrictive verdict (Conditional controls unioned).
+    pub fn hazard(&self, tag: &HazardTag) -> Option<HazardDef> {
+        let mut out: Option<HazardDef> = None;
+        for h in self
+            .packs
+            .iter()
+            .flat_map(|p| p.hazards.iter())
+            .filter(|h| &h.tag == tag)
+        {
+            out = Some(match out {
+                None => h.clone(),
+                Some(m) => {
+                    let mut reach = m.reach;
+                    reach.horizontal = reach.horizontal.max(h.reach.horizontal);
+                    reach.up = reach.up.max(h.reach.up);
+                    reach.down = reach.down.max(h.reach.down);
+                    reach.floors_up = reach.floors_up.max(h.reach.floors_up);
+                    reach.floors_down = reach.floors_down.max(h.reach.floors_down);
+                    HazardDef {
+                        tag: m.tag,
+                        reach,
+                        verdict: merge_verdict(&m.verdict, &h.verdict),
+                    }
+                }
+            });
+        }
+        out
+    }
+
+    pub fn matrix(&self, a: &WorkTypeId, b: &WorkTypeId) -> MatrixLookup<'_> {
+        let key = pair_key(a, b);
+        let same = matches!((a.pack(), b.pack()), (Some(x), Some(y)) if x == y);
+        if same {
+            match self.same_pack.get(&key) {
+                Some(v) => MatrixLookup::Rule(v),
+                None => MatrixLookup::MissingSamePack,
+            }
+        } else {
+            match self.cross.get(&key) {
+                Some(v) => MatrixLookup::Rule(v),
+                None => MatrixLookup::CrossPackUnspecified,
+            }
+        }
+    }
+
+    /// First definition in pack order wins when several packs define a kind.
+    pub fn control(&self, kind: &ControlKindId) -> Option<&ControlDef> {
+        self.packs
+            .iter()
+            .flat_map(|p| p.controls.iter())
+            .find(|c| &c.kind == kind)
+    }
+
+    /// `id` is namespaced: `"<pack-id>/<permit-type-id>"`.
+    pub fn permit_type(&self, id: &str) -> Option<(&PackRef, &PermitTypeDef)> {
+        let (pack_id, local) = id.split_once('/')?;
+        let idx = self.packs.iter().position(|p| p.manifest.id == pack_id)?;
+        let pack = self.packs.get(idx)?;
+        let pt = pack.permit_types.iter().find(|p| p.id == local)?;
+        self.refs.get(idx).map(|r| (r, pt))
+    }
+
+    pub fn refs(&self) -> Vec<PackRef> {
+        self.refs.clone()
+    }
+}

@@ -26,11 +26,7 @@ fn all_shipped_scenarios_pass() {
         })
         .collect();
     files.sort();
-    assert_eq!(
-        files.len(),
-        8,
-        "expected eight passing scenarios: {files:?}"
-    );
+    assert_eq!(files.len(), 9, "expected nine passing scenarios: {files:?}");
     for f in files {
         let report = run_scenario(&f).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
         let failures: Vec<_> = report.steps.iter().filter(|s| !s.ok).collect();
@@ -114,7 +110,7 @@ async fn sr_aud_005_all_scenarios_record_and_replay(pool: sqlx::PgPool) {
     let store = permo_store::Store::from_pool(pool);
     store.migrate().await.unwrap();
     let files = passing_scenarios();
-    assert_eq!(files.len(), 8, "{files:?}");
+    assert_eq!(files.len(), 9, "{files:?}");
     for f in files {
         let report = permo_cli::scenario::run_scenario_recorded(&f, &store)
             .await

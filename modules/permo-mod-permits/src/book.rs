@@ -12,7 +12,8 @@ use permo_pack::PackSet;
 use permo_spatial::Shape;
 
 use crate::model::{
-    ActorContext, AttachedControl, Permit, PermitError, PermitState, Signature, Transition,
+    ActorContext, AttachedControl, PendingHandover, Permit, PermitError, PermitState, Signature,
+    Transition,
 };
 
 /// All permits of one site, keyed by id.
@@ -32,9 +33,16 @@ fn is_valid(state: &PermitState, t: &Transition) -> bool {
             | (S::Approved { .. }, T::Issue | T::Cancel)
             | (
                 S::Active,
-                T::Suspend { .. } | T::Complete | T::Handover { .. }
+                T::Suspend { .. }
+                    | T::Complete
+                    | T::Handover { .. }
+                    | T::AcceptHandover
+                    | T::WithdrawHandover
             )
-            | (S::Suspended { .. }, T::Resume | T::Handover { .. })
+            | (
+                S::Suspended { .. },
+                T::Resume | T::Handover { .. } | T::AcceptHandover | T::WithdrawHandover
+            )
             | (S::AwaitingClose | S::Expired, T::Close)
     )
 }
@@ -153,6 +161,7 @@ impl PermitBook {
             volume,
             window,
             holder,
+            pending_handover: None,
             state: PermitState::Draft,
             pack: pack.clone(),
             controls: Vec::new(),
@@ -186,10 +195,31 @@ impl PermitBook {
         };
         let ended =
             matches!(t, Transition::Issue | Transition::Resume) && permit.window.has_ended_at(now);
-        if ended || !is_valid(&permit.state, &t) {
+        // An offer needs none pending; accept and withdraw need one.
+        let pending_ok = match t {
+            Transition::Handover { .. } => permit.pending_handover.is_none(),
+            Transition::AcceptHandover | Transition::WithdrawHandover => {
+                permit.pending_handover.is_some()
+            }
+            _ => true,
+        };
+        if ended || !pending_ok || !is_valid(&permit.state, &t) {
             return Err(PermitError::InvalidTransition {
                 from: permit.state.name().to_string(),
                 transition: name,
+            });
+        }
+
+        // Only the offered actor may accept and only the holder may withdraw
+        // (the role was checked above; `needed` is empty: it is identity).
+        let wrong_party = match (&t, &permit.pending_handover) {
+            (Transition::AcceptHandover, Some(p)) => p.to != actor.id,
+            (Transition::WithdrawHandover, Some(_)) => permit.holder != actor.id,
+            _ => false,
+        };
+        if wrong_party {
+            return Err(PermitError::Forbidden {
+                needed: BTreeSet::new(),
             });
         }
 
@@ -217,7 +247,21 @@ impl PermitBook {
                 PermitState::AwaitingClose
             }
             Transition::Handover { to } => {
-                permit.holder = to;
+                permit.pending_handover = Some(PendingHandover {
+                    to,
+                    offered_by: actor.id.clone(),
+                    offered_at: now,
+                });
+                permit.state.clone()
+            }
+            Transition::AcceptHandover => {
+                if let Some(p) = permit.pending_handover.take() {
+                    permit.holder = p.to;
+                }
+                permit.state.clone()
+            }
+            Transition::WithdrawHandover => {
+                permit.pending_handover = None;
                 permit.state.clone()
             }
             Transition::Approve => {

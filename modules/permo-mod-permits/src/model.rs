@@ -54,12 +54,21 @@ pub enum Transition {
     Approve,
     Reject,
     Issue,
-    Suspend { reason: String },
+    Suspend {
+        reason: String,
+    },
     Resume,
     Complete,
     Close,
     Cancel,
-    Handover { to: ActorId },
+    /// Offers the permit to `to`; nothing moves until `AcceptHandover`.
+    Handover {
+        to: ActorId,
+    },
+    /// By the offered actor: becomes the holder.
+    AcceptHandover,
+    /// By the holder: cancels the pending offer.
+    WithdrawHandover,
 }
 
 impl Transition {
@@ -75,6 +84,8 @@ impl Transition {
             Transition::Close => TransitionName::Close,
             Transition::Cancel => TransitionName::Cancel,
             Transition::Handover { .. } => TransitionName::Handover,
+            Transition::AcceptHandover => TransitionName::AcceptHandover,
+            Transition::WithdrawHandover => TransitionName::WithdrawHandover,
         }
     }
 }
@@ -112,6 +123,14 @@ pub struct Signature {
     pub at: Timestamp,
 }
 
+/// An offer to hand the permit to `to`, awaiting their acceptance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingHandover {
+    pub to: ActorId,
+    pub offered_by: ActorId,
+    pub offered_at: Timestamp,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Permit {
     pub id: PermitId,
@@ -121,6 +140,7 @@ pub struct Permit {
     pub volume: Shape,
     pub window: TimeWindow,
     pub holder: ActorId,
+    pub pending_handover: Option<PendingHandover>,
     pub state: PermitState,
     pub pack: PackRef,
     pub controls: Vec<AttachedControl>,

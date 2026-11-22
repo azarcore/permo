@@ -156,6 +156,26 @@ fn all_bodies() -> Vec<EventBody> {
             signature: Some(signature()),
         },
         EventBody::PermitTransitioned {
+            by: "ivan".into(),
+            permit: "p1".into(),
+            transition: TransitionDto::AcceptHandover,
+            now,
+            outcome: ok(),
+            decision: None,
+            rechecks: vec![],
+            signature: Some(signature()),
+        },
+        EventBody::PermitTransitioned {
+            by: "alice".into(),
+            permit: "p1".into(),
+            transition: TransitionDto::WithdrawHandover,
+            now,
+            outcome: ok(),
+            decision: None,
+            rechecks: vec![],
+            signature: Some(signature()),
+        },
+        EventBody::PermitTransitioned {
             by: "alice".into(),
             permit: "p1".into(),
             transition: TransitionDto::Suspend {

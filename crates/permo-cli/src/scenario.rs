@@ -143,7 +143,7 @@ struct Step {
     state: Option<String>,
     /// Reason recorded by a `suspend` transition.
     reason: Option<String>,
-    /// New holder for a `handover` transition.
+    /// Offered holder for a `handover` transition (accepted by `accept_handover`).
     handover_to: Option<String>,
     expect: Option<String>,
     expect_reason: Option<String>,
@@ -620,6 +620,8 @@ impl<E: Executor> Runner<'_, E> {
             "handover" => Transition::Handover {
                 to: ActorId::new(need(index, "handover_to", step.handover_to.as_ref())?.as_str()),
             },
+            "accept_handover" => Transition::AcceptHandover,
+            "withdraw_handover" => Transition::WithdrawHandover,
             other => return Err(invalid(index, format!("unknown transition {other:?}"))),
         })
     }

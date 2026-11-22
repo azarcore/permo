@@ -1,0 +1,105 @@
+# SR-PMT-008: a handover needs both parties — the holder offers, the new
+# holder accepts. The offer alone moves nothing; a withdrawn offer is gone.
+[scenario]
+name = "handover needs both parties"
+site = "sites/demo-building.toml"
+packs = ["../packs/facility-maintenance"]
+vocabulary = "../packs/_vocabulary/hazards.toml"
+start = "2026-11-23T07:00:00Z"
+
+[[actor]]
+id = "alice"
+roles = ["requester"]
+
+[[actor]]
+id = "carol"
+roles = ["requester"]
+
+[[actor]]
+id = "bob"
+roles = ["area-authority"]
+
+[[actor]]
+id = "ivan"
+roles = ["issuer"]
+
+[[step]]
+action = "create_permit"
+permit = "HOT"
+permit_type = "facility-maintenance/hot-work"
+holder = "alice"
+space = "L2-office"
+from = "2026-11-23T08:00:00Z"
+to = "2026-11-23T16:00:00Z"
+
+[[step]]
+action = "transition"
+permit = "HOT"
+transition = "request"
+actor = "alice"
+
+[[step]]
+action = "transition"
+permit = "HOT"
+transition = "approve"
+actor = "bob"
+
+[[step]]
+at = "2026-11-23T08:00:00Z"
+action = "transition"
+permit = "HOT"
+transition = "issue"
+actor = "ivan"
+expect = "active"
+
+[[step]]
+at = "2026-11-23T09:00:00Z"
+action = "transition"
+permit = "HOT"
+transition = "handover"
+handover_to = "carol"
+actor = "alice"
+expect = "active"
+
+# Only the offered actor can accept.
+[[step]]
+at = "2026-11-23T09:01:00Z"
+action = "transition"
+permit = "HOT"
+transition = "accept_handover"
+actor = "alice"
+expect = "error:Forbidden"
+
+# Offer withdrawn, then offered again and accepted.
+[[step]]
+at = "2026-11-23T09:02:00Z"
+action = "transition"
+permit = "HOT"
+transition = "withdraw_handover"
+actor = "alice"
+expect = "active"
+
+[[step]]
+at = "2026-11-23T09:03:00Z"
+action = "transition"
+permit = "HOT"
+transition = "accept_handover"
+actor = "carol"
+expect = "error:InvalidTransition"
+
+[[step]]
+at = "2026-11-23T09:04:00Z"
+action = "transition"
+permit = "HOT"
+transition = "handover"
+handover_to = "carol"
+actor = "alice"
+expect = "active"
+
+[[step]]
+at = "2026-11-23T09:05:00Z"
+action = "transition"
+permit = "HOT"
+transition = "accept_handover"
+actor = "carol"
+expect = "active"

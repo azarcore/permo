@@ -15,7 +15,7 @@ use permo_core::{
 use permo_engine::{CheckRequest, Engine, Site};
 use permo_mod_conflicts::ConflictsModule;
 use permo_mod_permits::{
-    ActorContext, PermitBook, PermitError, PermitState, PermitsModule, Transition,
+    ActorContext, PendingHandover, PermitBook, PermitError, PermitState, PermitsModule, Transition,
 };
 use permo_mod_zones::{SiteModel, closure_activity, load_site_model};
 use permo_module::{Module, ModuleRegistry};
@@ -85,6 +85,9 @@ fn actor(id: &str, role: &str) -> ActorContext {
 
 fn alice() -> ActorContext {
     actor("alice", "requester")
+}
+fn carol() -> ActorContext {
+    actor("carol", "requester")
 }
 fn bob() -> ActorContext {
     actor("bob", "area-authority")
@@ -190,6 +193,14 @@ fn transition_names() {
         }
         .name(),
         TransitionName::Handover
+    );
+    assert_eq!(
+        Transition::AcceptHandover.name(),
+        TransitionName::AcceptHandover
+    );
+    assert_eq!(
+        Transition::WithdrawHandover.name(),
+        TransitionName::WithdrawHandover
     );
 }
 
@@ -708,6 +719,130 @@ fn window_longer_than_max_rejected() {
         .unwrap();
 }
 
+fn offer(w: &mut World, permit: &str, to: &str, now: Timestamp) {
+    go(
+        w,
+        &alice(),
+        permit,
+        Transition::Handover {
+            to: ActorId::new(to),
+        },
+        now,
+    )
+    .unwrap();
+}
+
+fn active_permit(w: &mut World, id: &str) {
+    let office = space(w, "L2-office");
+    approved(w, id, "hot-work", office, win(8, 12));
+    go(w, &ivan(), id, Transition::Issue, at(8, 0)).unwrap();
+}
+
+#[test]
+fn sr_pmt_008_handover_needs_both_parties() {
+    let mut w = world();
+    active_permit(&mut w, "p1");
+    offer(&mut w, "p1", "carol", at(9, 0));
+    // The offer alone moves nothing and is recorded.
+    let p = w.book.get(&pid("p1")).unwrap();
+    assert_eq!(p.holder, ActorId::new("alice"));
+    assert_eq!(
+        p.pending_handover,
+        Some(PendingHandover {
+            to: ActorId::new("carol"),
+            offered_by: ActorId::new("alice"),
+            offered_at: at(9, 0),
+        })
+    );
+    // Neither the holder nor anyone else but `to` can accept.
+    let other = actor("dave", "requester");
+    for who in [alice(), other] {
+        let err = go(&mut w, &who, "p1", Transition::AcceptHandover, at(9, 1)).unwrap_err();
+        assert!(matches!(err, PermitError::Forbidden { .. }), "{err:?}");
+    }
+    // `to` without the accept role cannot either.
+    let no_role = actor("carol", "fire-watch");
+    let err = go(&mut w, &no_role, "p1", Transition::AcceptHandover, at(9, 1)).unwrap_err();
+    assert!(matches!(err, PermitError::Forbidden { .. }), "{err:?}");
+    let p = w.book.get(&pid("p1")).unwrap();
+    assert_eq!(p.holder, ActorId::new("alice"));
+    assert!(p.pending_handover.is_some());
+    // `to` accepts: the holder moves and the offer clears.
+    go(&mut w, &carol(), "p1", Transition::AcceptHandover, at(9, 2)).unwrap();
+    let p = w.book.get(&pid("p1")).unwrap();
+    assert_eq!(p.holder, ActorId::new("carol"));
+    assert_eq!(p.pending_handover, None);
+    assert_eq!(p.state, PermitState::Active);
+    // Nothing left to accept or withdraw.
+    for t in [Transition::AcceptHandover, Transition::WithdrawHandover] {
+        let err = go(&mut w, &carol(), "p1", t, at(9, 3)).unwrap_err();
+        assert!(
+            matches!(err, PermitError::InvalidTransition { .. }),
+            "{err:?}"
+        );
+    }
+}
+
+#[test]
+fn withdraw_clears_offer() {
+    let mut w = world();
+    active_permit(&mut w, "p1");
+    offer(&mut w, "p1", "carol", at(9, 0));
+    // Not the holder: refused, offer stays.
+    let err = go(
+        &mut w,
+        &carol(),
+        "p1",
+        Transition::WithdrawHandover,
+        at(9, 1),
+    )
+    .unwrap_err();
+    assert!(matches!(err, PermitError::Forbidden { .. }), "{err:?}");
+    assert!(w.book.get(&pid("p1")).unwrap().pending_handover.is_some());
+    go(
+        &mut w,
+        &alice(),
+        "p1",
+        Transition::WithdrawHandover,
+        at(9, 2),
+    )
+    .unwrap();
+    let p = w.book.get(&pid("p1")).unwrap();
+    assert_eq!(p.pending_handover, None);
+    assert_eq!(p.holder, ActorId::new("alice"));
+    let err = go(&mut w, &carol(), "p1", Transition::AcceptHandover, at(9, 3)).unwrap_err();
+    assert!(
+        matches!(err, PermitError::InvalidTransition { .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn double_offer_rejected() {
+    let mut w = world();
+    active_permit(&mut w, "p1");
+    offer(&mut w, "p1", "carol", at(9, 0));
+    let err = go(
+        &mut w,
+        &alice(),
+        "p1",
+        Transition::Handover {
+            to: ActorId::new("dave"),
+        },
+        at(9, 1),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, PermitError::InvalidTransition { .. }),
+        "{err:?}"
+    );
+    let p = w.book.get(&pid("p1")).unwrap();
+    assert_eq!(
+        p.pending_handover.as_ref().unwrap().to,
+        ActorId::new("carol")
+    );
+}
+
 #[test]
 fn cancel_reject_suspend_and_handover() {
     let mut w = world();
@@ -737,24 +872,14 @@ fn cancel_reject_suspend_and_handover() {
 
     approved(&mut w, "p1", "hot-work", office, win(8, 12));
     go(&mut w, &ivan(), "p1", Transition::Issue, at(8, 0)).unwrap();
-    assert_eq!(
-        go(
-            &mut w,
-            &alice(),
-            "p1",
-            Transition::Handover {
-                to: ActorId::new("carol")
-            },
-            at(9, 0)
-        )
-        .unwrap(),
-        PermitState::Active
-    );
+    offer(&mut w, "p1", "carol", at(9, 0));
+    go(&mut w, &carol(), "p1", Transition::AcceptHandover, at(9, 5)).unwrap();
     let p = w.book.get(&pid("p1")).unwrap();
     assert_eq!(p.holder, ActorId::new("carol"));
+    assert_eq!(p.state, PermitState::Active);
     assert_eq!(
         p.signatures.last().unwrap().transition,
-        TransitionName::Handover
+        TransitionName::AcceptHandover
     );
 
     assert_eq!(

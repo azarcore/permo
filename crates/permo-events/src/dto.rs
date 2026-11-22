@@ -92,6 +92,8 @@ pub enum TransitionDto {
     Close,
     Cancel,
     Handover { to: String },
+    AcceptHandover,
+    WithdrawHandover,
 }
 
 impl From<&Transition> for TransitionDto {
@@ -111,6 +113,8 @@ impl From<&Transition> for TransitionDto {
             Transition::Handover { to } => TransitionDto::Handover {
                 to: to.as_str().to_string(),
             },
+            Transition::AcceptHandover => TransitionDto::AcceptHandover,
+            Transition::WithdrawHandover => TransitionDto::WithdrawHandover,
         }
     }
 }
@@ -132,6 +136,8 @@ impl From<&TransitionDto> for Transition {
             TransitionDto::Handover { to } => Transition::Handover {
                 to: ActorId::new(to.clone()),
             },
+            TransitionDto::AcceptHandover => Transition::AcceptHandover,
+            TransitionDto::WithdrawHandover => Transition::WithdrawHandover,
         }
     }
 }

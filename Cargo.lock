@@ -381,6 +381,18 @@ dependencies = [
 [[package]]
 name = "permo-mod-permits"
 version = "0.1.0"
+dependencies = [
+ "chrono",
+ "permo-core",
+ "permo-engine",
+ "permo-mod-conflicts",
+ "permo-mod-zones",
+ "permo-module",
+ "permo-pack",
+ "permo-spatial",
+ "semver",
+ "thiserror",
+]
 
 [[package]]
 name = "permo-mod-zones"

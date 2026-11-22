@@ -1,0 +1,759 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use chrono::{TimeZone, Utc};
+use permo_core::{
+    ActivityId, ActorId, ControlKindId, ModuleId, PermitId, RoleId, SiteId, SpaceId, TimeWindow,
+    Timestamp, Verdict, WorkTypeId,
+};
+use permo_engine::{CheckRequest, Engine, Site};
+use permo_mod_conflicts::ConflictsModule;
+use permo_mod_permits::{
+    ActorContext, PermitBook, PermitError, PermitState, PermitsModule, Transition,
+};
+use permo_mod_zones::{SiteModel, closure_activity, load_site_model};
+use permo_module::{Module, ModuleRegistry};
+use permo_pack::{PackSet, TransitionName, load_pack, load_vocabulary};
+use permo_spatial::{Aabb, Shape, Vec3};
+
+const VOCAB: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../packs/_vocabulary/hazards.toml"
+);
+const FACILITY: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../packs/facility-maintenance"
+);
+const BUILDING: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../scenarios/sites/demo-building.toml"
+);
+
+const HOT: &str = "facility-maintenance/hot-work";
+const GAS: &str = "facility-maintenance/gas-line-work";
+
+struct World {
+    site: Site,
+    engine: Engine,
+    book: PermitBook,
+    model: SiteModel,
+}
+
+fn world() -> World {
+    let vocab = load_vocabulary(Path::new(VOCAB)).unwrap();
+    let packs = PackSet::new(
+        vec![load_pack(Path::new(FACILITY)).unwrap()],
+        &vocab,
+        vec![],
+    )
+    .unwrap();
+    let model = load_site_model(Path::new(BUILDING)).unwrap();
+    let modules: Vec<Box<dyn Module>> = vec![Box::new(ConflictsModule), Box::new(PermitsModule)];
+    let engine = ModuleRegistry::new(modules)
+        .unwrap()
+        .build_engine(&packs)
+        .unwrap();
+    let site = Site::new(SiteId::new("demo"), packs, model.levels().unwrap());
+    World {
+        site,
+        engine,
+        book: PermitBook::new(),
+        model,
+    }
+}
+
+fn at(h: u32, m: u32) -> Timestamp {
+    Utc.with_ymd_and_hms(2026, 11, 23, h, m, 0).unwrap()
+}
+
+fn win(h0: u32, h1: u32) -> TimeWindow {
+    TimeWindow::new(at(h0, 0), Some(at(h1, 0))).unwrap()
+}
+
+fn actor(id: &str, role: &str) -> ActorContext {
+    ActorContext {
+        id: ActorId::new(id),
+        roles: BTreeSet::from([RoleId::new(role)]),
+    }
+}
+
+fn alice() -> ActorContext {
+    actor("alice", "requester")
+}
+fn bob() -> ActorContext {
+    actor("bob", "area-authority")
+}
+fn ivan() -> ActorContext {
+    actor("ivan", "issuer")
+}
+fn fran() -> ActorContext {
+    actor("fran", "fire-watch")
+}
+
+fn pid(s: &str) -> PermitId {
+    PermitId::new(s)
+}
+
+fn activity_id(s: &str) -> ActivityId {
+    ActivityId::new(format!("permit:{s}"))
+}
+
+fn space(w: &World, id: &str) -> Shape {
+    w.model.space_shape(&SpaceId::new(id)).unwrap().clone()
+}
+
+/// A slab of L2 at x 15..16 — 5 m east of the L2 plant room (x 0..10).
+fn near_plant_room() -> Shape {
+    Shape::Box(Aabb {
+        min: Vec3 {
+            x: 15.0,
+            y: 0.0,
+            z: 4.0,
+        },
+        max: Vec3 {
+            x: 16.0,
+            y: 10.0,
+            z: 8.0,
+        },
+    })
+}
+
+fn create(w: &mut World, id: &str, ty: &str, volume: Shape, window: TimeWindow) {
+    w.book
+        .create(
+            &w.site,
+            pid(id),
+            &format!("facility-maintenance/{ty}"),
+            ActorId::new("alice"),
+            volume,
+            window,
+        )
+        .unwrap();
+}
+
+fn go(
+    w: &mut World,
+    who: &ActorContext,
+    id: &str,
+    t: Transition,
+    now: Timestamp,
+) -> Result<PermitState, PermitError> {
+    w.book
+        .transition(&mut w.site, &w.engine, who, &pid(id), t, now)
+        .map(|s| {
+            assert_eq!(w.book.get(&pid(id)).unwrap().state, s);
+            s
+        })
+}
+
+/// Creates, requests and approves a permit (must succeed).
+fn approved(w: &mut World, id: &str, ty: &str, volume: Shape, window: TimeWindow) {
+    create(w, id, ty, volume, window);
+    go(w, &alice(), id, Transition::Request, at(7, 0)).unwrap();
+    let s = go(w, &bob(), id, Transition::Approve, at(7, 30)).unwrap();
+    assert_eq!(s, PermitState::Approved { blocked: false });
+}
+
+fn state(w: &World, id: &str) -> PermitState {
+    w.book.get(&pid(id)).unwrap().state.clone()
+}
+
+#[test]
+fn module_manifest() {
+    let m = PermitsModule.manifest();
+    assert_eq!(m.id, ModuleId::new("permits"));
+    assert_eq!(m.version, semver::Version::new(0, 1, 0));
+    assert_eq!(m.depends_on.len(), 1);
+    let (dep, req) = &m.depends_on[0];
+    assert_eq!(dep, &ModuleId::new("conflicts"));
+    assert_eq!(req, &semver::VersionReq::parse("^0.1").unwrap());
+    let w = world();
+    assert!(PermitsModule.constraints(w.site.packs()).is_empty());
+}
+
+#[test]
+fn transition_names() {
+    assert_eq!(Transition::Request.name(), TransitionName::Request);
+    assert_eq!(
+        Transition::Suspend { reason: "x".into() }.name(),
+        TransitionName::Suspend
+    );
+    assert_eq!(
+        Transition::Handover {
+            to: ActorId::new("x")
+        }
+        .name(),
+        TransitionName::Handover
+    );
+}
+
+#[test]
+fn happy_path_to_closed() {
+    let mut w = world();
+    let office = space(&w, "L2-office");
+    create(&mut w, "p1", "hot-work", office.clone(), win(8, 12));
+    assert_eq!(state(&w, "p1"), PermitState::Draft);
+    let p = w.book.get(&pid("p1")).unwrap();
+    assert_eq!(p.work_type, WorkTypeId::new(HOT));
+    assert_eq!(p.holder, ActorId::new("alice"));
+    assert!(w.site.activity(&activity_id("p1")).is_none());
+
+    assert_eq!(
+        go(&mut w, &alice(), "p1", Transition::Request, at(7, 0)).unwrap(),
+        PermitState::Requested
+    );
+    assert!(w.site.activity(&activity_id("p1")).is_none());
+
+    assert_eq!(
+        go(&mut w, &bob(), "p1", Transition::Approve, at(7, 30)).unwrap(),
+        PermitState::Approved { blocked: false }
+    );
+    let a = &w.site.activity(&activity_id("p1")).unwrap().activity;
+    assert_eq!(a.label, "p1");
+    assert_eq!(a.work_type, Some(WorkTypeId::new(HOT)));
+    assert_eq!(a.volume, office);
+    assert_eq!(a.window, win(8, 12));
+    assert_eq!(a.source, ModuleId::new("permits"));
+    assert!(a.gated);
+    let wt = w.site.packs().work_type(&WorkTypeId::new(HOT)).unwrap();
+    assert_eq!(a.creates, wt.creates);
+    assert_eq!(a.sensitive_to, wt.sensitive_to);
+    let decision = w.book.get(&pid("p1")).unwrap().last_decision.clone();
+    assert_eq!(decision.unwrap().verdict, Verdict::Green);
+
+    assert_eq!(
+        go(&mut w, &ivan(), "p1", Transition::Issue, at(8, 0)).unwrap(),
+        PermitState::Active
+    );
+    assert_eq!(
+        go(&mut w, &alice(), "p1", Transition::Complete, at(11, 0)).unwrap(),
+        PermitState::AwaitingClose
+    );
+    // Still reserves its space, open-ended, until closed (spec §7.5).
+    let a = &w.site.activity(&activity_id("p1")).unwrap().activity;
+    assert_eq!(a.window.end, None);
+    assert_eq!(
+        go(&mut w, &bob(), "p1", Transition::Close, at(11, 30)).unwrap(),
+        PermitState::Closed
+    );
+    assert!(w.site.activity(&activity_id("p1")).is_none());
+
+    let p = w.book.get(&pid("p1")).unwrap();
+    let sigs: Vec<(String, String, TransitionName, Timestamp)> = p
+        .signatures
+        .iter()
+        .map(|s| (s.actor.to_string(), s.role.to_string(), s.transition, s.at))
+        .collect();
+    assert_eq!(
+        sigs,
+        vec![
+            (
+                "alice".into(),
+                "requester".into(),
+                TransitionName::Request,
+                at(7, 0)
+            ),
+            (
+                "bob".into(),
+                "area-authority".into(),
+                TransitionName::Approve,
+                at(7, 30)
+            ),
+            (
+                "ivan".into(),
+                "issuer".into(),
+                TransitionName::Issue,
+                at(8, 0)
+            ),
+            (
+                "alice".into(),
+                "requester".into(),
+                TransitionName::Complete,
+                at(11, 0)
+            ),
+            (
+                "bob".into(),
+                "area-authority".into(),
+                TransitionName::Close,
+                at(11, 30)
+            ),
+        ]
+    );
+}
+
+#[test]
+fn sr_pmt_001_wrong_role_forbidden() {
+    let mut w = world();
+    let office = space(&w, "L2-office");
+    create(&mut w, "p1", "hot-work", office, win(8, 12));
+    go(&mut w, &alice(), "p1", Transition::Request, at(7, 0)).unwrap();
+    let err = go(&mut w, &alice(), "p1", Transition::Approve, at(7, 30)).unwrap_err();
+    assert_eq!(
+        err,
+        PermitError::Forbidden {
+            needed: BTreeSet::from([RoleId::new("area-authority")])
+        }
+    );
+    assert_eq!(state(&w, "p1"), PermitState::Requested);
+    assert!(w.site.activity(&activity_id("p1")).is_none());
+    assert_eq!(w.book.get(&pid("p1")).unwrap().signatures.len(), 1);
+}
+
+#[test]
+fn role_check_precedes_transition_validity() {
+    let mut w = world();
+    let office = space(&w, "L2-office");
+    create(&mut w, "p1", "hot-work", office, win(8, 12));
+    // Issue from Draft is invalid, but the wrong role is reported first.
+    let err = go(&mut w, &alice(), "p1", Transition::Issue, at(7, 0)).unwrap_err();
+    assert!(matches!(err, PermitError::Forbidden { .. }), "{err:?}");
+    let err = go(&mut w, &ivan(), "p1", Transition::Issue, at(7, 0)).unwrap_err();
+    assert_eq!(
+        err,
+        PermitError::InvalidTransition {
+            from: "Draft".into(),
+            transition: TransitionName::Issue
+        }
+    );
+}
+
+#[test]
+fn unknown_permit_and_type() {
+    let mut w = world();
+    let office = space(&w, "L2-office");
+    let err = go(&mut w, &alice(), "nope", Transition::Request, at(7, 0)).unwrap_err();
+    assert_eq!(err, PermitError::UnknownPermit);
+    let err = w
+        .book
+        .create(
+            &w.site,
+            pid("p1"),
+            "facility-maintenance/no-such-type",
+            ActorId::new("alice"),
+            office,
+            win(8, 12),
+        )
+        .unwrap_err();
+    assert_eq!(err, PermitError::UnknownPermitType);
+}
+
+#[test]
+fn sr_pmt_002_conflicting_approval_blocked() {
+    let mut w = world();
+    let plant = space(&w, "L2-plant-room");
+    approved(&mut w, "gas", "gas-line-work", plant, win(8, 12));
+    create(&mut w, "hot", "hot-work", near_plant_room(), win(8, 12));
+    go(&mut w, &alice(), "hot", Transition::Request, at(7, 0)).unwrap();
+    let err = go(&mut w, &bob(), "hot", Transition::Approve, at(7, 45)).unwrap_err();
+    let PermitError::Blocked(d) = err else {
+        panic!("expected Blocked, got {err:?}");
+    };
+    assert!(d.verdict.is_red(), "{d:?}");
+    assert_eq!(state(&w, "hot"), PermitState::Requested);
+    assert!(w.site.activity(&activity_id("hot")).is_none());
+}
+
+#[test]
+fn sr_pmt_003_second_of_two_conflicting_requests_blocked() {
+    let mut w = world();
+    let plant = space(&w, "L2-plant-room");
+    create(&mut w, "gas", "gas-line-work", plant, win(8, 12));
+    create(&mut w, "hot", "hot-work", near_plant_room(), win(8, 12));
+    go(&mut w, &alice(), "gas", Transition::Request, at(7, 0)).unwrap();
+    go(&mut w, &alice(), "hot", Transition::Request, at(7, 0)).unwrap();
+    // Requested permits do not reserve space: the first approval is green.
+    assert_eq!(
+        go(&mut w, &bob(), "gas", Transition::Approve, at(7, 30)).unwrap(),
+        PermitState::Approved { blocked: false }
+    );
+    let err = go(&mut w, &bob(), "hot", Transition::Approve, at(7, 31)).unwrap_err();
+    assert!(
+        matches!(err, PermitError::Blocked(ref d) if d.verdict.is_red()),
+        "{err:?}"
+    );
+    assert_eq!(state(&w, "hot"), PermitState::Requested);
+}
+
+/// Two hot works: the second is approved with a fire watch.
+fn two_hot_works(w: &mut World) {
+    let plant = space(w, "L2-plant-room");
+    approved(w, "hot1", "hot-work", plant, win(8, 18));
+    create(w, "hot2", "hot-work", near_plant_room(), win(8, 18));
+    go(w, &alice(), "hot2", Transition::Request, at(7, 0)).unwrap();
+    assert_eq!(
+        go(w, &bob(), "hot2", Transition::Approve, at(7, 45)).unwrap(),
+        PermitState::Approved { blocked: false }
+    );
+    let p = w.book.get(&pid("hot2")).unwrap();
+    let kinds: Vec<&str> = p.controls.iter().map(|c| c.control.kind.as_str()).collect();
+    assert_eq!(kinds, ["fire-watch"]);
+    assert!(p.controls[0].confirmed_by.is_none());
+    assert!(matches!(
+        p.last_decision.as_ref().unwrap().verdict,
+        Verdict::Conditional(_)
+    ));
+}
+
+#[test]
+fn sr_pmt_004_issue_requires_confirmed_controls() {
+    let mut w = world();
+    two_hot_works(&mut w);
+    let err = go(&mut w, &ivan(), "hot2", Transition::Issue, at(7, 55)).unwrap_err();
+    assert_eq!(
+        err,
+        PermitError::ControlsNotConfirmed(vec![ControlKindId::new("fire-watch")])
+    );
+    assert_eq!(state(&w, "hot2"), PermitState::Approved { blocked: false });
+
+    // Only the pack's confirm role may confirm.
+    let err = w
+        .book
+        .confirm_control(
+            &ivan(),
+            &pid("hot2"),
+            &ControlKindId::new("fire-watch"),
+            w.site.packs(),
+            at(8, 0),
+        )
+        .unwrap_err();
+    assert_eq!(
+        err,
+        PermitError::Forbidden {
+            needed: BTreeSet::from([RoleId::new("fire-watch")])
+        }
+    );
+
+    w.book
+        .confirm_control(
+            &fran(),
+            &pid("hot2"),
+            &ControlKindId::new("fire-watch"),
+            w.site.packs(),
+            at(8, 0),
+        )
+        .unwrap();
+    let c = &w.book.get(&pid("hot2")).unwrap().controls[0];
+    assert_eq!(c.confirmed_by, Some(ActorId::new("fran")));
+    assert_eq!(c.confirmed_at, Some(at(8, 0)));
+    assert_eq!(c.valid_until, Some(at(12, 0)));
+
+    assert_eq!(
+        go(&mut w, &ivan(), "hot2", Transition::Issue, at(8, 5)).unwrap(),
+        PermitState::Active
+    );
+    // The re-check's fire watch matched the attached one; nothing was added.
+    assert_eq!(w.book.get(&pid("hot2")).unwrap().controls.len(), 1);
+}
+
+#[test]
+fn control_expiring_exactly_now_is_expired() {
+    let mut w = world();
+    two_hot_works(&mut w);
+    w.book
+        .confirm_control(
+            &fran(),
+            &pid("hot2"),
+            &ControlKindId::new("fire-watch"),
+            w.site.packs(),
+            at(8, 0),
+        )
+        .unwrap();
+    go(&mut w, &ivan(), "hot2", Transition::Issue, at(8, 0)).unwrap();
+    assert_eq!(w.book.tick(&mut w.site, at(11, 59)).unwrap(), vec![]);
+    assert_eq!(state(&w, "hot2"), PermitState::Active);
+    assert_eq!(
+        w.book.tick(&mut w.site, at(12, 0)).unwrap(),
+        vec![pid("hot2")]
+    );
+    assert_eq!(
+        state(&w, "hot2"),
+        PermitState::Suspended {
+            by_system: true,
+            reason: "control expired: fire-watch".into()
+        }
+    );
+    // Resume with the control still expired at exactly its valid_until fails.
+    let err = go(&mut w, &ivan(), "hot2", Transition::Resume, at(12, 0)).unwrap_err();
+    assert_eq!(
+        err,
+        PermitError::ControlsNotConfirmed(vec![ControlKindId::new("fire-watch")])
+    );
+    // A fresh confirmation lets the issuer resume.
+    w.book
+        .confirm_control(
+            &fran(),
+            &pid("hot2"),
+            &ControlKindId::new("fire-watch"),
+            w.site.packs(),
+            at(12, 5),
+        )
+        .unwrap();
+    assert_eq!(
+        go(&mut w, &ivan(), "hot2", Transition::Resume, at(12, 10)).unwrap(),
+        PermitState::Active
+    );
+}
+
+fn closure_over(w: &mut World, room: &str, window: TimeWindow) -> Aabb {
+    let volume = space(w, room);
+    let bounds = volume.aabb();
+    w.site
+        .add_activity(closure_activity(
+            ActivityId::new("closure"),
+            "Closed for survey".into(),
+            volume,
+            window,
+        ))
+        .unwrap();
+    bounds
+}
+
+#[test]
+fn sr_pmt_005_recheck_suspends_active_permit() {
+    let mut w = world();
+    let office = space(&w, "L2-office");
+    approved(&mut w, "p1", "hot-work", office, win(8, 12));
+    go(&mut w, &ivan(), "p1", Transition::Issue, at(8, 0)).unwrap();
+
+    let changed = closure_over(&mut w, "L2-office", win(9, 10));
+    let outcomes = w.engine.recheck_affected(&w.site, &changed, at(9, 0));
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].activity, activity_id("p1"));
+    w.book.apply_recheck(&outcomes);
+
+    let PermitState::Suspended { by_system, reason } = state(&w, "p1") else {
+        panic!("expected Suspended, got {:?}", state(&w, "p1"));
+    };
+    assert!(by_system);
+    assert!(!reason.is_empty());
+    let expected: Vec<String> = outcomes[0]
+        .decision
+        .reasons
+        .iter()
+        .map(|r| r.message.clone())
+        .collect();
+    assert_eq!(reason, expected.join("; "));
+    // Suspended work still reserves its space.
+    assert!(w.site.activity(&activity_id("p1")).is_some());
+    assert_eq!(
+        w.book.get(&pid("p1")).unwrap().last_decision.as_ref(),
+        Some(&outcomes[0].decision)
+    );
+
+    // A green re-check does not resume: that is a human act.
+    w.site.remove_activity(&ActivityId::new("closure"));
+    let outcomes = w.engine.recheck_all(&w.site, at(9, 30));
+    assert_eq!(outcomes[0].decision.verdict, Verdict::Green);
+    w.book.apply_recheck(&outcomes);
+    assert!(matches!(
+        state(&w, "p1"),
+        PermitState::Suspended {
+            by_system: true,
+            ..
+        }
+    ));
+    // Resume is gated: blocked while the closure is back.
+    closure_over(&mut w, "L2-office", win(9, 10));
+    let err = go(&mut w, &ivan(), "p1", Transition::Resume, at(9, 45)).unwrap_err();
+    assert!(matches!(err, PermitError::Blocked(_)), "{err:?}");
+    w.site.remove_activity(&ActivityId::new("closure"));
+    assert_eq!(
+        go(&mut w, &ivan(), "p1", Transition::Resume, at(9, 50)).unwrap(),
+        PermitState::Active
+    );
+}
+
+#[test]
+fn recheck_blocks_then_unblocks_approved() {
+    let mut w = world();
+    let office = space(&w, "L2-office");
+    approved(&mut w, "p1", "hot-work", office, win(8, 12));
+
+    let changed = closure_over(&mut w, "L2-office", win(7, 9));
+    let outcomes = w.engine.recheck_affected(&w.site, &changed, at(7, 50));
+    w.book.apply_recheck(&outcomes);
+    assert_eq!(state(&w, "p1"), PermitState::Approved { blocked: true });
+    let err = go(&mut w, &ivan(), "p1", Transition::Issue, at(7, 55)).unwrap_err();
+    assert!(
+        matches!(err, PermitError::Blocked(ref d) if d.verdict.is_red()),
+        "{err:?}"
+    );
+    assert_eq!(state(&w, "p1"), PermitState::Approved { blocked: true });
+
+    w.site.remove_activity(&ActivityId::new("closure"));
+    let outcomes = w.engine.recheck_affected(&w.site, &changed, at(7, 58));
+    w.book.apply_recheck(&outcomes);
+    assert_eq!(state(&w, "p1"), PermitState::Approved { blocked: false });
+    assert_eq!(
+        go(&mut w, &ivan(), "p1", Transition::Issue, at(8, 0)).unwrap(),
+        PermitState::Active
+    );
+}
+
+#[test]
+fn window_end_expires_permit_but_keeps_activity() {
+    let mut w = world();
+    let plant = space(&w, "L2-plant-room");
+    approved(&mut w, "hot", "hot-work", plant, win(8, 12));
+    go(&mut w, &ivan(), "hot", Transition::Issue, at(8, 0)).unwrap();
+
+    assert_eq!(w.book.tick(&mut w.site, at(11, 59)).unwrap(), vec![]);
+    assert_eq!(
+        w.book.tick(&mut w.site, at(12, 0)).unwrap(),
+        vec![pid("hot")]
+    );
+    assert_eq!(state(&w, "hot"), PermitState::Expired);
+    // Idempotent: nothing more changes.
+    assert_eq!(w.book.tick(&mut w.site, at(12, 30)).unwrap(), vec![]);
+
+    let a = &w.site.activity(&activity_id("hot")).unwrap().activity;
+    assert_eq!(a.window, TimeWindow::new(at(8, 0), None).unwrap());
+    assert!(a.gated);
+
+    // After the window end the expired permit still blocks conflicting work.
+    let req = CheckRequest {
+        work_type: WorkTypeId::new(GAS),
+        volume: near_plant_room(),
+        window: win(13, 14),
+        exclude: None,
+    };
+    let d = w.engine.check(&w.site, &req, at(12, 30));
+    assert!(d.verdict.is_red(), "{d:?}");
+
+    // An expired permit can only be closed.
+    let err = go(&mut w, &ivan(), "hot", Transition::Resume, at(12, 30)).unwrap_err();
+    assert!(
+        matches!(err, PermitError::InvalidTransition { .. }),
+        "{err:?}"
+    );
+    assert_eq!(
+        go(&mut w, &bob(), "hot", Transition::Close, at(13, 0)).unwrap(),
+        PermitState::Closed
+    );
+    assert!(w.site.activity(&activity_id("hot")).is_none());
+    assert!(w.engine.check(&w.site, &req, at(13, 0)).verdict.is_green());
+}
+
+#[test]
+fn window_longer_than_max_rejected() {
+    let mut w = world();
+    let office = space(&w, "L2-office");
+    let err = w
+        .book
+        .create(
+            &w.site,
+            pid("long"),
+            HOT,
+            ActorId::new("alice"),
+            office.clone(),
+            TimeWindow::new(at(6, 0), Some(at(18, 1))).unwrap(),
+        )
+        .unwrap_err();
+    assert_eq!(err, PermitError::WindowTooLong);
+    let err = w
+        .book
+        .create(
+            &w.site,
+            pid("open"),
+            HOT,
+            ActorId::new("alice"),
+            office.clone(),
+            TimeWindow::new(at(6, 0), None).unwrap(),
+        )
+        .unwrap_err();
+    assert_eq!(err, PermitError::WindowTooLong);
+    assert!(w.book.get(&pid("long")).is_none());
+    // Exactly the maximum (12 h) is allowed.
+    w.book
+        .create(
+            &w.site,
+            pid("max"),
+            HOT,
+            ActorId::new("alice"),
+            office,
+            win(6, 18),
+        )
+        .unwrap();
+}
+
+#[test]
+fn cancel_reject_suspend_and_handover() {
+    let mut w = world();
+    let office = space(&w, "L2-office");
+    let plant = space(&w, "L2-plant-room");
+
+    create(&mut w, "draft", "hot-work", office.clone(), win(8, 12));
+    assert_eq!(
+        go(&mut w, &alice(), "draft", Transition::Cancel, at(7, 0)).unwrap(),
+        PermitState::Cancelled
+    );
+
+    create(&mut w, "rej", "hot-work", office.clone(), win(8, 12));
+    go(&mut w, &alice(), "rej", Transition::Request, at(7, 0)).unwrap();
+    assert_eq!(
+        go(&mut w, &bob(), "rej", Transition::Reject, at(7, 5)).unwrap(),
+        PermitState::Rejected
+    );
+
+    approved(&mut w, "can", "hot-work", plant, win(8, 12));
+    assert!(w.site.activity(&activity_id("can")).is_some());
+    assert_eq!(
+        go(&mut w, &bob(), "can", Transition::Cancel, at(7, 40)).unwrap(),
+        PermitState::Cancelled
+    );
+    assert!(w.site.activity(&activity_id("can")).is_none());
+
+    approved(&mut w, "p1", "hot-work", office, win(8, 12));
+    go(&mut w, &ivan(), "p1", Transition::Issue, at(8, 0)).unwrap();
+    assert_eq!(
+        go(
+            &mut w,
+            &alice(),
+            "p1",
+            Transition::Handover {
+                to: ActorId::new("carol")
+            },
+            at(9, 0)
+        )
+        .unwrap(),
+        PermitState::Active
+    );
+    let p = w.book.get(&pid("p1")).unwrap();
+    assert_eq!(p.holder, ActorId::new("carol"));
+    assert_eq!(
+        p.signatures.last().unwrap().transition,
+        TransitionName::Handover
+    );
+
+    assert_eq!(
+        go(
+            &mut w,
+            &bob(),
+            "p1",
+            Transition::Suspend {
+                reason: "fire alarm test".into()
+            },
+            at(9, 30)
+        )
+        .unwrap(),
+        PermitState::Suspended {
+            by_system: false,
+            reason: "fire alarm test".into()
+        }
+    );
+    // Terminal states accept nothing.
+    let err = go(&mut w, &alice(), "draft", Transition::Request, at(9, 0)).unwrap_err();
+    assert_eq!(
+        err,
+        PermitError::InvalidTransition {
+            from: "Cancelled".into(),
+            transition: TransitionName::Request
+        }
+    );
+}

@@ -1,0 +1,169 @@
+//! Permit domain types (spec §9 lifecycle, §15.2 controls).
+
+use std::collections::BTreeSet;
+
+use permo_core::{
+    ActivityId, ActorId, Control, ControlKindId, Decision, PackRef, PermitId, RoleId, TimeWindow,
+    Timestamp, WorkTypeId,
+};
+use permo_engine::SiteError;
+use permo_pack::TransitionName;
+use permo_spatial::Shape;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PermitState {
+    Draft,
+    Requested,
+    /// `blocked`: a re-check turned Red after approval; `Issue` fails until it clears.
+    Approved {
+        blocked: bool,
+    },
+    Active,
+    Suspended {
+        by_system: bool,
+        reason: String,
+    },
+    AwaitingClose,
+    Expired,
+    Closed,
+    Rejected,
+    Cancelled,
+}
+
+impl PermitState {
+    /// Variant name, as reported in [`PermitError::InvalidTransition`].
+    pub fn name(&self) -> &'static str {
+        match self {
+            PermitState::Draft => "Draft",
+            PermitState::Requested => "Requested",
+            PermitState::Approved { .. } => "Approved",
+            PermitState::Active => "Active",
+            PermitState::Suspended { .. } => "Suspended",
+            PermitState::AwaitingClose => "AwaitingClose",
+            PermitState::Expired => "Expired",
+            PermitState::Closed => "Closed",
+            PermitState::Rejected => "Rejected",
+            PermitState::Cancelled => "Cancelled",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Transition {
+    Request,
+    Approve,
+    Reject,
+    Issue,
+    Suspend { reason: String },
+    Resume,
+    Complete,
+    Close,
+    Cancel,
+    Handover { to: ActorId },
+}
+
+impl Transition {
+    pub fn name(&self) -> TransitionName {
+        match self {
+            Transition::Request => TransitionName::Request,
+            Transition::Approve => TransitionName::Approve,
+            Transition::Reject => TransitionName::Reject,
+            Transition::Issue => TransitionName::Issue,
+            Transition::Suspend { .. } => TransitionName::Suspend,
+            Transition::Resume => TransitionName::Resume,
+            Transition::Complete => TransitionName::Complete,
+            Transition::Close => TransitionName::Close,
+            Transition::Cancel => TransitionName::Cancel,
+            Transition::Handover { .. } => TransitionName::Handover,
+        }
+    }
+}
+
+/// A control attached to a permit, with its confirmation evidence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachedControl {
+    pub control: Control,
+    pub confirmed_by: Option<ActorId>,
+    pub confirmed_at: Option<Timestamp>,
+    pub valid_until: Option<Timestamp>,
+}
+
+impl AttachedControl {
+    pub fn unconfirmed(control: Control) -> AttachedControl {
+        AttachedControl {
+            control,
+            confirmed_by: None,
+            confirmed_at: None,
+            valid_until: None,
+        }
+    }
+
+    /// Confirmed and not expired: `valid_until == now` counts as expired.
+    pub fn is_confirmed_at(&self, now: Timestamp) -> bool {
+        self.confirmed_by.is_some() && self.valid_until.is_none_or(|v| v > now)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signature {
+    pub actor: ActorId,
+    pub role: RoleId,
+    pub transition: TransitionName,
+    pub at: Timestamp,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Permit {
+    pub id: PermitId,
+    /// Namespaced: `"<pack-id>/<permit-type-id>"`.
+    pub permit_type: String,
+    pub work_type: WorkTypeId,
+    pub volume: Shape,
+    pub window: TimeWindow,
+    pub holder: ActorId,
+    pub state: PermitState,
+    pub pack: PackRef,
+    pub controls: Vec<AttachedControl>,
+    pub signatures: Vec<Signature>,
+    pub last_decision: Option<Decision>,
+}
+
+impl Permit {
+    /// The id of the permit's activity in the site: `permit:<id>`.
+    pub fn activity_id(&self) -> ActivityId {
+        activity_id(&self.id)
+    }
+}
+
+pub(crate) fn activity_id(id: &PermitId) -> ActivityId {
+    ActivityId::new(format!("permit:{id}"))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActorContext {
+    pub id: ActorId,
+    pub roles: BTreeSet<RoleId>,
+}
+
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum PermitError {
+    #[error("unknown permit")]
+    UnknownPermit,
+    #[error("unknown permit type")]
+    UnknownPermitType,
+    #[error("forbidden: needs one of roles {needed:?}")]
+    Forbidden { needed: BTreeSet<RoleId> },
+    #[error("transition {transition:?} is not valid from state {from}")]
+    InvalidTransition {
+        from: String,
+        transition: TransitionName,
+    },
+    #[error("blocked by the engine")]
+    Blocked(Decision),
+    #[error("controls not confirmed: {0:?}")]
+    ControlsNotConfirmed(Vec<ControlKindId>),
+    #[error("window is open-ended or longer than the permit type allows")]
+    WindowTooLong,
+    #[error(transparent)]
+    Site(SiteError),
+}

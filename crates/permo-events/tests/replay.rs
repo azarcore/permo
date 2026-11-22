@@ -1364,14 +1364,20 @@ fn override_replays_exactly() {
         panic!("{expired:?}");
     };
     assert_eq!(changed, &["hot".to_string()]);
-    assert_eq!(log.state_of("hot"), "suspended_system");
+    assert_eq!(log.state_of("hot"), "approved_blocked");
     assert_eq!(log.state_of("gas"), "active_overridden");
+    // The gas override expires back to Requested.
+    let expired = log.run(None, at(10, 5), Command::Tick);
+    let EventBody::Ticked { changed, .. } = &expired else {
+        panic!("{expired:?}");
+    };
+    assert_eq!(changed, &["gas".to_string()]);
+    assert_eq!(log.state_of("gas"), "requested");
     assert_eq!(log.state.runtime.overrides().len(), 2);
 
     let replayed = replay(&log.bodies, &log.resolver).unwrap();
     assert_eq!(replayed.seq, log.state.seq);
     assert_eq!(replayed.runtime.overrides(), log.state.runtime.overrides());
-    assert_eq!(log.state_of("hot"), "suspended_system");
 
     // An edit that changes the outcome diverges (the inputs themselves are
     // protected by the hash chain).

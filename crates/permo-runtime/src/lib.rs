@@ -987,6 +987,7 @@ mod tests {
             category: "life-safety".into(),
             signed_at: at(9, 30),
             expires_at: at(10, 30),
+            from: permo_mod_permits::OverrideOrigin::Approved,
         };
         assert_eq!(
             s,
@@ -1009,13 +1010,12 @@ mod tests {
         rt.tick(at(10, 0)).unwrap();
         assert_eq!(state_of(&rt, "hot"), s);
         assert_eq!(rt.overrides(), vec![(pid("hot"), expected.clone())]);
-        // At expiry it is re-checked: still Red, so suspended by the system.
+        // At expiry it returns to its gate: still Red, so Approved, blocked.
         assert_eq!(rt.tick(at(10, 30)).unwrap(), vec![pid("hot")]);
-        let PermitState::Suspended { by_system, reason } = state_of(&rt, "hot") else {
-            panic!("expected Suspended, got {:?}", state_of(&rt, "hot"));
-        };
-        assert!(by_system);
-        assert!(reason.starts_with("override expired: "), "{reason}");
+        assert_eq!(
+            state_of(&rt, "hot"),
+            PermitState::Approved { blocked: true }
+        );
         // Expired overrides stay in the report.
         assert_eq!(rt.overrides(), vec![(pid("hot"), expected)]);
     }
@@ -1106,6 +1106,27 @@ mod tests {
             matches!(err, RuntimeError::Permit(PermitError::Blocked(_))),
             "{err:?}"
         );
+        // At expiry the gas permit returns to Requested and its activity is
+        // removed; the hot work is not resumed automatically, but can be.
+        assert_eq!(rt.tick(at(10, 0)).unwrap(), vec![pid("gas")]);
+        assert_eq!(state_of(&rt, "gas"), PermitState::Requested);
+        assert!(rt.site.activity(&permit_activity_id(&pid("gas"))).is_none());
+        assert!(matches!(
+            hot_state(&rt),
+            PermitState::Suspended {
+                by_system: true,
+                ..
+            }
+        ));
+        let s = rt
+            .permit_transition(
+                &actor("ivan", "issuer"),
+                &pid("hot"),
+                Transition::Resume,
+                at(10, 5),
+            )
+            .unwrap();
+        assert_eq!(s, PermitState::Active);
     }
 
     #[test]

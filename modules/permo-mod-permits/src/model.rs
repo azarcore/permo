@@ -140,6 +140,16 @@ pub struct Override {
     pub category: String,
     pub signed_at: Timestamp,
     pub expires_at: Timestamp,
+    /// The gate the permit returns to when the override expires.
+    pub from: OverrideOrigin,
+}
+
+/// The state an override was made from (ruling S11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverrideOrigin {
+    Requested,
+    Approved,
+    Suspended,
 }
 
 /// An offer to hand the permit to `to`, awaiting their acceptance.

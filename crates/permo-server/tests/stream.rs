@@ -157,8 +157,11 @@ async fn world(pool: PgPool, broadcast_capacity: usize) -> World {
         ..ActorConfig::default()
     };
     let registry = SiteRegistry::new(store.clone(), clock.clone(), cfg);
-    let config =
-        ServerConfig::from_toml("database_url = \"postgres://unused\"", &BTreeMap::new()).unwrap();
+    let config = ServerConfig::from_toml(
+        "database_url = \"postgres://unused\"\nrequest_timeout_secs = 30",
+        &BTreeMap::new(),
+    )
+    .unwrap();
     let app = router(AppState {
         store: store.clone(),
         registry,
@@ -451,7 +454,7 @@ async fn open_stream_ends_on_shutdown(_pool: PgPoolOptions, opts: PgConnectOptio
     let pool = PgPool::connect_with(opts.clone()).await.unwrap();
     let w = world(pool, 1024).await;
     let cfg = ServerConfig::from_toml(
-        "",
+        "request_timeout_secs = 30",
         &BTreeMap::from([(
             "PERMO_DATABASE_URL".to_string(),
             opts.to_url_lossy().to_string(),

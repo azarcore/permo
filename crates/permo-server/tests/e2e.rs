@@ -251,7 +251,7 @@ async fn sr_srv_001_end_to_end_suspension_reaches_live_feed(
         .unwrap();
 
     let cfg = ServerConfig::from_toml(
-        "",
+        "request_timeout_secs = 30",
         &BTreeMap::from([
             (
                 "PERMO_DATABASE_URL".to_string(),
@@ -440,5 +440,169 @@ async fn sr_srv_001_end_to_end_suspension_reaches_live_feed(
     let (status, site) = client.get(&server, "alice", "/api/sites/demo").await;
     assert_eq!(status, StatusCode::OK, "{site}");
     assert_eq!(site["seq"], 9, "{site}");
+    server.stop().await;
+}
+
+/// An active permit's window ends while the whole server is down: when the
+/// server starts again, the site is opened at startup and its first tick
+/// records the expiry within a second — no client request involved — and a
+/// subscriber resuming from the last seq it saw receives it.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn sr_srv_007_startup_tick_applies_expiries(_pool: PgPoolOptions, opts: PgConnectOptions) {
+    let store = Store::from_pool(PgPool::connect_with(opts.clone()).await.unwrap());
+    let mut actors: BTreeMap<&'static str, ActorId> = BTreeMap::new();
+    let mut tokens = BTreeMap::new();
+    for name in ["root", "alice", "bob", "ivan"] {
+        let actor = store
+            .create_actor(Some(name), None, at(6, 0))
+            .await
+            .unwrap();
+        let account = store
+            .create_account(&actor, name, PASSWORD, at(6, 0))
+            .await
+            .unwrap();
+        let (_, token) = store.issue_token(&account, "test", at(6, 0)).await.unwrap();
+        actors.insert(name, actor);
+        tokens.insert(name, token);
+    }
+    let pin = store
+        .publish_pack(
+            &permo_pack::read_pack_sources(std::path::Path::new(&format!(
+                "{ROOT}/packs/facility-maintenance"
+            )))
+            .unwrap(),
+            at(6, 0),
+        )
+        .await
+        .unwrap();
+    let cfg = ServerConfig::from_toml(
+        "request_timeout_secs = 30",
+        &BTreeMap::from([
+            (
+                "PERMO_DATABASE_URL".to_string(),
+                opts.to_url_lossy().to_string(),
+            ),
+            // Interval ticks never fire during the test.
+            ("PERMO_TICK_INTERVAL_SECS".to_string(), "3600".to_string()),
+        ]),
+    )
+    .unwrap();
+    let clock = Arc::new(ManualClock::new(at(7, 0)));
+    let dyn_clock: Arc<dyn Clock> = clock.clone();
+    let http = reqwest::Client::new();
+    let client = Client {
+        http: http.clone(),
+        tokens,
+    };
+
+    let server = Server::start(&cfg, dyn_clock.clone(), &http).await;
+    let (status, body) = client
+        .post(
+            &server,
+            "root",
+            "/api/sites",
+            &json!({
+                "site": "demo",
+                "site_model_toml": std::fs::read_to_string(format!("{ROOT}/scenarios/sites/demo-building.toml")).unwrap(),
+                "vocabulary_toml": std::fs::read_to_string(format!("{ROOT}/packs/_vocabulary/hazards.toml")).unwrap(),
+                "packs": [pin],
+                "admins": [actors["root"]],
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    for (who, role) in [
+        ("alice", "requester"),
+        ("bob", "area-authority"),
+        ("ivan", "issuer"),
+    ] {
+        let (status, body) = client
+            .post(
+                &server,
+                "root",
+                "/api/sites/demo/roles",
+                &json!({"actor": actors[who], "role": role}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let (status, body) = client
+        .post(
+            &server,
+            "alice",
+            "/api/sites/demo/permits",
+            &json!({
+                "permit": "hot",
+                "permit_type": "facility-maintenance/hot-work",
+                "holder": actors["alice"],
+                "volume": boxed([22.0, 2.0, 4.0], [30.0, 10.0, 8.0]),
+                "window": window(8, 10),
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    for (who, name, at_time) in [
+        ("alice", "request", at(7, 0)),
+        ("bob", "approve", at(7, 0)),
+        ("ivan", "issue", at(8, 0)),
+    ] {
+        clock.set(at_time);
+        let (status, body) = client
+            .post(
+                &server,
+                who,
+                "/api/sites/demo/permits/hot/transitions",
+                &json!({"transition": {"name": name}}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let (_, view) = client
+        .get(&server, "alice", "/api/sites/demo/permits/hot")
+        .await;
+    assert_eq!(view["state"], "active", "{view}");
+    server.stop().await;
+    let demo = permo_core::SiteId::new("demo");
+    let before = store.head(&demo).await.unwrap().0;
+
+    // The permit window ends while the server is down.
+    clock.set(at(10, 0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (stop, stopped) = oneshot::channel::<()>();
+    let started = tokio::time::Instant::now();
+    let task = tokio::spawn(serve_on(listener, cfg.clone(), dyn_clock, async {
+        let _ = stopped.await;
+    }));
+    // No request reaches the server: the log alone shows the expiry.
+    loop {
+        if store.head(&demo).await.unwrap().0 > before {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "no startup tick within 1 s"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let events = store.read_events_page(&demo, before + 1, 10).await.unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, "ticked");
+    let server = Server { base, stop, task };
+    let mut feed = client
+        .stream(
+            &server,
+            "alice",
+            &format!("/api/sites/demo/stream?from={before}"),
+        )
+        .await;
+    let frame = feed.next().await;
+    assert_eq!(frame.id, Some(before + 1), "{frame:?}");
+    assert_eq!(frame.event.as_deref(), Some("ticked"), "{frame:?}");
+    assert_eq!(frame.data["changed"], json!(["hot"]), "{frame:?}");
+    let (_, view) = client
+        .get(&server, "alice", "/api/sites/demo/permits/hot")
+        .await;
+    assert_eq!(view["state"], "expired", "{view}");
     server.stop().await;
 }

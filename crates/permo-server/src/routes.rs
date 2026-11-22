@@ -746,6 +746,7 @@ pub async fn serve_on(
             ..ActorConfig::default()
         },
     );
+    open_every_site(&store, &registry).await?;
     let app = router(AppState {
         store,
         registry: registry.clone(),
@@ -767,6 +768,20 @@ pub async fn serve_on(
     drop(lock);
     tracing::info!("permo server stopped");
     served?;
+    Ok(())
+}
+
+/// Opens every site at startup, one after another, so each actor's startup
+/// tick applies whatever fell due while the server was down without waiting
+/// for a request. A site that fails to open is logged and left to
+/// [`SiteRegistry::get`]'s normal path (retried by the next request); it
+/// does not stop the server.
+async fn open_every_site(store: &Store, registry: &SiteRegistry) -> anyhow::Result<()> {
+    for site in store.list_sites().await? {
+        if let Err(error) = registry.get(&site).await {
+            tracing::error!(site = %site, %error, "cannot open the site at startup");
+        }
+    }
     Ok(())
 }
 

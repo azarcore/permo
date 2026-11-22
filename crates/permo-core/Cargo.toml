@@ -7,3 +7,9 @@ license.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+serde = { workspace = true }
+semver = { workspace = true }
+thiserror = { workspace = true }

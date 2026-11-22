@@ -316,3 +316,346 @@ async fn openapi_documents_web_reads(_pool: PgPoolOptions, opts: PgConnectOption
 
     server.stop().await;
 }
+
+// ---------------------------------------------------------------------------
+// Catalog and per-caller allowed actions
+// ---------------------------------------------------------------------------
+
+const HOT: &str = "facility-maintenance/hot-work";
+
+/// Creates permit `id` of hot work held by Alice (must succeed).
+async fn create_hot(w: &World, server: &common::Server, id: &str, volume: Value) {
+    let (status, body) = w
+        .client
+        .post(
+            server,
+            "alice",
+            "/api/sites/demo/permits",
+            &json!({
+                "permit": id,
+                "permit_type": HOT,
+                "holder": w.actors["alice"],
+                "volume": volume,
+                "window": window(8, 12),
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["event"]["outcome"], json!({"result": "ok"}), "{body}");
+}
+
+/// Applies transition `name` to permit `id` as `who` (must succeed).
+async fn transition(w: &World, server: &common::Server, who: &str, id: &str, name: &str) {
+    let (status, body) = w
+        .client
+        .post_signed(
+            server,
+            who,
+            &format!("/api/sites/demo/permits/{id}/transitions"),
+            &json!({"transition": {"name": name}}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["event"]["outcome"]["result"], "state", "{body}");
+}
+
+async fn permit_as(w: &World, server: &common::Server, who: &str, id: &str) -> Value {
+    let (status, permit) = w
+        .client
+        .get(server, who, &format!("/api/sites/demo/permits/{id}"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{permit}");
+    permit
+}
+
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array()
+        .unwrap_or_else(|| panic!("not an array: {v}"))
+        .iter()
+        .map(|s| s.as_str().unwrap().to_string())
+        .collect()
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn catalog_lists_pack_content(_pool: PgPoolOptions, opts: PgConnectOptions) {
+    let w = World::new(&opts, &["root", "alice", "carol"]).await;
+    let server = w.start().await;
+    w.demo_site(&server, &[("alice", "requester")]).await;
+
+    let (status, catalog) = w
+        .client
+        .get(&server, "alice", "/api/sites/demo/catalog")
+        .await;
+    assert_eq!(status, StatusCode::OK, "{catalog}");
+    assert!(catalog["seq"].as_i64().unwrap() >= 2, "{catalog}");
+
+    let work_types = catalog["work_types"].as_array().unwrap();
+    let hot = work_types
+        .iter()
+        .find(|t| t["id"].as_str().unwrap().ends_with("hot-work"))
+        .unwrap_or_else(|| panic!("no hot work: {catalog}"));
+    assert_eq!(hot["name"], "Hot work");
+
+    let permit_types = catalog["permit_types"].as_array().unwrap();
+    let hot_pt = permit_types
+        .iter()
+        .find(|t| t["id"] == HOT)
+        .unwrap_or_else(|| panic!("no hot-work permit type: {catalog}"));
+    assert_eq!(hot_pt["work_type"], hot["id"]);
+    assert_eq!(hot_pt["max_duration_hours"], 12);
+    assert_eq!(hot_pt["approvals"]["approve"], json!(["area-authority"]));
+    assert_eq!(
+        hot_pt["approvals"]["cancel"],
+        json!(["area-authority", "requester"])
+    );
+    // Every permit type names a listed work type.
+    for pt in permit_types {
+        assert!(
+            work_types.iter().any(|t| t["id"] == pt["work_type"]),
+            "{pt}"
+        );
+    }
+
+    let controls = catalog["controls"].as_array().unwrap();
+    let fire_watch = controls
+        .iter()
+        .find(|c| c["kind"] == "fire-watch")
+        .unwrap_or_else(|| panic!("no fire watch: {catalog}"));
+    assert_eq!(fire_watch["confirm_role"], "fire-watch");
+    assert_eq!(fire_watch["valid_for_minutes"], 240);
+
+    let over = &catalog["override"];
+    assert_eq!(over["max_minutes"], 120);
+    assert!(!over["categories"].as_array().unwrap().is_empty(), "{over}");
+    assert!(
+        strings(&over["categories"]).contains(&"life-safety".to_string()),
+        "{over}"
+    );
+
+    // Members only, like every read.
+    let (status, body) = w
+        .client
+        .get(&server, "carol", "/api/sites/demo/catalog")
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"], "not_found");
+
+    server.stop().await;
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn permit_view_allowed_actions_per_caller(_pool: PgPoolOptions, opts: PgConnectOptions) {
+    let w = World::new(&opts, &["root", "alice", "bob", "ivan"]).await;
+    let server = w.start().await;
+    w.demo_site(
+        &server,
+        &[
+            ("alice", "requester"),
+            ("bob", "area-authority"),
+            ("ivan", "issuer"),
+        ],
+    )
+    .await;
+    let office = boxed([20.0, 0.0, 4.0], [40.0, 15.0, 8.0]);
+    create_hot(&w, &server, "P1", office).await;
+
+    let (_, catalog) = w
+        .client
+        .get(&server, "alice", "/api/sites/demo/catalog")
+        .await;
+    let approvals = catalog["permit_types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == HOT)
+        .unwrap()["approvals"]
+        .clone();
+    // The transitions of `candidates` whose approval roles include `role`.
+    let expected = |role: &str, candidates: &[&str]| -> Vec<String> {
+        candidates
+            .iter()
+            .filter(|t| strings(&approvals[**t]).iter().any(|r| r == role))
+            .map(|t| (*t).to_string())
+            .collect()
+    };
+
+    // Draft: request and cancel are the valid transitions.
+    let draft = ["request", "cancel"];
+    for (who, role) in [
+        ("alice", "requester"),
+        ("bob", "area-authority"),
+        ("ivan", "issuer"),
+    ] {
+        let p = permit_as(&w, &server, who, "P1").await;
+        assert_eq!(
+            strings(&p["allowed_transitions"]),
+            expected(role, &draft),
+            "{who}"
+        );
+    }
+
+    transition(&w, &server, "alice", "P1", "request").await;
+    // Requested: approve and reject.
+    let requested = ["approve", "reject"];
+    let bobs = strings(&permit_as(&w, &server, "bob", "P1").await["allowed_transitions"]);
+    assert_eq!(bobs, expected("area-authority", &requested));
+    assert!(bobs.contains(&"approve".to_string()), "{bobs:?}");
+    assert!(bobs.contains(&"reject".to_string()), "{bobs:?}");
+    let alices = strings(&permit_as(&w, &server, "alice", "P1").await["allowed_transitions"]);
+    assert_eq!(alices, expected("requester", &requested));
+    assert!(!alices.contains(&"approve".to_string()), "{alices:?}");
+    assert!(!alices.contains(&"reject".to_string()), "{alices:?}");
+
+    // The list of permits carries the same, per caller.
+    let (status, list) = w
+        .client
+        .get(&server, "bob", "/api/sites/demo/permits")
+        .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(strings(&list[0]["allowed_transitions"]), bobs);
+
+    transition(&w, &server, "bob", "P1", "approve").await;
+    transition(&w, &server, "ivan", "P1", "issue").await;
+    // Active: the holder may also offer a handover.
+    let active = ["suspend", "complete", "handover"];
+    let alices = strings(&permit_as(&w, &server, "alice", "P1").await["allowed_transitions"]);
+    assert_eq!(alices, expected("requester", &active));
+    let ivans = strings(&permit_as(&w, &server, "ivan", "P1").await["allowed_transitions"]);
+    assert_eq!(ivans, expected("issuer", &active));
+
+    server.stop().await;
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn can_override_only_for_override_authority(_pool: PgPoolOptions, opts: PgConnectOptions) {
+    let w = World::new(&opts, &["root", "alice", "bob", "oscar"]).await;
+    let server = w.start().await;
+    w.demo_site(
+        &server,
+        &[
+            ("alice", "requester"),
+            ("bob", "area-authority"),
+            ("oscar", "override-authority"),
+        ],
+    )
+    .await;
+    let office = boxed([20.0, 0.0, 4.0], [40.0, 15.0, 8.0]);
+    create_hot(&w, &server, "P1", office).await;
+
+    // Not from draft, whoever asks.
+    for who in ["alice", "bob", "oscar"] {
+        let p = permit_as(&w, &server, who, "P1").await;
+        assert_eq!(p["can_override"], false, "{who}: {p}");
+    }
+    transition(&w, &server, "alice", "P1", "request").await;
+    for (who, can) in [("alice", false), ("bob", false), ("oscar", true)] {
+        let p = permit_as(&w, &server, who, "P1").await;
+        assert_eq!(p["can_override"], can, "{who}: {p}");
+        assert_eq!(p["state"], "requested");
+    }
+    // Not once the window has ended.
+    w.clock.set(common::at(12, 0));
+    let p = permit_as(&w, &server, "oscar", "P1").await;
+    assert_eq!(p["can_override"], false, "{p}");
+
+    server.stop().await;
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn can_confirm_lists_unconfirmed_controls_of_callers_role(
+    _pool: PgPoolOptions,
+    opts: PgConnectOptions,
+) {
+    let w = World::new(&opts, &["root", "alice", "bob", "fran"]).await;
+    let server = w.start().await;
+    w.demo_site(
+        &server,
+        &[
+            ("alice", "requester"),
+            ("bob", "area-authority"),
+            ("fran", "fire-watch"),
+        ],
+    )
+    .await;
+    // Hot work in the plant room, then hot work 5 m east of it: its
+    // approval is Conditional on a fire watch.
+    create_hot(&w, &server, "P1", boxed([0.0, 0.0, 4.0], [10.0, 10.0, 8.0])).await;
+    transition(&w, &server, "alice", "P1", "request").await;
+    transition(&w, &server, "bob", "P1", "approve").await;
+    create_hot(
+        &w,
+        &server,
+        "P2",
+        boxed([15.0, 0.0, 4.0], [16.0, 10.0, 8.0]),
+    )
+    .await;
+    transition(&w, &server, "alice", "P2", "request").await;
+    transition(&w, &server, "bob", "P2", "approve").await;
+
+    let p = permit_as(&w, &server, "fran", "P2").await;
+    assert_eq!(p["last_decision"]["verdict"], "conditional", "{p}");
+    assert_eq!(p["can_confirm"], json!(["fire-watch"]), "{p}");
+    let p = permit_as(&w, &server, "bob", "P2").await;
+    assert_eq!(p["can_confirm"], json!([]), "{p}");
+
+    let (status, body) = w
+        .client
+        .post_signed(
+            &server,
+            "fran",
+            "/api/sites/demo/permits/P2/controls",
+            &json!({"control": "fire-watch"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["event"]["outcome"], json!({"result": "ok"}), "{body}");
+    // Confirmed and valid: nothing left to confirm.
+    let p = permit_as(&w, &server, "fran", "P2").await;
+    assert_eq!(p["can_confirm"], json!([]), "{p}");
+
+    server.stop().await;
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn openapi_documents_catalog_and_allowed_actions(
+    _pool: PgPoolOptions,
+    opts: PgConnectOptions,
+) {
+    let w = World::new(&opts, &[]).await;
+    let server = w.start().await;
+    let resp = w
+        .client
+        .http
+        .get(format!("{}/api/openapi.json", server.base))
+        .send()
+        .await
+        .unwrap();
+    let (status, doc) = common::json_of(resp).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let op = &doc["paths"]["/api/sites/{site}/catalog"]["get"];
+    assert!(op.is_object(), "GET /catalog missing");
+    assert_eq!(op["security"], json!([{"bearer": []}]));
+    assert!(op["responses"]["404"].is_object(), "404 undocumented");
+    assert_eq!(
+        op["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/CatalogView"
+    );
+    let schemas = &doc["components"]["schemas"];
+    for field in ["seq", "work_types", "permit_types", "controls", "override"] {
+        assert!(
+            schemas["CatalogView"]["properties"][field].is_object(),
+            "CatalogView.{field}: {}",
+            schemas["CatalogView"]
+        );
+    }
+    for field in ["allowed_transitions", "can_override", "can_confirm"] {
+        assert!(
+            schemas["PermitView"]["properties"][field].is_object(),
+            "PermitView.{field}: {}",
+            schemas["PermitView"]
+        );
+    }
+
+    server.stop().await;
+}

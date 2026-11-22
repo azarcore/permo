@@ -429,3 +429,42 @@ fn pack_without_activate_statement_rejected() {
         "{found:#?}"
     );
 }
+
+#[test]
+fn listings_in_pack_order_first_definition() {
+    let vocab = vocab();
+    let mini = load_pack(&fixture("mini")).unwrap();
+    // `other` defines the same fire watch (identically) and one of its own.
+    let mut s = read_pack_sources(&fixture("other")).unwrap();
+    s.insert(
+        "controls.toml".into(),
+        "[[control]]\nkind = \"gas-test\"\nconfirm_role = \"supervisor\"\n\n\
+         [[control]]\nkind = \"fire-watch\"\nconfirm_role = \"supervisor\"\nvalid_for_minutes = 60\n"
+            .into(),
+    );
+    let other = load_pack_from_sources(&s).unwrap();
+    let set = PackSet::new(vec![mini, other], &vocab, vec![]).unwrap();
+
+    let work_types: Vec<&str> = set.work_types().iter().map(|w| w.id.as_str()).collect();
+    assert_eq!(work_types, ["mini/a", "mini/b", "other/c"]);
+    let permit_types: Vec<String> = set
+        .permit_types()
+        .iter()
+        .map(|(r, pt)| format!("{}/{}", r.id, pt.id))
+        .collect();
+    assert_eq!(
+        permit_types,
+        ["mini/permit-a", "mini/permit-b", "other/permit-c"]
+    );
+    for (r, pt) in set.permit_types() {
+        assert_eq!(
+            set.permit_type(&format!("{}/{}", r.id, pt.id)),
+            Some((r, pt))
+        );
+    }
+    let controls: Vec<&str> = set.controls().iter().map(|c| c.kind.as_str()).collect();
+    assert_eq!(controls, ["fire-watch", "gas-test"]);
+    for c in set.controls() {
+        assert_eq!(set.control(&c.kind), Some(c));
+    }
+}

@@ -12,11 +12,11 @@ use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi, ToSchema};
 
 use crate::views::{
-    ActivatePacksRequest, AreaView, CheckRequest, CloseAreaRequest, ConfirmControlRequest,
-    ControlView, CreatePermitRequest, CreateSiteRequest, EventView, GrantRoleRequest, MemberView,
-    OverrideReportRow, OverrideRequest, OverrideView, PendingHandoverView, PermitView,
-    SiteListItem, SiteModelView, SiteView, SpaceVerdict, SpaceView, StatementView,
-    TransitionRequest, VerifyView,
+    ActivatePacksRequest, AreaView, CatalogView, CheckRequest, CloseAreaRequest,
+    ConfirmControlRequest, ControlDefView, ControlView, CreatePermitRequest, CreateSiteRequest,
+    EventView, GrantRoleRequest, MemberView, OverrideReportRow, OverrideRequest, OverrideRulesView,
+    OverrideView, PendingHandoverView, PermitTypeView, PermitView, SiteListItem, SiteModelView,
+    SiteView, SpaceVerdict, SpaceView, StatementView, TransitionRequest, VerifyView, WorkTypeView,
 };
 
 /// A rule pack pin (`permo_events::PackPin`).
@@ -259,7 +259,7 @@ impl Modify for BearerAuth {
 #[openapi(
     info(title = "Permo server", version = "0.1.0",
         description = "Permit-to-work safety interlock: real-time server core."),
-    paths(health, openapi_doc, auth_token, auth_signing_ticket, whoami, list_sites, create_site, site_info, list_permits, create_permit, permit_info, transition_permit, confirm_control, override_permit, events, stream, verify, verdict_map, statements, overrides, site_model, closed_areas, members, close_area, reopen_area, grant_role, revoke_role, activate_packs, check, release_site),
+    paths(health, openapi_doc, auth_token, auth_signing_ticket, whoami, list_sites, create_site, site_info, list_permits, create_permit, permit_info, transition_permit, confirm_control, override_permit, events, stream, verify, verdict_map, statements, overrides, site_model, closed_areas, members, catalog, close_area, reopen_area, grant_role, revoke_role, activate_packs, check, release_site),
     components(schemas(
         PackPinSchema, WindowSchema, HealthResponse, TokenResponse, SigningTicketResponse, WhoamiResponse,
         SeqResponse, RecordedResponse, ErrorBody, ChainBrokenBody, ControlView,
@@ -268,6 +268,7 @@ impl Modify for BearerAuth {
         ActivatePacksRequest, CheckRequest, PermitView, SiteView, SiteListItem,
         EventView, SpaceVerdict, VerifyView, OverrideRequest, OverrideView, PendingHandoverView,
         OverrideReportRow, StatementView, SiteModelView, SpaceView, AreaView, MemberView,
+        CatalogView, WorkTypeView, PermitTypeView, ControlDefView, OverrideRulesView,
     )),
     modifiers(&BearerAuth),
 )]
@@ -437,6 +438,14 @@ fn closed_areas() {}
     security(("bearer" = [])))]
 #[allow(dead_code)]
 fn members() {}
+
+#[utoipa::path(get, path = "/api/sites/{site}/catalog", tag = "packs", summary = "What the active packs define: work types, permit types, control kinds and override rules",
+    description = "For building forms. Permit type ids are namespaced (`<pack-id>/<permit-type-id>`), as a create request names them; `approvals` maps each transition name to the roles that may apply it. `override` is null when no pack defines override rules. What a caller may do with a given permit is in its `allowed_transitions`, `can_override` and `can_confirm`.",
+    params(("site" = String, Path, description = "Site id")),
+    responses((status = 200, body = CatalogView), ReadErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn catalog() {}
 
 #[utoipa::path(post, path = "/api/sites/{site}/areas", tag = "areas", summary = "Close an area",
     params(("site" = String, Path, description = "Site id")),

@@ -164,7 +164,7 @@ pub struct RoleDef {
     pub name: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TransitionName {
     Request,
@@ -201,6 +201,24 @@ pub enum SignableAction {
     ConfirmControl,
     Override,
     ActivatePacks,
+}
+
+impl TransitionName {
+    /// Every transition, in declaration order.
+    pub const ALL: [TransitionName; 12] = [
+        TransitionName::Request,
+        TransitionName::Approve,
+        TransitionName::Reject,
+        TransitionName::Issue,
+        TransitionName::Suspend,
+        TransitionName::Resume,
+        TransitionName::Complete,
+        TransitionName::Close,
+        TransitionName::Cancel,
+        TransitionName::Handover,
+        TransitionName::AcceptHandover,
+        TransitionName::WithdrawHandover,
+    ];
 }
 
 impl From<TransitionName> for SignableAction {

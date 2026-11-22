@@ -23,7 +23,7 @@ use permo_mod_permits::{
 };
 use permo_mod_zones::{SiteModel, ZonesModule, closure_activity};
 use permo_module::{Module, ModuleRegistry, RegistryError};
-use permo_pack::PackSet;
+use permo_pack::{PackSet, TransitionName};
 use permo_spatial::{Aabb, GeometryError, Shape};
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -217,6 +217,37 @@ impl SiteRuntime {
             }
         }
         Ok(state)
+    }
+
+    /// The transitions of permit `id` that `actor` may apply at `now`
+    /// ([`PermitBook::allowed_transitions`]; the verdict is decided on
+    /// execution).
+    pub fn allowed_transitions(
+        &self,
+        actor: &ActorContext,
+        id: &PermitId,
+        now: Timestamp,
+    ) -> Vec<TransitionName> {
+        self.permits.allowed_transitions(&self.site, actor, id, now)
+    }
+
+    /// Whether `actor` may override permit `id` at `now` by role, state and
+    /// window ([`PermitBook::can_override`]).
+    pub fn can_override(&self, actor: &ActorContext, id: &PermitId, now: Timestamp) -> bool {
+        self.permits.can_override(actor, id, now)
+    }
+
+    /// The control kinds of permit `id` that `actor` may confirm and that
+    /// are not confirmed and valid at `now`
+    /// ([`PermitBook::confirmable_controls`]).
+    pub fn confirmable_controls(
+        &self,
+        actor: &ActorContext,
+        id: &PermitId,
+        now: Timestamp,
+    ) -> Vec<ControlKindId> {
+        self.permits
+            .confirmable_controls(self.site.packs(), actor, id, now)
     }
 
     pub fn confirm_control(

@@ -1675,3 +1675,275 @@ fn override_from_requested_suspend_resume_requires_approval() {
     let s = go(&mut w, &ivan(), "gas", Transition::Resume, at(9, 30)).unwrap();
     assert_eq!(s, PermitState::Active);
 }
+
+// ---------------------------------------------------------------------------
+// Allowed transitions (what a client may offer the caller)
+// ---------------------------------------------------------------------------
+
+/// Every transition, with a handover offered to someone who is neither the
+/// holder nor any test actor.
+fn every_transition() -> Vec<Transition> {
+    vec![
+        Transition::Request,
+        Transition::Approve,
+        Transition::Reject,
+        Transition::Issue,
+        Transition::Suspend {
+            reason: "stop".into(),
+        },
+        Transition::Resume,
+        Transition::Complete,
+        Transition::Close,
+        Transition::Cancel,
+        Transition::Handover {
+            to: ActorId::new("zed"),
+        },
+        Transition::AcceptHandover,
+        Transition::WithdrawHandover,
+    ]
+}
+
+/// One permit in every state reachable in the facility pack: the scenario
+/// name, the world and the permit's id.
+fn reachable_states() -> Vec<(&'static str, World, &'static str)> {
+    let mut out = Vec::new();
+
+    let mut w = world();
+    let office = space(&w, "L2-office");
+    create(&mut w, "p", "hot-work", office, win(8, 12));
+    out.push(("draft", w, "p"));
+
+    let mut w = world();
+    let office = space(&w, "L2-office");
+    create(&mut w, "p", "hot-work", office, win(8, 12));
+    go(&mut w, &alice(), "p", Transition::Request, at(7, 0)).unwrap();
+    out.push(("requested", w, "p"));
+
+    let mut w = world();
+    let office = space(&w, "L2-office");
+    approved(&mut w, "p", "hot-work", office, win(8, 12));
+    out.push(("approved", w, "p"));
+
+    let mut w = world();
+    blocked_hot(&mut w);
+    out.push(("approved_blocked", w, "hot"));
+
+    let mut w = world();
+    active_permit(&mut w, "p");
+    out.push(("active", w, "p"));
+
+    let mut w = world();
+    active_permit(&mut w, "p");
+    offer(&mut w, "p", "carol", at(8, 30));
+    out.push(("active_offered", w, "p"));
+
+    let mut w = world();
+    active_permit(&mut w, "p");
+    go(
+        &mut w,
+        &bob(),
+        "p",
+        Transition::Suspend {
+            reason: "pause".into(),
+        },
+        at(8, 30),
+    )
+    .unwrap();
+    out.push(("suspended", w, "p"));
+
+    let mut w = world();
+    active_permit(&mut w, "p");
+    go(
+        &mut w,
+        &bob(),
+        "p",
+        Transition::Suspend {
+            reason: "pause".into(),
+        },
+        at(8, 30),
+    )
+    .unwrap();
+    offer(&mut w, "p", "carol", at(8, 40));
+    out.push(("suspended_offered", w, "p"));
+
+    let mut w = world();
+    suspended_hot(&mut w);
+    out.push(("suspended_system", w, "hot"));
+
+    let mut w = world();
+    requested_gas(&mut w);
+    out.push(("requested_blocked", w, "gas"));
+
+    let mut w = world();
+    requested_gas(&mut w);
+    override_of(&mut w, "gas", 60, at(8, 50));
+    out.push(("active_overridden", w, "gas"));
+
+    let mut w = world();
+    requested_gas(&mut w);
+    override_of(&mut w, "gas", 60, at(8, 50));
+    go(
+        &mut w,
+        &bob(),
+        "gas",
+        Transition::Suspend {
+            reason: "pause".into(),
+        },
+        at(8, 55),
+    )
+    .unwrap();
+    out.push(("suspended_unapproved", w, "gas"));
+
+    let mut w = world();
+    active_permit(&mut w, "p");
+    go(&mut w, &alice(), "p", Transition::Complete, at(9, 0)).unwrap();
+    out.push(("awaiting_close", w, "p"));
+
+    let mut w = world();
+    active_permit(&mut w, "p");
+    w.book.tick(&mut w.site, &w.engine, at(12, 0)).unwrap();
+    assert_eq!(state(&w, "p"), PermitState::Expired);
+    out.push(("expired", w, "p"));
+
+    let mut w = world();
+    active_permit(&mut w, "p");
+    go(&mut w, &alice(), "p", Transition::Complete, at(9, 0)).unwrap();
+    go(&mut w, &bob(), "p", Transition::Close, at(9, 30)).unwrap();
+    out.push(("closed", w, "p"));
+
+    let mut w = world();
+    let office = space(&w, "L2-office");
+    create(&mut w, "p", "hot-work", office, win(8, 12));
+    go(&mut w, &alice(), "p", Transition::Request, at(7, 0)).unwrap();
+    go(&mut w, &bob(), "p", Transition::Reject, at(7, 10)).unwrap();
+    out.push(("rejected", w, "p"));
+
+    let mut w = world();
+    let office = space(&w, "L2-office");
+    create(&mut w, "p", "hot-work", office, win(8, 12));
+    go(&mut w, &alice(), "p", Transition::Cancel, at(7, 10)).unwrap();
+    out.push(("cancelled", w, "p"));
+
+    out
+}
+
+/// The callers tried against every state: each single pack role (holder
+/// and offered party included), no role, and every role at once.
+fn callers() -> Vec<ActorContext> {
+    let all: BTreeSet<RoleId> = [
+        "requester",
+        "area-authority",
+        "issuer",
+        "fire-watch",
+        "gas-tester",
+        "override-authority",
+    ]
+    .into_iter()
+    .map(RoleId::new)
+    .collect();
+    vec![
+        alice(),
+        carol(),
+        bob(),
+        ivan(),
+        fran(),
+        oscar(),
+        actor("gus", "gas-tester"),
+        ActorContext {
+            id: ActorId::new("nobody"),
+            roles: BTreeSet::new(),
+        },
+        ActorContext {
+            id: ActorId::new("alice"),
+            roles: all.clone(),
+        },
+        ActorContext {
+            id: ActorId::new("carol"),
+            roles: all,
+        },
+    ]
+}
+
+#[test]
+fn allowed_transitions_match_transition_checks() {
+    let mut listed_somewhere = BTreeSet::new();
+    for (name, w, id) in reachable_states() {
+        // Before and after the window end (08:00–12:00).
+        for now in [at(9, 0), at(12, 0), at(13, 0)] {
+            for who in callers() {
+                let allowed = w.book.allowed_transitions(&w.site, &who, &pid(id), now);
+                for t in every_transition() {
+                    let tn = t.name();
+                    let mut site = w.site.clone();
+                    let mut book = w.book.clone();
+                    let res = book.transition(&mut site, &w.engine, &who, &pid(id), t, now);
+                    let refused = matches!(
+                        res,
+                        Err(PermitError::Forbidden { .. } | PermitError::InvalidTransition { .. })
+                    );
+                    assert_eq!(
+                        allowed.contains(&tn),
+                        !refused,
+                        "{name} at {now} for {who:?}: {tn:?} -> {res:?}; listed {allowed:?}"
+                    );
+                    if !refused {
+                        listed_somewhere.insert(tn);
+                    }
+                }
+                // Listed in declaration order, each once.
+                let mut sorted = allowed.clone();
+                sorted.sort();
+                sorted.dedup();
+                assert_eq!(allowed, sorted, "{name}");
+            }
+        }
+    }
+    // The scenarios exercise every transition at least once.
+    assert_eq!(listed_somewhere.len(), 12, "{listed_somewhere:?}");
+}
+
+#[test]
+fn allowed_transitions_of_unknown_permit_is_empty() {
+    let w = world();
+    let all = callers().pop().unwrap();
+    assert!(
+        w.book
+            .allowed_transitions(&w.site, &all, &pid("nope"), at(9, 0))
+            .is_empty()
+    );
+}
+
+#[test]
+fn allowed_handover_only_for_holder() {
+    let mut w = world();
+    active_permit(&mut w, "p1");
+    let allowed = |w: &World, who: &ActorContext| {
+        w.book
+            .allowed_transitions(&w.site, who, &pid("p1"), at(9, 0))
+    };
+    // The holder may offer; another requester may not, nor accept or
+    // withdraw while nothing is pending.
+    assert!(allowed(&w, &alice()).contains(&TransitionName::Handover));
+    let carols = allowed(&w, &carol());
+    for t in [
+        TransitionName::Handover,
+        TransitionName::AcceptHandover,
+        TransitionName::WithdrawHandover,
+    ] {
+        assert!(!carols.contains(&t), "{t:?} in {carols:?}");
+    }
+
+    offer(&mut w, "p1", "carol", at(9, 0));
+    // One offer at a time: the holder may only withdraw it.
+    let alices = allowed(&w, &alice());
+    assert!(!alices.contains(&TransitionName::Handover), "{alices:?}");
+    assert!(alices.contains(&TransitionName::WithdrawHandover));
+    assert!(!alices.contains(&TransitionName::AcceptHandover));
+    // Only the offered actor may accept it.
+    let carols = allowed(&w, &carol());
+    assert!(carols.contains(&TransitionName::AcceptHandover));
+    assert!(!carols.contains(&TransitionName::WithdrawHandover));
+    assert!(!carols.contains(&TransitionName::Handover));
+    let daves = allowed(&w, &actor("dave", "requester"));
+    assert!(!daves.contains(&TransitionName::AcceptHandover));
+}

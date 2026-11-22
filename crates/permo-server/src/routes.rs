@@ -23,6 +23,7 @@ use permo_core::{ActivityId, ActorId, Clock, PermitId, RoleId, SiteId, SystemClo
 use permo_events::WindowDto;
 use permo_events::dto::DecisionDto;
 use permo_events::{AREA_AUTHORITY, Command, RoleBook, SITE_ADMIN, SignatureInput, decode};
+use permo_mod_permits::{ActorContext, Permit};
 use permo_service::SiteService;
 use permo_store::throttle::{LoginAttempt, UNKNOWN_IP};
 use permo_store::{Principal, Store, StoreError};
@@ -40,11 +41,11 @@ use crate::config::ServerConfig;
 use crate::error::{ApiError, error_body};
 use crate::registry::{SiteRegistry, is_unknown_site};
 use crate::views::{
-    ActivatePacksRequest, AreaView, CheckRequest, CloseAreaRequest, ConfirmControlRequest,
-    CreatePermitRequest, CreateSiteRequest, EventView, EventsQuery, GrantRoleRequest, MemberView,
-    OverrideReportRow, OverrideRequest, PermitView, SiteListItem, SiteModelView, SiteView,
-    SpaceVerdict, SpaceView, StatementView, TransitionRequest, VerdictMapQuery, VerifyView,
-    override_report, recorded_view,
+    ActivatePacksRequest, AreaView, CatalogView, CheckRequest, CloseAreaRequest,
+    ConfirmControlRequest, CreatePermitRequest, CreateSiteRequest, EventView, EventsQuery,
+    GrantRoleRequest, MemberView, OverrideReportRow, OverrideRequest, PermitView, SiteListItem,
+    SiteModelView, SiteView, SpaceVerdict, SpaceView, StatementView, TransitionRequest,
+    VerdictMapQuery, VerifyView, override_report, recorded_view,
 };
 use crate::views::{Signing, SigningTicketRequest};
 
@@ -268,6 +269,10 @@ pub const ROUTES: &[Route] = &[
         path: "/api/sites/{site}/members",
     },
     Route {
+        method: "GET",
+        path: "/api/sites/{site}/catalog",
+    },
+    Route {
         method: "POST",
         path: "/api/sites/{site}/areas",
     },
@@ -335,6 +340,7 @@ pub fn handler_of(route: &Route) -> Option<MethodRouter<AppState>> {
         ("GET", "/api/sites/{site}/model") => get(site_model),
         ("GET", "/api/sites/{site}/areas") => get(closed_areas),
         ("GET", "/api/sites/{site}/members") => get(members),
+        ("GET", "/api/sites/{site}/catalog") => get(catalog),
         ("POST", "/api/sites/{site}/areas") => post(close_area),
         ("DELETE", "/api/sites/{site}/areas/{area}") => delete(reopen_area),
         ("POST", "/api/sites/{site}/roles") => post(grant_role),
@@ -950,19 +956,46 @@ async fn site_info(
     }))
 }
 
+/// The caller as the permit book sees it: its actor and its roles at the
+/// site.
+fn caller_context(snapshot: &SiteSnapshot, principal: &Principal) -> ActorContext {
+    ActorContext {
+        id: principal.actor.clone(),
+        roles: snapshot.state.roles.roles_of(&principal.actor),
+    }
+}
+
+/// The view of `p` with what `caller` may do with it at `now`.
+fn permit_view(
+    snapshot: &SiteSnapshot,
+    caller: &ActorContext,
+    p: &Permit,
+    now: Timestamp,
+) -> PermitView {
+    let runtime = &snapshot.state.runtime;
+    PermitView::new(
+        p,
+        runtime.allowed_transitions(caller, &p.id, now),
+        runtime.can_override(caller, &p.id, now),
+        runtime.confirmable_controls(caller, &p.id, now),
+    )
+}
+
 async fn list_permits(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
     Path(site): Path<SiteId>,
 ) -> Result<Json<Vec<PermitView>>, ApiError> {
     let snapshot = readable(&state, &site, &principal).await?;
+    let caller = caller_context(&snapshot, &principal);
+    let now = state.clock.now();
     Ok(Json(
         snapshot
             .state
             .runtime
             .permits
             .permits()
-            .map(PermitView::from)
+            .map(|p| permit_view(&snapshot, &caller, p, now))
             .collect(),
     ))
 }
@@ -973,8 +1006,19 @@ async fn permit_info(
     Path((site, permit)): Path<(SiteId, PermitId)>,
 ) -> Result<Json<PermitView>, ApiError> {
     let snapshot = readable(&state, &site, &principal).await?;
-    let found = snapshot.state.runtime.permits.get(&permit);
-    Ok(Json(PermitView::from(found.ok_or(ApiError::NotFound)?)))
+    let caller = caller_context(&snapshot, &principal);
+    let found = snapshot
+        .state
+        .runtime
+        .permits
+        .get(&permit)
+        .ok_or(ApiError::NotFound)?;
+    Ok(Json(permit_view(
+        &snapshot,
+        &caller,
+        found,
+        state.clock.now(),
+    )))
 }
 
 /// `GET /statements`: the statement a signature of each action names, from
@@ -1089,6 +1133,20 @@ async fn members(
             })
             .collect(),
     ))
+}
+
+/// `GET /catalog`: the work types, permit types, control kinds and
+/// override rules of the site's active packs.
+async fn catalog(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path(site): Path<SiteId>,
+) -> Result<Json<CatalogView>, ApiError> {
+    let snapshot = readable(&state, &site, &principal).await?;
+    Ok(Json(CatalogView::new(
+        snapshot.seq,
+        snapshot.state.runtime.site.packs(),
+    )))
 }
 
 /// `GET /events?from=<seq>&limit=<n>`: events with `seq >= from`, at most

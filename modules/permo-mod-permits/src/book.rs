@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::TimeDelta;
 use permo_core::{
-    ActorId, ControlKindId, Decision, ModuleId, PermitId, TimeWindow, Timestamp, Verdict,
+    ActorId, ControlKindId, Decision, ModuleId, PermitId, RoleId, TimeWindow, Timestamp, Verdict,
 };
 use permo_engine::{Activity, CheckRequest, Engine, RecheckOutcome, Site};
-use permo_pack::{OverrideRules, PackSet};
+use permo_pack::{ControlDef, OverrideRules, PackSet, TransitionName};
 use permo_spatial::Shape;
 
 use crate::model::{
@@ -32,9 +32,9 @@ pub struct PermitBook {
 /// `approved`: whether the permit went through `Approve` (ruling S18). A
 /// `Suspended` permit that never was (suspended under an override from
 /// `Requested`) cannot be resumed; it may be approved, staying `Suspended`.
-fn is_valid(state: &PermitState, approved: bool, t: &Transition) -> bool {
+fn is_valid(state: &PermitState, approved: bool, t: TransitionName) -> bool {
     use PermitState as S;
-    use Transition as T;
+    use TransitionName as T;
     match (state, t) {
         (S::Suspended { .. }, T::Resume) => return approved,
         (S::Suspended { .. }, T::Approve) => return !approved,
@@ -47,20 +47,124 @@ fn is_valid(state: &PermitState, approved: bool, t: &Transition) -> bool {
             | (S::Approved { .. }, T::Issue | T::Cancel)
             | (
                 S::Active,
-                T::Suspend { .. }
-                    | T::Complete
-                    | T::Handover { .. }
-                    | T::AcceptHandover
-                    | T::WithdrawHandover
+                T::Suspend | T::Complete | T::Handover | T::AcceptHandover | T::WithdrawHandover
             )
             | (
                 S::Suspended { .. },
-                T::Resume | T::Handover { .. } | T::AcceptHandover | T::WithdrawHandover
+                T::Resume | T::Handover | T::AcceptHandover | T::WithdrawHandover
             )
             // An overridden permit can always be stopped or finished.
-            | (S::ActiveOverridden { .. }, T::Suspend { .. } | T::Complete)
+            | (S::ActiveOverridden { .. }, T::Suspend | T::Complete)
             | (S::AwaitingClose | S::Expired, T::Close)
     )
+}
+
+/// The checks made before transition `name` of `permit` by `actor` is
+/// executed, in order: role (`Forbidden`), transition validity incl. an
+/// ended window for `Issue`/`Resume` and the pending-handover rules
+/// (`InvalidTransition`), handover party (`Forbidden`). The engine is not
+/// consulted. For `Handover`, `to` is the actor offered; `None` asks
+/// whether an offer to some actor other than the holder would pass.
+/// Returns the role the actor signs with.
+fn admissible(
+    packs: &PackSet,
+    permit: &Permit,
+    actor: &ActorContext,
+    name: TransitionName,
+    to: Option<&ActorId>,
+    now: Timestamp,
+) -> Result<RoleId, PermitError> {
+    use TransitionName as T;
+    let (_, pt) = packs
+        .permit_type(&permit.permit_type)
+        .ok_or(PermitError::UnknownPermitType)?;
+    let needed = pt.approvals.get(&name).cloned().unwrap_or_default();
+    let Some(role) = needed.iter().find(|r| actor.roles.contains(*r)).cloned() else {
+        return Err(PermitError::Forbidden { needed });
+    };
+    let ended = matches!(name, T::Issue | T::Resume) && permit.window.has_ended_at(now);
+    // An offer needs none pending (and is never to the holder); accept and
+    // withdraw need one.
+    let pending_ok = match name {
+        T::Handover => {
+            permit.pending_handover.is_none() && to.is_none_or(|to| to != &permit.holder)
+        }
+        T::AcceptHandover | T::WithdrawHandover => permit.pending_handover.is_some(),
+        _ => true,
+    };
+    if ended || !pending_ok || !is_valid(&permit.state, permit.approved, name) {
+        return Err(PermitError::InvalidTransition {
+            from: permit.state.name().to_string(),
+            transition: name,
+        });
+    }
+
+    // Only the holder may offer or withdraw, only the offered actor may accept
+    // (the role was checked above; `needed` is empty: it is identity).
+    let wrong_party = match (name, &permit.pending_handover) {
+        (T::Handover, _) => permit.holder != actor.id,
+        (T::AcceptHandover, Some(p)) => p.to != actor.id,
+        (T::WithdrawHandover, Some(_)) => permit.holder != actor.id,
+        _ => false,
+    };
+    if wrong_party {
+        return Err(PermitError::Forbidden {
+            needed: BTreeSet::new(),
+        });
+    }
+    Ok(role)
+}
+
+/// The checks of an override of `permit` by `actor` that depend on neither
+/// the request nor the engine, in order: role `override-authority`
+/// (`Forbidden`), state and window (`InvalidOverride`). Returns the gate the
+/// override would return the permit to.
+fn override_admissible(
+    permit: &Permit,
+    actor: &ActorContext,
+    now: Timestamp,
+) -> Result<OverrideOrigin, PermitError> {
+    let role = RoleId::new(OVERRIDE_AUTHORITY);
+    if !actor.roles.contains(&role) {
+        return Err(PermitError::Forbidden {
+            needed: BTreeSet::from([role]),
+        });
+    }
+    let from = match permit.state {
+        PermitState::Requested => OverrideOrigin::Requested,
+        PermitState::Approved { .. } => OverrideOrigin::Approved,
+        PermitState::Suspended { .. } => OverrideOrigin::Suspended,
+        _ => {
+            return Err(PermitError::InvalidOverride(format!(
+                "not allowed from state {}",
+                permit.state.name()
+            )));
+        }
+    };
+    if permit.window.has_ended_at(now) {
+        return Err(PermitError::InvalidOverride(
+            "the permit's window has ended".into(),
+        ));
+    }
+    Ok(from)
+}
+
+/// The definition of control `kind` if `actor` may confirm it: it holds the
+/// pack's `confirm_role`. An undefined kind can be confirmed by nobody.
+fn confirmable<'a>(
+    packs: &'a PackSet,
+    actor: &ActorContext,
+    kind: &ControlKindId,
+) -> Result<&'a ControlDef, PermitError> {
+    let def = packs.control(kind).ok_or(PermitError::Forbidden {
+        needed: BTreeSet::new(),
+    })?;
+    if !actor.roles.contains(&def.confirm_role) {
+        return Err(PermitError::Forbidden {
+            needed: BTreeSet::from([def.confirm_role.clone()]),
+        });
+    }
+    Ok(def)
 }
 
 /// The gated site activity representing `permit`, built from its pack work type.
@@ -151,6 +255,76 @@ impl PermitBook {
         self.permits.values()
     }
 
+    /// The transitions of permit `id` that `actor` may apply at `now`, in
+    /// declaration order: exactly those passing the checks
+    /// [`PermitBook::transition`] makes before executing one (role, state,
+    /// window, pending handover, handover party). The engine's verdict is
+    /// not evaluated: it is decided on execution. `Handover` is listed when
+    /// an offer to some actor other than the holder would pass. Empty for an
+    /// unknown permit.
+    pub fn allowed_transitions(
+        &self,
+        site: &Site,
+        actor: &ActorContext,
+        id: &PermitId,
+        now: Timestamp,
+    ) -> Vec<TransitionName> {
+        let Some(permit) = self.permits.get(id) else {
+            return Vec::new();
+        };
+        TransitionName::ALL
+            .into_iter()
+            .filter(|n| admissible(site.packs(), permit, actor, *n, None, now).is_ok())
+            .collect()
+    }
+
+    /// Whether `actor` may override permit `id` at `now` as far as role,
+    /// state and window go (see [`PermitBook::override_permit`]); the
+    /// request (reason, category, duration) and the engine's verdict are
+    /// checked on execution.
+    pub fn can_override(&self, actor: &ActorContext, id: &PermitId, now: Timestamp) -> bool {
+        self.permits
+            .get(id)
+            .is_some_and(|p| override_admissible(p, actor, now).is_ok())
+    }
+
+    /// The control kinds the permit's last decision requires that `actor`
+    /// may confirm (see [`PermitBook::confirm_control`]) and that are not
+    /// confirmed and valid at `now`, in kind order.
+    pub fn confirmable_controls(
+        &self,
+        packs: &PackSet,
+        actor: &ActorContext,
+        id: &PermitId,
+        now: Timestamp,
+    ) -> Vec<ControlKindId> {
+        let Some(permit) = self.permits.get(id) else {
+            return Vec::new();
+        };
+        let Some(Verdict::Conditional(required)) =
+            permit.last_decision.as_ref().map(|d| &d.verdict)
+        else {
+            return Vec::new();
+        };
+        // Every attached control of the kind (at least one) confirmed and valid.
+        let confirmed = |kind: &ControlKindId| {
+            let mut attached = permit
+                .controls
+                .iter()
+                .filter(|c| &c.control.kind == kind)
+                .peekable();
+            attached.peek().is_some() && attached.all(|c| c.is_confirmed_at(now))
+        };
+        required
+            .iter()
+            .map(|c| &c.kind)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter(|k| confirmable(packs, actor, k).is_ok() && !confirmed(k))
+            .cloned()
+            .collect()
+    }
+
     /// Creates a `Draft` permit. The window must end after it starts
     /// (`InvalidWindow`), be closed and no longer than
     /// the permit type's `max_duration_hours`. A duplicate id is reported as
@@ -215,47 +389,12 @@ impl PermitBook {
         now: Timestamp,
     ) -> Result<PermitState, PermitError> {
         let permit = self.permits.get_mut(id).ok_or(PermitError::UnknownPermit)?;
-        let (_, pt) = site
-            .packs()
-            .permit_type(&permit.permit_type)
-            .ok_or(PermitError::UnknownPermitType)?;
         let name = t.name();
-        let needed = pt.approvals.get(&name).cloned().unwrap_or_default();
-        let Some(role) = needed.iter().find(|r| actor.roles.contains(*r)).cloned() else {
-            return Err(PermitError::Forbidden { needed });
+        let to = match &t {
+            Transition::Handover { to } => Some(to),
+            _ => None,
         };
-        let ended =
-            matches!(t, Transition::Issue | Transition::Resume) && permit.window.has_ended_at(now);
-        // An offer needs none pending; accept and withdraw need one.
-        let pending_ok = match &t {
-            Transition::Handover { to } => {
-                permit.pending_handover.is_none() && to != &permit.holder
-            }
-            Transition::AcceptHandover | Transition::WithdrawHandover => {
-                permit.pending_handover.is_some()
-            }
-            _ => true,
-        };
-        if ended || !pending_ok || !is_valid(&permit.state, permit.approved, &t) {
-            return Err(PermitError::InvalidTransition {
-                from: permit.state.name().to_string(),
-                transition: name,
-            });
-        }
-
-        // Only the holder may offer or withdraw, only the offered actor may accept
-        // (the role was checked above; `needed` is empty: it is identity).
-        let wrong_party = match (&t, &permit.pending_handover) {
-            (Transition::Handover { .. }, _) => permit.holder != actor.id,
-            (Transition::AcceptHandover, Some(p)) => p.to != actor.id,
-            (Transition::WithdrawHandover, Some(_)) => permit.holder != actor.id,
-            _ => false,
-        };
-        if wrong_party {
-            return Err(PermitError::Forbidden {
-                needed: BTreeSet::new(),
-            });
-        }
+        let role = admissible(site.packs(), permit, actor, name, to, now)?;
 
         let mut decision = None;
         let next = match t {
@@ -395,22 +534,8 @@ impl PermitBook {
         now: Timestamp,
     ) -> Result<PermitState, PermitError> {
         let permit = self.permits.get_mut(id).ok_or(PermitError::UnknownPermit)?;
-        let role = permo_core::RoleId::new(OVERRIDE_AUTHORITY);
-        if !actor.roles.contains(&role) {
-            return Err(PermitError::Forbidden {
-                needed: BTreeSet::from([role]),
-            });
-        }
+        let from = override_admissible(permit, actor, now)?;
         let invalid = |m: String| Err(PermitError::InvalidOverride(m));
-        let from = match permit.state {
-            PermitState::Requested => OverrideOrigin::Requested,
-            PermitState::Approved { .. } => OverrideOrigin::Approved,
-            PermitState::Suspended { .. } => OverrideOrigin::Suspended,
-            _ => return invalid(format!("not allowed from state {}", permit.state.name())),
-        };
-        if permit.window.has_ended_at(now) {
-            return invalid("the permit's window has ended".into());
-        }
         if reason.trim().is_empty() || reason.chars().count() > MAX_REASON_CHARS {
             return invalid(format!(
                 "reason must be 1 to {MAX_REASON_CHARS} characters and not blank"
@@ -472,14 +597,7 @@ impl PermitBook {
         now: Timestamp,
     ) -> Result<(), PermitError> {
         let permit = self.permits.get_mut(id).ok_or(PermitError::UnknownPermit)?;
-        let def = packs.control(kind).ok_or(PermitError::Forbidden {
-            needed: BTreeSet::new(),
-        })?;
-        if !actor.roles.contains(&def.confirm_role) {
-            return Err(PermitError::Forbidden {
-                needed: BTreeSet::from([def.confirm_role.clone()]),
-            });
-        }
+        let def = confirmable(packs, actor, kind)?;
         // Fail closed: an unrepresentable expiry is treated as already expired.
         let valid_until = def.valid_for_minutes.map(|m| {
             TimeDelta::try_minutes(i64::from(m))

@@ -253,6 +253,22 @@ impl PackSet {
         self.packs.get(*pi)?.work_types.get(*wi)
     }
 
+    /// Every work type, in pack order; for an id several packs define, the
+    /// definition [`PackSet::work_type`] returns (the first).
+    pub fn work_types(&self) -> Vec<&WorkTypeDef> {
+        self.packs
+            .iter()
+            .enumerate()
+            .flat_map(|(pi, p)| {
+                p.work_types
+                    .iter()
+                    .enumerate()
+                    .filter(move |(wi, w)| self.work_types.get(&w.id) == Some(&(pi, *wi)))
+                    .map(|(_, w)| w)
+            })
+            .collect()
+    }
+
     /// Merged definition across packs: component-wise max reach, most
     /// restrictive verdict (Conditional controls unioned).
     pub fn hazard(&self, tag: &HazardTag) -> Option<HazardDef> {
@@ -310,6 +326,17 @@ impl PackSet {
             .find(|c| &c.kind == kind)
     }
 
+    /// Every control kind's definition, in pack order: the one
+    /// [`PackSet::control`] returns for it (the first).
+    pub fn controls(&self) -> Vec<&ControlDef> {
+        let mut seen = BTreeSet::new();
+        self.packs
+            .iter()
+            .flat_map(|p| p.controls.iter())
+            .filter(|c| seen.insert(&c.kind))
+            .collect()
+    }
+
     /// The statement for `action` with the pack that defines it; packs
     /// defining one agree (checked in `new`).
     pub fn statement(&self, action: SignableAction) -> Option<(&PackRef, &StatementDef)> {
@@ -357,6 +384,24 @@ impl PackSet {
         let pack = self.packs.get(idx)?;
         let pt = pack.permit_types.iter().find(|p| p.id == local)?;
         self.refs.get(idx).map(|r| (r, pt))
+    }
+
+    /// Every permit type with the pack that defines it, in pack order; for
+    /// a local id a pack defines twice, the definition
+    /// [`PackSet::permit_type`] returns (the first). Its namespaced id is
+    /// `"<pack-id>/<permit-type-id>"`.
+    pub fn permit_types(&self) -> Vec<(&PackRef, &PermitTypeDef)> {
+        self.packs
+            .iter()
+            .zip(self.refs.iter())
+            .flat_map(|(p, r)| {
+                let mut seen = BTreeSet::new();
+                p.permit_types
+                    .iter()
+                    .filter(move |pt| seen.insert(pt.id.as_str()))
+                    .map(move |pt| (r, pt))
+            })
+            .collect()
     }
 
     pub fn refs(&self) -> Vec<PackRef> {

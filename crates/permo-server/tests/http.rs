@@ -1198,9 +1198,19 @@ async fn permit_view_matches_state(pool: PgPool) {
         "{one}"
     );
 
-    let (status, all) = w.get("bob", "/api/sites/demo/permits").await;
+    let (status, all) = w.get("alice", "/api/sites/demo/permits").await;
     assert_eq!(status, StatusCode::OK, "{all}");
     assert_eq!(all, json!([one]));
+    // Another member reads the same permit; only what the caller may do
+    // with it differs.
+    let (status, mut bobs) = w.get("bob", "/api/sites/demo/permits").await;
+    assert_eq!(status, StatusCode::OK, "{bobs}");
+    let mut alices = one.clone();
+    for key in ["allowed_transitions", "can_override", "can_confirm"] {
+        alices.as_object_mut().unwrap().remove(key);
+        bobs[0].as_object_mut().unwrap().remove(key);
+    }
+    assert_eq!(bobs, json!([alices]));
 
     // A permit that does not exist is 404 for a member too.
     let (status, body) = w.get("alice", "/api/sites/demo/permits/NOPE").await;

@@ -15,11 +15,15 @@ use permo_events::{Command, DecisionDto, PackPin, TransitionDto, WindowDto};
 use permo_mod_permits::{
     Override, OverrideOrigin, PendingHandover, Permit, PermitState, Transition,
 };
-use permo_pack::{StatementDef, statement_hash};
+use permo_pack::{
+    ControlDef, OverrideRules, PackSet, PermitTypeDef, StatementDef, TransitionName, WorkTypeDef,
+    statement_hash,
+};
 use permo_spatial::Shape;
 use permo_store::VerifyReport;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use utoipa::ToSchema;
 
 use crate::actor::Recorded;
@@ -342,6 +346,20 @@ pub struct PermitView {
     pub override_: Option<OverrideView>,
     /// The holder's open handover offer, else null.
     pub pending_handover: Option<PendingHandoverView>,
+    /// The transitions the caller may apply now (names as in a transition
+    /// request's `name`), in lifecycle order: role, state, window and
+    /// handover rules pass. The engine's verdict is decided on execution.
+    #[schema(value_type = Vec<String>)]
+    pub allowed_transitions: Vec<TransitionName>,
+    /// Whether the caller may override the permit now: it holds
+    /// `override-authority` and the permit is `requested`, `approved` (also
+    /// blocked) or `suspended` (also by the system) with its window not
+    /// ended. Reason, category, duration and the verdict are checked on
+    /// execution.
+    pub can_override: bool,
+    /// The control kinds the last decision requires that the caller may
+    /// confirm and that are not confirmed and valid now, in kind order.
+    pub can_confirm: Vec<String>,
 }
 
 /// An emergency override of a permit.
@@ -473,8 +491,15 @@ impl StatementView {
     }
 }
 
-impl From<&Permit> for PermitView {
-    fn from(p: &Permit) -> PermitView {
+impl PermitView {
+    /// The view of `p` for a caller, with what the server says that caller
+    /// may do with it.
+    pub fn new(
+        p: &Permit,
+        allowed_transitions: Vec<TransitionName>,
+        can_override: bool,
+        can_confirm: Vec<ControlKindId>,
+    ) -> PermitView {
         PermitView {
             id: p.id.clone(),
             permit_type: p.permit_type.clone(),
@@ -496,6 +521,129 @@ impl From<&Permit> for PermitView {
             last_decision: p.last_decision.as_ref().map(DecisionDto::from),
             override_: current_override(p).map(OverrideView::from),
             pending_handover: p.pending_handover.as_ref().map(PendingHandoverView::from),
+            allowed_transitions,
+            can_override,
+            can_confirm: can_confirm.iter().map(|k| k.as_str().to_string()).collect(),
+        }
+    }
+}
+
+/// `GET /catalog`: what the site's active packs define, for building forms.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CatalogView {
+    pub seq: i64,
+    pub work_types: Vec<WorkTypeView>,
+    pub permit_types: Vec<PermitTypeView>,
+    pub controls: Vec<ControlDefView>,
+    /// The strictest override rules across the packs; null when none
+    /// defines any (no override is possible).
+    #[serde(rename = "override")]
+    pub override_: Option<OverrideRulesView>,
+}
+
+/// A work type of the catalog.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct WorkTypeView {
+    /// Namespaced: `<pack-id>/<work-type-id>`.
+    #[schema(value_type = String)]
+    pub id: WorkTypeId,
+    pub name: String,
+}
+
+/// A permit type of the catalog.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PermitTypeView {
+    /// Namespaced: `<pack-id>/<permit-type-id>`, as a create request names it.
+    pub id: String,
+    #[schema(value_type = String)]
+    pub work_type: WorkTypeId,
+    pub max_duration_hours: u32,
+    /// The roles that may apply each transition (by transition name); a
+    /// transition not listed can be applied by nobody.
+    #[schema(value_type = BTreeMap<String, Vec<String>>)]
+    pub approvals: BTreeMap<TransitionName, Vec<String>>,
+}
+
+/// A control kind of the catalog.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ControlDefView {
+    pub kind: String,
+    /// The role that may confirm it.
+    pub confirm_role: String,
+    /// How long a confirmation stays valid; null: until the permit ends.
+    pub valid_for_minutes: Option<u32>,
+}
+
+/// The override rules of the catalog.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct OverrideRulesView {
+    pub max_minutes: u32,
+    pub categories: Vec<String>,
+}
+
+impl CatalogView {
+    pub fn new(seq: i64, packs: &PackSet) -> CatalogView {
+        CatalogView {
+            seq,
+            work_types: packs
+                .work_types()
+                .into_iter()
+                .map(WorkTypeView::from)
+                .collect(),
+            permit_types: packs
+                .permit_types()
+                .into_iter()
+                .map(|(pack, pt)| PermitTypeView::new(pack, pt))
+                .collect(),
+            controls: packs
+                .controls()
+                .into_iter()
+                .map(ControlDefView::from)
+                .collect(),
+            override_: packs.override_rules().as_ref().map(OverrideRulesView::from),
+        }
+    }
+}
+
+impl From<&WorkTypeDef> for WorkTypeView {
+    fn from(w: &WorkTypeDef) -> WorkTypeView {
+        WorkTypeView {
+            id: w.id.clone(),
+            name: w.name.clone(),
+        }
+    }
+}
+
+impl PermitTypeView {
+    fn new(pack: &PackRef, pt: &PermitTypeDef) -> PermitTypeView {
+        PermitTypeView {
+            id: format!("{}/{}", pack.id, pt.id),
+            work_type: pt.work_type.clone(),
+            max_duration_hours: pt.max_duration_hours,
+            approvals: pt
+                .approvals
+                .iter()
+                .map(|(t, roles)| (*t, roles.iter().map(|r| r.as_str().to_string()).collect()))
+                .collect(),
+        }
+    }
+}
+
+impl From<&ControlDef> for ControlDefView {
+    fn from(c: &ControlDef) -> ControlDefView {
+        ControlDefView {
+            kind: c.kind.as_str().to_string(),
+            confirm_role: c.confirm_role.as_str().to_string(),
+            valid_for_minutes: c.valid_for_minutes,
+        }
+    }
+}
+
+impl From<&OverrideRules> for OverrideRulesView {
+    fn from(o: &OverrideRules) -> OverrideRulesView {
+        OverrideRulesView {
+            max_minutes: o.max_override_minutes,
+            categories: o.categories.iter().cloned().collect(),
         }
     }
 }

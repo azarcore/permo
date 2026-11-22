@@ -79,7 +79,7 @@ pub struct RecordedResponse {
 #[derive(Serialize, ToSchema)]
 pub struct ErrorBody {
     /// Machine-readable code, e.g. `unauthorized`, `forbidden`, `not_found`,
-    /// `invalid_input`, `conflict`, `busy`.
+    /// `invalid_input`, `conflict`, `busy`, `timeout`, `outcome_unknown`.
     pub error: String,
     pub message: String,
 }
@@ -97,6 +97,18 @@ pub struct ChainBrokenBody {
 #[derive(utoipa::IntoResponses)]
 #[allow(dead_code)]
 pub enum ReadErrors {
+    #[response(
+        status = 400,
+        description = "bad_request (a request the server cannot parse)"
+    )]
+    BadRequest(ErrorBody),
+    #[response(status = 405, description = "method_not_allowed")]
+    MethodNotAllowed(ErrorBody),
+    #[response(
+        status = 415,
+        description = "invalid_input (unsupported media type: JSON bodies need `Content-Type: application/json`)"
+    )]
+    UnsupportedMediaType(ErrorBody),
     #[response(status = 401, description = "unauthorized")]
     Unauthorized(ErrorBody),
     #[response(
@@ -115,10 +127,59 @@ pub enum ReadErrors {
     Unavailable(ErrorBody),
 }
 
+/// Errors of the site-admin read endpoints (`/verify`).
+#[derive(utoipa::IntoResponses)]
+#[allow(dead_code)]
+pub enum AdminReadErrors {
+    #[response(
+        status = 400,
+        description = "bad_request (a request the server cannot parse)"
+    )]
+    BadRequest(ErrorBody),
+    #[response(status = 405, description = "method_not_allowed")]
+    MethodNotAllowed(ErrorBody),
+    #[response(
+        status = 415,
+        description = "invalid_input (unsupported media type: JSON bodies need `Content-Type: application/json`)"
+    )]
+    UnsupportedMediaType(ErrorBody),
+    #[response(status = 401, description = "unauthorized")]
+    Unauthorized(ErrorBody),
+    #[response(
+        status = 403,
+        description = "forbidden (a member of the site without the site-admin role)"
+    )]
+    Forbidden(ErrorBody),
+    #[response(
+        status = 404,
+        description = "not_found (also for a site the caller is not a member of)"
+    )]
+    NotFound(ErrorBody),
+    #[response(status = 500, description = "internal")]
+    Internal(ErrorBody),
+    #[response(
+        status = 503,
+        description = "busy, site_stopped, timeout, quarantined or shutting_down"
+    )]
+    Unavailable(ErrorBody),
+}
+
 /// Errors of the command endpoints.
 #[derive(utoipa::IntoResponses)]
 #[allow(dead_code)]
 pub enum CommandErrors {
+    #[response(
+        status = 400,
+        description = "bad_request (a request the server cannot parse)"
+    )]
+    BadRequest(ErrorBody),
+    #[response(status = 405, description = "method_not_allowed")]
+    MethodNotAllowed(ErrorBody),
+    #[response(
+        status = 415,
+        description = "invalid_input (unsupported media type: JSON bodies need `Content-Type: application/json`)"
+    )]
+    UnsupportedMediaType(ErrorBody),
     #[response(status = 401, description = "unauthorized")]
     Unauthorized(ErrorBody),
     #[response(
@@ -139,7 +200,7 @@ pub enum CommandErrors {
     Internal(ErrorBody),
     #[response(
         status = 503,
-        description = "busy, site_stopped, timeout, quarantined or shutting_down"
+        description = "busy, site_stopped, timeout, outcome_unknown, quarantined or shutting_down; for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying)"
     )]
     Unavailable(ErrorBody),
 }
@@ -184,7 +245,7 @@ impl Modify for BearerAuth {
 #[openapi(
     info(title = "Permo server", version = "0.1.0",
         description = "Permit-to-work safety interlock: real-time server core."),
-    paths(health, openapi_doc, auth_token, whoami, list_sites, create_site, site_info, list_permits, create_permit, permit_info, transition_permit, confirm_control, events, stream, verify, verdict_map, close_area, reopen_area, grant_role, revoke_role, activate_packs, check),
+    paths(health, openapi_doc, auth_token, whoami, list_sites, create_site, site_info, list_permits, create_permit, permit_info, transition_permit, confirm_control, events, stream, verify, verdict_map, close_area, reopen_area, grant_role, revoke_role, activate_packs, check, release_site),
     components(schemas(
         PackPinSchema, WindowSchema, HealthResponse, TokenResponse, WhoamiResponse,
         SeqResponse, RecordedResponse, ErrorBody, ChainBrokenBody, ControlView,
@@ -211,7 +272,7 @@ fn openapi_doc() {}
 
 #[utoipa::path(post, path = "/api/auth/token", tag = "auth", summary = "Exchange username and password for a bearer token",
     request_body = crate::routes::TokenRequest,
-    responses((status = 201, body = TokenResponse), (status = 401, description = "Invalid credentials", body = ErrorBody), (status = 422, body = ErrorBody)),
+    responses((status = 201, body = TokenResponse), (status = 400, description = "bad_request", body = ErrorBody), (status = 401, description = "Invalid credentials", body = ErrorBody), (status = 405, description = "method_not_allowed", body = ErrorBody), (status = 415, description = "invalid_input (unsupported media type)", body = ErrorBody), (status = 422, description = "invalid_input (also a label longer than 128 characters or with control characters)", body = ErrorBody), (status = 503, description = "timeout", body = ErrorBody)),
     security(()))]
 #[allow(dead_code)]
 fn auth_token() {}
@@ -230,7 +291,7 @@ fn list_sites() {}
 
 #[utoipa::path(post, path = "/api/sites", tag = "sites", summary = "Create a site (the caller must be one of its admins)",
     request_body = CreateSiteRequest,
-    responses((status = 201, description = "Site created; seq is that of the SiteCreated event", body = SeqResponse), (status = 401, body = ErrorBody), (status = 403, body = ErrorBody), (status = 409, description = "site_exists", body = ErrorBody), (status = 422, body = ErrorBody)),
+    responses((status = 201, description = "Site created; seq is that of the SiteCreated event", body = SeqResponse), (status = 400, description = "bad_request", body = ErrorBody), (status = 401, body = ErrorBody), (status = 403, description = "forbidden (the caller is not one of the admins)", body = ErrorBody), (status = 405, description = "method_not_allowed", body = ErrorBody), (status = 409, description = "site_exists", body = ErrorBody), (status = 413, description = "payload_too_large", body = ErrorBody), (status = 415, description = "invalid_input (unsupported media type)", body = ErrorBody), (status = 422, description = "invalid_input (TOML that does not parse or validate, a site id that is not the model's, an unknown or wrong pack pin) or unknown_actor", body = ErrorBody), (status = 503, description = "timeout (the site may or may not have been created) or shutting_down", body = ErrorBody)),
     security(("bearer" = [])))]
 #[allow(dead_code)]
 fn create_site() {}
@@ -289,14 +350,14 @@ fn events() {}
 
 #[utoipa::path(get, path = "/api/sites/{site}/stream", tag = "audit", summary = "Live event stream (server-sent events)",
     params(("site" = String, Path, description = "Site id"), ("from" = Option<i64>, Query, description = "Replay stored events with seq > from first")),
-    responses((status = 200, content_type = "text/event-stream", body = String, description = "Server-sent events. Each message has `id: <seq>`, `event: <kind>` and `data: <EventBody JSON>`. Event names are the event kinds: site_created, packs_activated, role_granted, role_revoked, area_closed, area_reopened, permit_created, permit_transitioned, control_confirmed, ticked, check_recorded; and `resync` (data {missed, last_seq}) after which the stream closes and the client reconnects with from=<last_seq>."), ReadErrors),
+    responses((status = 200, content_type = "text/event-stream", body = String, description = "Server-sent events. Each message has `id: <seq>`, `event: <kind>` and `data: <EventBody JSON>`. Event names are the event kinds: site_created, packs_activated, role_granted, role_revoked, area_closed, area_reopened, permit_created, permit_transitioned, control_confirmed, ticked, check_recorded; `resync` (data {missed, last_seq}) after which the stream closes; and `unavailable` (data {reason: \"quarantined\", last_seq}) when the site is quarantined, after which the stream closes. On ANY disconnect (resync, unavailable, server shutdown, network error) the client must reconnect with from=<last received id>; the Last-Event-ID header is not honoured. The stream holds one of the server's concurrent-request slots while open."), ReadErrors),
     security(("bearer" = [])))]
 #[allow(dead_code)]
 fn stream() {}
 
 #[utoipa::path(get, path = "/api/sites/{site}/verify", tag = "audit", summary = "Verify the hash chain of the log",
     params(("site" = String, Path, description = "Site id")),
-    responses((status = 200, body = VerifyView), (status = 409, description = "chain_broken; the body also carries the offending seq", body = ChainBrokenBody), ReadErrors),
+    responses((status = 200, body = VerifyView), (status = 409, description = "chain_broken; the body also carries the offending seq", body = ChainBrokenBody), AdminReadErrors),
     security(("bearer" = [])))]
 #[allow(dead_code)]
 fn verify() {}
@@ -353,3 +414,10 @@ fn activate_packs() {}
     security(("bearer" = [])))]
 #[allow(dead_code)]
 fn check() {}
+
+#[utoipa::path(post, path = "/api/sites/{site}/release", tag = "sites", summary = "Take a quarantined site out of quarantine (site admins only)",
+    params(("site" = String, Path, description = "Site id")),
+    responses((status = 204, description = "Released (or was not quarantined); the next request reopens the site from the log"), AdminReadErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn release_site() {}

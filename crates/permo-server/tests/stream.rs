@@ -38,6 +38,7 @@ fn at(h: u32, m: u32) -> Timestamp {
 struct World {
     app: Router,
     store: Store,
+    registry: SiteRegistry,
     actors: BTreeMap<&'static str, ActorId>,
     tokens: BTreeMap<&'static str, String>,
 }
@@ -124,6 +125,18 @@ async fn json_of(resp: axum::response::Response) -> (StatusCode, Value) {
 /// `root` (site admin), `alice` (requester), `bob` (area authority) and
 /// `mallory` (no role); site `demo` is created, seq 1..=3.
 async fn world(pool: PgPool, broadcast_capacity: usize) -> World {
+    world_with(
+        pool,
+        ActorConfig {
+            broadcast_capacity,
+            ..ActorConfig::default()
+        },
+    )
+    .await
+}
+
+/// [`world`] with the given actor configuration (ticks hourly).
+async fn world_with(pool: PgPool, cfg: ActorConfig) -> World {
     let store = Store::from_pool(pool);
     let mut actors = BTreeMap::new();
     let mut tokens = BTreeMap::new();
@@ -152,9 +165,8 @@ async fn world(pool: PgPool, broadcast_capacity: usize) -> World {
         .unwrap();
     let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(at(7, 0)));
     let cfg = ActorConfig {
-        broadcast_capacity,
         tick_interval: Duration::from_secs(3600),
-        ..ActorConfig::default()
+        ..cfg
     };
     let registry = SiteRegistry::new(store.clone(), clock.clone(), cfg);
     let config = ServerConfig::from_toml(
@@ -164,13 +176,14 @@ async fn world(pool: PgPool, broadcast_capacity: usize) -> World {
     .unwrap();
     let app = router(AppState {
         store: store.clone(),
-        registry,
+        registry: registry.clone(),
         clock,
         config,
     });
     let w = World {
         app,
         store,
+        registry,
         actors,
         tokens,
     };
@@ -509,4 +522,59 @@ async fn open_stream_ends_on_shutdown(_pool: PgPoolOptions, opts: PgConnectOptio
         .await
         .unwrap()
         .unwrap();
+}
+
+/// A site quarantined after repeated actor failures: an open stream gets
+/// `event: unavailable` with the last seq it delivered and closes; new
+/// streams are refused with 503; a site admin's release brings it back.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn quarantine_ends_open_streams(pool: PgPool) {
+    // Every grant of `fire-watch` panics inside the site actor.
+    let w = world_with(
+        pool,
+        ActorConfig {
+            hook: Some(Arc::new(|c: &permo_events::Command| match c {
+                permo_events::Command::GrantRole { role, .. } if role.as_str() == "fire-watch" => {
+                    permo_server::HookAction::Panic
+                }
+                _ => permo_server::HookAction::Proceed,
+            })),
+            ..ActorConfig::default()
+        },
+    )
+    .await;
+    let mut feed = w.stream("alice", "").await;
+    let grant = json!({"actor": w.actors["mallory"], "role": "fire-watch"});
+    for k in 0..5 {
+        let (status, body) = w.post("root", "/api/sites/demo/roles", &grant).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "crash {k}: {body}");
+    }
+    let frame = feed.next().await;
+    assert_eq!(frame.event.as_deref(), Some("unavailable"), "{frame:?}");
+    assert_eq!(frame.data, json!({"reason": "quarantined", "last_seq": 3}));
+    let end = feed.next_within(Duration::from_secs(5)).await;
+    assert!(matches!(end, Ok(None)), "the stream must close: {end:?}");
+    let (status, body) = json_of(w.open("alice", "").await).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["error"], "quarantined");
+
+    // A site admin releases it: streams open again from the log.
+    let req = Request::post("/api/sites/demo/release")
+        .header(header::AUTHORIZATION, w.auth("root"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        w.app.clone().oneshot(req).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    let mut feed = w.stream("alice", "?from=2").await;
+    assert_eq!(feed.next().await.id, Some(3));
+    let running: Vec<SiteId> = w
+        .registry
+        .running_sites()
+        .await
+        .into_iter()
+        .map(|h| h.site)
+        .collect();
+    assert_eq!(running, [SiteId::new("demo")]);
 }

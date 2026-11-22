@@ -20,9 +20,13 @@
 //! A subscriber that falls behind the broadcast buffer (`Lagged(n)`) gets
 //! `event: resync` with `data: {"missed": n, "last_seq": <last sent>}` and
 //! the stream closes; it is never silently skipped forward. The client
-//! reconnects with `from=<last_seq>`. A store failure mid-stream also ends
-//! the stream (logged); reconnecting with the last received id loses
-//! nothing.
+//! reconnects with `from=<last_seq>`. When the site is quarantined, an open
+//! stream gets `event: unavailable` with
+//! `data: {"reason": "quarantined", "last_seq": <last sent>}` and closes
+//! (new streams are refused with `503` until the site is released). A
+//! store failure mid-stream also ends the stream (logged). On **any**
+//! disconnect the client reconnects with `from=<last received id>`, which
+//! loses nothing; the `Last-Event-ID` header is not honoured.
 //!
 //! Authentication is the `Authorization` header only (a token in the URL
 //! would end up in logs). Read access (at least one role at the site) is
@@ -42,12 +46,14 @@ use permo_events::{EventBody, decode};
 use permo_store::Store;
 use serde::Deserialize;
 use serde_json::json;
+use tokio::sync::watch;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 
 use crate::actor::LiveEvent;
 use crate::auth::Authenticated;
 use crate::error::ApiError;
+use crate::registry::SlotStatus;
 use crate::routes::{ApiQuery, AppState, readable};
 
 /// Interval of the keep-alive comment.
@@ -75,6 +81,7 @@ pub async fn stream(
     }
     // Subscribe first: everything recorded from here on is broadcast to us.
     let live = state.registry.get(&site).await?.subscribe();
+    let status = state.registry.status(&site).await;
     let snapshot = readable(&state, &site, &principal).await?;
     let (last_sent, replaying) = match query.from {
         None => (snapshot.seq, false),
@@ -90,6 +97,7 @@ pub async fn stream(
         store: state.store.clone(),
         site,
         live: BroadcastStream::new(live),
+        status,
         last_sent,
         replaying,
         held: None,
@@ -109,6 +117,8 @@ struct Feed {
     store: Store,
     site: SiteId,
     live: BroadcastStream<LiveEvent>,
+    /// The site's availability: the stream ends when it is quarantined.
+    status: watch::Receiver<SlotStatus>,
     /// Seq of the last event queued for sending.
     last_sent: i64,
     /// Still replaying stored events after `from`.
@@ -160,7 +170,29 @@ impl Feed {
             }
             return self.push(held.seq, &held.body);
         }
-        match self.live.next().await {
+        let status = &mut self.status;
+        let quarantined = async {
+            let signalled = status
+                .wait_for(|s| *s == SlotStatus::Quarantined)
+                .await
+                .is_ok();
+            if !signalled {
+                // The slot is gone (never for a running site): no signal.
+                std::future::pending::<()>().await;
+            }
+        };
+        let next = tokio::select! {
+            biased;
+            () = quarantined => {
+                let data = json!({"reason": "quarantined", "last_seq": self.last_sent});
+                self.queue
+                    .push_back(Event::default().event("unavailable").data(data.to_string()));
+                self.done = true;
+                return Ok(());
+            }
+            next = self.live.next() => next,
+        };
+        match next {
             // The site's broadcast sender is gone: nothing more will come.
             None => self.done = true,
             Some(Err(BroadcastStreamRecvError::Lagged(missed))) => self.resync(missed),

@@ -916,12 +916,14 @@ async fn create_site_requires_admin_and_is_unique(pool: PgPool) {
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn full_site_channel_answers_503(pool: PgPool) {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    // The first check executed anywhere sleeps 2 s inside its site actor.
+    // The first check executed anywhere waits inside its site actor until
+    // released.
+    let release = Arc::new(tokio::sync::Notify::new());
     let checks = Arc::new(AtomicUsize::new(0));
-    let seen = checks.clone();
+    let (seen, hook_release) = (checks.clone(), release.clone());
     let hook: permo_server::Hook = Arc::new(move |command| match command {
         permo_events::Command::Check { .. } if seen.fetch_add(1, Ordering::SeqCst) == 0 => {
-            permo_server::HookAction::Delay(Duration::from_secs(2))
+            permo_server::HookAction::Wait(hook_release.clone())
         }
         _ => permo_server::HookAction::Proceed,
     });
@@ -960,34 +962,48 @@ async fn full_site_channel_answers_503(pool: PgPool) {
             (status, retry, body)
         })
     };
+    let until = |what: &'static str, ready: Box<dyn Fn() -> bool + Send>| async move {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !ready() {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting: {what}"));
+    };
 
     // The slow check is being executed: the channel is empty again.
     let slow = check("demo");
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while checks.load(Ordering::SeqCst) == 0 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap();
-    // Two more: one fills the channel (capacity 1), the other is refused.
-    let (a, b) = (check("demo"), check("demo"));
-    // Another site answers while `demo` is still executing the slow check.
-    let other = check("other").await.unwrap();
-    assert_eq!(other.0, StatusCode::CREATED, "{}", other.2);
-    assert!(!slow.is_finished(), "the other site waited for demo");
-
-    let (a, b) = (a.await.unwrap(), b.await.unwrap());
-    let (queued, refused) = if a.0 == StatusCode::SERVICE_UNAVAILABLE {
-        (b, a)
-    } else {
-        (a, b)
-    };
+    let executing = checks.clone();
+    until(
+        "the slow check executes",
+        Box::new(move || executing.load(Ordering::SeqCst) > 0),
+    )
+    .await;
+    // The next request fills the channel (capacity 1) — whichever of its
+    // requests (membership snapshot or command) it is.
+    let queued = check("demo");
+    let demo = w
+        .registry
+        .get(&permo_core::SiteId::new("demo"))
+        .await
+        .unwrap();
+    let tx = demo.tx.clone();
+    until("the channel is full", Box::new(move || tx.capacity() == 0)).await;
+    // The next one is refused at once, without waiting.
+    let refused = check("demo").await.unwrap();
     assert_eq!(refused.0, StatusCode::SERVICE_UNAVAILABLE, "{}", refused.2);
     assert_eq!(refused.1.as_deref(), Some("1"));
     assert_eq!(refused.2["error"], "busy");
-    assert_eq!(queued.0, StatusCode::CREATED, "{}", queued.2);
+    // Another site answers while `demo` is still executing the slow check.
+    let other = check("other").await.unwrap();
+    assert_eq!(other.0, StatusCode::CREATED, "{}", other.2);
+    assert!(!slow.is_finished(), "the slow check finished early");
+
+    release.notify_one();
     let (status, _, body) = slow.await.unwrap();
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, _, body) = queued.await.unwrap();
     assert_eq!(status, StatusCode::CREATED, "{body}");
 }
 
@@ -1505,4 +1521,381 @@ async fn every_table_route_is_registered(pool: PgPool) {
             route.path
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Final-review fixes
+// ---------------------------------------------------------------------------
+
+/// Configuration errors never print a value from the file: the database URL
+/// may hold a password.
+#[test]
+fn sr_srv_009_config_errors_never_print_secrets() {
+    for file in [
+        // Unquoted: the TOML parser's own message would quote the line.
+        "database_url = postgres://u:SECRETPW@h/db",
+        "database_url = \"postgres://u:SECRETPW@h/db",
+        "database_url = \"postgres://u:SECRETPW@h/db\"\ntick_interval_secs = \"SECRETPW\"",
+        "database_url = \"postgres://u:SECRETPW@h/db\"\nbind = \"SECRETPW\"",
+        "database_url = \"postgres://u:SECRETPW@h/db\"\nSECRETPW = 1",
+        "database_url = \"postgres://u:SECRETPW@h/db\" SECRETPW",
+    ] {
+        let err = ServerConfig::from_toml(file, &BTreeMap::new()).unwrap_err();
+        assert!(matches!(err, ConfigError::Toml(_)), "{err}");
+        for text in [err.to_string(), format!("{err:?}")] {
+            assert!(!text.contains("SECRETPW"), "{file:?} printed: {text}");
+        }
+    }
+    let err = ServerConfig::from_toml(
+        "database_url = postgres://u:SECRETPW@h/db",
+        &BTreeMap::new(),
+    )
+    .unwrap_err();
+    let ConfigError::Toml(toml) = &err else {
+        panic!("{err}");
+    };
+    assert_eq!((toml.line, toml.column), (Some(1), Some(16)), "{err}");
+    assert!(err.to_string().contains("line 1, column 16"), "{err}");
+    // Key names are still named.
+    let err = ServerConfig::from_toml("database_url = \"x\"\nbind_addr = 1", &BTreeMap::new())
+        .unwrap_err();
+    assert!(err.to_string().contains("`database_url`"), "{err}");
+}
+
+#[test]
+fn config_shutdown_and_concurrency_fields() {
+    let cfg = ServerConfig::from_toml("database_url = \"x\"", &BTreeMap::new()).unwrap();
+    assert_eq!(cfg.shutdown_grace_secs, 30);
+    assert_eq!(cfg.max_concurrent_requests, 512);
+    let env: BTreeMap<String, String> = [
+        ("PERMO_SHUTDOWN_GRACE_SECS", "5"),
+        ("PERMO_MAX_CONCURRENT_REQUESTS", "16"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let cfg = ServerConfig::from_toml("database_url = \"x\"", &env).unwrap();
+    assert_eq!(cfg.shutdown_grace_secs, 5);
+    assert_eq!(cfg.max_concurrent_requests, 16);
+    for zero in ["shutdown_grace_secs = 0", "max_concurrent_requests = 0"] {
+        assert!(matches!(
+            ServerConfig::from_toml(&format!("database_url = \"x\"\n{zero}"), &BTreeMap::new()),
+            Err(ConfigError::Invalid { .. })
+        ));
+    }
+}
+
+/// A `serve_on` incarnation on an ephemeral port, healthy.
+async fn start_server(
+    cfg: &ServerConfig,
+) -> (
+    std::net::SocketAddr,
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<anyhow::Result<()>>,
+) {
+    let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(at(7, 0)));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(serve_on(listener, cfg.clone(), clock, async {
+        let _ = stopped.await;
+    }));
+    for _ in 0..250 {
+        let response = raw_http(
+            addr,
+            "GET /api/health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        if response.starts_with("HTTP/1.1 200") {
+            return (addr, stop, server);
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("server did not become healthy");
+}
+
+/// A client that sends half a request header and then stalls.
+async fn stalled_client(addr: std::net::SocketAddr) -> tokio::net::TcpStream {
+    let mut conn = tokio::net::TcpStream::connect(addr).await.unwrap();
+    conn.write_all(b"GET /api/health HTTP/1.1\r\nHost: x\r\n")
+        .await
+        .unwrap();
+    conn
+}
+
+fn server_config(opts: &PgConnectOptions, extra: &str) -> ServerConfig {
+    ServerConfig::from_toml(
+        &format!("request_timeout_secs = 30\n{extra}"),
+        &BTreeMap::from([(
+            "PERMO_DATABASE_URL".to_string(),
+            opts.to_url_lossy().to_string(),
+        )]),
+    )
+    .unwrap()
+}
+
+/// A client that never finishes its request header is disconnected after
+/// the 10 s header-read timeout.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn stalled_header_is_disconnected(_pool: PgPoolOptions, opts: PgConnectOptions) {
+    let (addr, stop, server) = start_server(&server_config(&opts, "")).await;
+    let mut conn = stalled_client(addr).await;
+    let started = std::time::Instant::now();
+    let mut rest = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(20), conn.read_to_end(&mut rest)).await;
+    assert!(read.is_ok(), "the stalled connection was not closed");
+    let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_secs(8) && waited <= Duration::from_secs(14),
+        "closed after {waited:?}"
+    );
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(15), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+/// A stalled connection cannot hold up a shutdown: it is abandoned after
+/// the grace period (here 1 s, well before the header timeout), and the
+/// server stops.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn sr_srv_008_stalled_connection_cannot_block_shutdown(
+    _pool: PgPoolOptions,
+    opts: PgConnectOptions,
+) {
+    let (addr, stop, server) = start_server(&server_config(&opts, "shutdown_grace_secs = 1")).await;
+    let mut conn = stalled_client(addr).await;
+    // Let the server accept it.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let started = std::time::Instant::now();
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .expect("shutdown held up by a stalled connection")
+        .unwrap()
+        .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(5));
+    // The abandoned connection is closed.
+    let mut rest = Vec::new();
+    tokio::time::timeout(Duration::from_secs(2), conn.read_to_end(&mut rest))
+        .await
+        .expect("the abandoned connection stayed open")
+        .unwrap();
+}
+
+/// A timeout says a command may have been recorded only on a command route;
+/// the concurrency limit makes requests wait, and an open stream holds its
+/// slot until it ends.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn timeouts_and_concurrency_limit(pool: PgPool) {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let hook_release = release.clone();
+    let hook: permo_server::Hook = Arc::new(move |command| match command {
+        permo_events::Command::Check { .. } => permo_server::HookAction::Wait(hook_release.clone()),
+        _ => permo_server::HookAction::Proceed,
+    });
+    let w = world(
+        pool,
+        ActorConfig {
+            hook: Some(hook),
+            ..ActorConfig::default()
+        },
+    )
+    .await;
+    w.site("demo").await;
+    let app_with = |extra: &str| {
+        let clock: Arc<dyn Clock> = w.clock.clone();
+        router(AppState {
+            store: w.store.clone(),
+            registry: w.registry.clone(),
+            clock,
+            config: ServerConfig::from_toml(
+                &format!("database_url = \"postgres://unused\"\nrequest_timeout_secs = 1\n{extra}"),
+                &BTreeMap::new(),
+            )
+            .unwrap(),
+        })
+    };
+
+    // A command stuck in its actor: the outcome is unknown.
+    let app = app_with("");
+    let mut req = post_json("/api/sites/demo/checks", &hot_work_check());
+    req.headers_mut()
+        .insert(header::AUTHORIZATION, w.auth("alice").parse().unwrap());
+    let (status, body) = send(&app, req).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["error"], "timeout");
+    assert!(
+        body["message"].as_str().unwrap().contains("may or may not"),
+        "{body}"
+    );
+    release.notify_one();
+
+    // One request slot, held by an open stream: a health probe waits for it
+    // and times out with the plain message.
+    let app = app_with("max_concurrent_requests = 1");
+    let stream = app
+        .clone()
+        .oneshot(
+            Request::get("/api/sites/demo/stream")
+                .header(header::AUTHORIZATION, w.auth("alice"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stream.status(), StatusCode::OK);
+    let (status, body) = send(&app, get("/api/health", None)).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(
+        body,
+        json!({"error": "timeout", "message": "the request timed out"})
+    );
+    // The stream ends: its slot is free again.
+    drop(stream);
+    let (status, _) = send(&app, get("/api/health", None)).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// `GET /api/sites` lists only running sites and never opens one: a site
+/// that cannot be opened is not touched (and does not fail the list).
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn site_list_never_opens_sites(pool: PgPool) {
+    let w = world(pool.clone(), ActorConfig::default()).await;
+    w.site("demo").await;
+    w.site("broken").await;
+    // `broken` no longer opens (a tampered event).
+    sqlx::query("ALTER TABLE events DISABLE TRIGGER ALL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE events SET payload = payload || ' ' WHERE site_id = 'broken' AND seq = 2")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE events ENABLE TRIGGER ALL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // A fresh server process: nothing is running yet.
+    let registry = SiteRegistry::new(w.store.clone(), w.clock.clone(), ActorConfig::default());
+    let clock: Arc<dyn Clock> = w.clock.clone();
+    let app = router(AppState {
+        store: w.store.clone(),
+        registry: registry.clone(),
+        clock,
+        config: config(),
+    });
+    let req = |uri: &str| {
+        Request::get(uri)
+            .header(header::AUTHORIZATION, w.auth("alice"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (status, list) = send(&app, req("/api/sites")).await;
+    assert_eq!((status, list), (StatusCode::OK, json!([])));
+    assert!(registry.running_sites().await.is_empty());
+    // Once `demo` is open it is listed; `broken` is still never opened.
+    let (status, _) = send(&app, req("/api/sites/demo")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, list) = send(&app, req("/api/sites")).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list[0]["site"], "demo");
+    let running: Vec<String> = registry
+        .running_sites()
+        .await
+        .iter()
+        .map(|h| h.site.as_str().to_string())
+        .collect();
+    assert_eq!(running, ["demo"]);
+}
+
+/// Client mistakes in `POST /api/sites` are `422 invalid_input`, not `500`.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn create_site_client_mistakes_422(pool: PgPool) {
+    let w = world(pool, ActorConfig::default()).await;
+    let mut bad_toml = w.site_body("s1");
+    bad_toml["site_model_toml"] = json!("this is = = not toml");
+    let mut other_id = w.site_body("s2");
+    other_id["site"] = json!("not-the-model");
+    let mut unknown_pin = w.site_body("s3");
+    unknown_pin["packs"][0]["version"] = json!("9.9.9");
+    let mut wrong_hash = w.site_body("s4");
+    wrong_hash["packs"][0]["content_hash"] = json!("0".repeat(64));
+    let mut bad_vocabulary = w.site_body("s5");
+    bad_vocabulary["vocabulary_toml"] = json!("[[hazard]]\nnonsense = 1");
+    for (name, body) in [
+        ("bad toml", bad_toml),
+        ("site is not the model's", other_id),
+        ("unknown pin", unknown_pin),
+        ("wrong pin hash", wrong_hash),
+        ("bad vocabulary", bad_vocabulary),
+    ] {
+        let (status, resp) = w.post("root", "/api/sites", &body).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{name}: {resp}");
+        assert_eq!(resp["error"], "invalid_input", "{name}: {resp}");
+    }
+    let (status, list) = w.get("root", "/api/sites").await;
+    assert_eq!((status, list), (StatusCode::OK, json!([])));
+}
+
+/// Token labels: at most 128 characters, no control characters.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn token_label_validated(pool: PgPool) {
+    let app = app(pool).await;
+    for label in [
+        "x".repeat(129),
+        "line\nbreak".to_string(),
+        "tab\there".to_string(),
+    ] {
+        let (status, body) = send(
+            &app,
+            post_json(
+                "/api/auth/token",
+                &json!({"username": "alice", "password": PASSWORD, "label": label}),
+            ),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{label:?}: {body}"
+        );
+        assert_eq!(body["error"], "invalid_input");
+    }
+    let (status, body) = send(
+        &app,
+        post_json(
+            "/api/auth/token",
+            &json!({"username": "alice", "password": PASSWORD, "label": "é".repeat(128)}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+/// `POST /api/sites/{site}/release`: site admins only.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn release_is_site_admin_only(pool: PgPool) {
+    let w = world(pool, ActorConfig::default()).await;
+    w.site("demo").await;
+    let (status, body) = w
+        .post("mallory", "/api/sites/demo/release", &json!({}))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = w.post("alice", "/api/sites/demo/release", &json!({})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, body) = w
+        .post("root", "/api/sites/nowhere/release", &json!({}))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let req = Request::post("/api/sites/demo/release")
+        .header(header::AUTHORIZATION, w.auth("root"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = w.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT);
 }

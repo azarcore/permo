@@ -1457,6 +1457,8 @@ dependencies = [
  "axum",
  "chrono",
  "futures",
+ "hyper",
+ "hyper-util",
  "permo-core",
  "permo-events",
  "permo-mod-permits",

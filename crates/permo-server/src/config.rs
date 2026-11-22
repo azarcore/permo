@@ -15,9 +15,10 @@ pub enum ConfigError {
     // chains do not print it twice.
     #[error("cannot read the configuration file: {0}")]
     Io(std::io::Error),
-    /// Malformed TOML, a wrong type or an unknown key.
+    /// Malformed TOML, a wrong type or an unknown key. Never carries the
+    /// file's values (the database URL may hold a password).
     #[error("invalid configuration file: {0}")]
-    Toml(toml::de::Error),
+    Toml(TomlError),
     /// An override variable does not parse (its value is not echoed).
     #[error("environment variable {var} is not a valid {expected}")]
     Env { var: String, expected: &'static str },
@@ -28,6 +29,85 @@ pub enum ConfigError {
         field: &'static str,
         reason: &'static str,
     },
+}
+
+/// A TOML error reduced to what is safe to print: the parser's message with
+/// every quoted value removed, and where it is. The source snippet that
+/// `toml::de::Error` prints (it may show a password) is never kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TomlError {
+    pub message: String,
+    pub line: Option<usize>,
+    pub column: Option<usize>,
+}
+
+impl fmt::Display for TomlError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)?;
+        if let (Some(line), Some(column)) = (self.line, self.column) {
+            write!(f, " (line {line}, column {column})")?;
+        }
+        Ok(())
+    }
+}
+
+/// Every key of the configuration file (they may be named in messages).
+const KEYS: &[&str] = &[
+    "bind",
+    "database_url",
+    "tick_interval_secs",
+    "request_timeout_secs",
+    "site_channel_capacity",
+    "max_body_bytes",
+    "shutdown_grace_secs",
+    "max_concurrent_requests",
+];
+
+impl TomlError {
+    fn new(error: &toml::de::Error, text: &str) -> TomlError {
+        let (line, column) = match error.span() {
+            Some(span) => {
+                let before = text.get(..span.start).unwrap_or(text);
+                let line = before.matches('\n').count() + 1;
+                let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
+                (Some(line), Some(column))
+            }
+            None => (None, None),
+        };
+        TomlError {
+            message: redact(&error.message().replace('\n', "; ")),
+            line,
+            column,
+        }
+    }
+}
+
+/// `message` with every `"…"` value removed, and every `` `…` `` segment
+/// removed unless it is a configuration key or a short token (punctuation,
+/// an escape letter).
+fn redact(message: &str) -> String {
+    let mut out = String::with_capacity(message.len());
+    let mut rest = message;
+    while let Some(start) = rest.find(['"', '`']) {
+        let (head, tail) = rest.split_at(start);
+        out.push_str(head);
+        let quote = tail.chars().next().unwrap_or('"');
+        let body = tail.get(1..).unwrap_or("");
+        let Some(end) = body.find(quote) else {
+            // Unterminated: drop everything after the quote.
+            out.push(quote);
+            out.push_str("<redacted>");
+            return out;
+        };
+        let inner = body.get(..end).unwrap_or("");
+        let keep = quote == '`' && (KEYS.contains(&inner) || inner.chars().count() <= 2);
+        out.push(quote);
+        out.push_str(if keep { inner } else { "<redacted>" });
+        out.push(quote);
+        rest = body.get(end + 1..).unwrap_or("");
+    }
+    out.push_str(rest);
+    out
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -45,6 +125,13 @@ pub struct ServerConfig {
     pub site_channel_capacity: usize,
     /// Largest accepted request body (default 1 MiB).
     pub max_body_bytes: usize,
+    /// Seconds a graceful shutdown waits for open connections to finish
+    /// before abandoning them (default 30).
+    pub shutdown_grace_secs: u64,
+    /// Requests processed at once, server-wide (default 512); further
+    /// requests wait (bounded by the request timeout). An open live stream
+    /// holds its slot until it ends.
+    pub max_concurrent_requests: usize,
 }
 
 impl fmt::Debug for ServerConfig {
@@ -56,6 +143,8 @@ impl fmt::Debug for ServerConfig {
             .field("request_timeout_secs", &self.request_timeout_secs)
             .field("site_channel_capacity", &self.site_channel_capacity)
             .field("max_body_bytes", &self.max_body_bytes)
+            .field("shutdown_grace_secs", &self.shutdown_grace_secs)
+            .field("max_concurrent_requests", &self.max_concurrent_requests)
             .finish()
     }
 }
@@ -70,6 +159,8 @@ struct FileConfig {
     request_timeout_secs: Option<u64>,
     site_channel_capacity: Option<usize>,
     max_body_bytes: Option<usize>,
+    shutdown_grace_secs: Option<u64>,
+    max_concurrent_requests: Option<usize>,
 }
 
 /// Replaces `slot` with the parsed value of `env[var]`, if set.
@@ -102,7 +193,8 @@ fn positive<T: PartialEq + Default>(value: T, field: &'static str) -> Result<T, 
 impl ServerConfig {
     /// Parses `toml` and applies the `PERMO_*` overrides found in `env`.
     pub fn from_toml(toml: &str, env: &BTreeMap<String, String>) -> Result<Self, ConfigError> {
-        let mut file: FileConfig = toml::from_str(toml).map_err(ConfigError::Toml)?;
+        let mut file: FileConfig =
+            toml::from_str(toml).map_err(|e| ConfigError::Toml(TomlError::new(&e, toml)))?;
         env_override(&mut file.bind, env, "PERMO_BIND", "socket address")?;
         env_override(&mut file.database_url, env, "PERMO_DATABASE_URL", "URL")?;
         env_override(
@@ -129,6 +221,18 @@ impl ServerConfig {
             "PERMO_MAX_BODY_BYTES",
             "number of bytes",
         )?;
+        env_override(
+            &mut file.shutdown_grace_secs,
+            env,
+            "PERMO_SHUTDOWN_GRACE_SECS",
+            "number of seconds",
+        )?;
+        env_override(
+            &mut file.max_concurrent_requests,
+            env,
+            "PERMO_MAX_CONCURRENT_REQUESTS",
+            "count",
+        )?;
         let database_url = file
             .database_url
             .filter(|u| !u.trim().is_empty())
@@ -151,6 +255,14 @@ impl ServerConfig {
                 "site_channel_capacity",
             )?,
             max_body_bytes: positive(file.max_body_bytes.unwrap_or(1024 * 1024), "max_body_bytes")?,
+            shutdown_grace_secs: positive(
+                file.shutdown_grace_secs.unwrap_or(30),
+                "shutdown_grace_secs",
+            )?,
+            max_concurrent_requests: positive(
+                file.max_concurrent_requests.unwrap_or(512),
+                "max_concurrent_requests",
+            )?,
         })
     }
 

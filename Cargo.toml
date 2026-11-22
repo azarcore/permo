@@ -33,6 +33,8 @@ futures = "0.3"
 tokio-stream = { version = "0.1", features = ["sync"] }
 tracing = "0.1"
 axum = "0.8"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "service", "server-graceful", "http1"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["trace", "timeout", "limit"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -46,6 +48,14 @@ panic = "unwind"
 
 [profile.release]
 panic = "unwind"
+
+# Password hashing (argon2id, default parameters) is far too slow
+# unoptimised: debug-build tests that log in would time out under load.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

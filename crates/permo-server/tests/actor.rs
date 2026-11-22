@@ -395,14 +395,15 @@ async fn busy_when_channel_full(pool: PgPool) {
     let clock = Arc::new(ManualClock::new(at(7, 0)));
     let svc = created(&store, clock.clone()).await;
     let started = Arc::new(Notify::new());
-    let hook_started = started.clone();
+    let release = Arc::new(Notify::new());
+    let (hook_started, hook_release) = (started.clone(), release.clone());
     let calls = Arc::new(AtomicUsize::new(0));
     let cfg = ActorConfig {
         channel_capacity: 1,
         hook: Some(Arc::new(move |_: &Command| {
             if calls.fetch_add(1, Ordering::SeqCst) == 0 {
                 hook_started.notify_one();
-                HookAction::Delay(Duration::from_millis(500))
+                HookAction::Wait(hook_release.clone())
             } else {
                 HookAction::Proceed
             }
@@ -421,10 +422,17 @@ async fn busy_when_channel_full(pool: PgPool) {
         let handle = handle.clone();
         async move { handle.execute(Some(ActorId::new("root")), check()).await }
     });
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while handle.tx.capacity() > 0 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("the channel never filled");
     // ... and the third is refused at once, without waiting.
     let busy = handle.execute(Some(ActorId::new("root")), check()).await;
     assert!(matches!(busy, Err(HandleError::Busy)), "{busy:?}");
+    release.notify_one();
     assert_eq!(slow.await.unwrap().unwrap().seq, 2);
     assert_eq!(queued.await.unwrap().unwrap().seq, 3);
     assert_eq!(store.head(&site()).await.unwrap().0, 3);

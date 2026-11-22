@@ -14,8 +14,10 @@
 //! restart is pending.
 //!
 //! The registry owns one live broadcast sender per site and hands a clone
-//! to every actor incarnation, so subscribers survive restarts. Live
-//! streams end when the server begins shutting down
+//! to every actor incarnation, so subscribers survive restarts. Next to it,
+//! each site has an availability signal ([`SiteRegistry::status`]): open
+//! live streams end with an `unavailable` event when the site is
+//! quarantined. Live streams also end when the server begins shutting down
 //! ([`SiteRegistry::close_streams`]), so they never hold up a graceful
 //! shutdown.
 
@@ -34,6 +36,7 @@ use permo_service::{ServiceError, SiteService};
 use permo_store::{ChainError, Store, StoreError};
 use tokio::sync::{Mutex, Notify, broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use crate::actor::{
     ActorConfig, ActorExit, LiveEvent, SiteHandle, SiteRequest, StopToken, spawn_site_actor,
@@ -46,6 +49,14 @@ const MAX_RESTART_BACKOFF: Duration = Duration::from_secs(10);
 /// Failures within [`QUARANTINE_WINDOW`] that quarantine a site.
 const QUARANTINE_FAILURES: usize = 5;
 const QUARANTINE_WINDOW: TimeDelta = TimeDelta::seconds(60);
+
+/// Whether a site can be served right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotStatus {
+    Available,
+    /// Out of service after repeated failures, until released.
+    Quarantined,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum RegistryError {
@@ -73,7 +84,8 @@ struct Inner {
     clock: Arc<dyn Clock>,
     cfg: ActorConfig,
     slots: Mutex<BTreeMap<SiteId, Arc<Slot>>>,
-    watchers: Mutex<Vec<JoinHandle<()>>>,
+    /// One supervisor per started actor (restarts stay in the same task).
+    watchers: Mutex<Vec<(SiteId, JoinHandle<()>)>>,
     closed: AtomicBool,
     /// Becomes `true` when live streams must end.
     streams_closing: watch::Sender<bool>,
@@ -83,6 +95,8 @@ struct Slot {
     site: SiteId,
     /// Shared by every actor incarnation of the site.
     live: broadcast::Sender<LiveEvent>,
+    /// Set with every change into or out of `Phase::Quarantined`.
+    status: watch::Sender<SlotStatus>,
     state: Mutex<SlotState>,
     /// Signalled (under the state lock) whenever the phase changes.
     changed: Notify,
@@ -204,16 +218,40 @@ impl SiteRegistry {
     }
 
     /// Takes `site` out of quarantine (and forgets its failures); the next
-    /// `get` opens it from the log.
-    pub async fn release(&self, site: &SiteId) {
+    /// `get` opens it from the log. Returns whether it was quarantined.
+    pub async fn release(&self, site: &SiteId) -> bool {
         let slot = self.inner.slot(site).await;
         let mut st = slot.state.lock().await;
         st.failures.clear();
         if matches!(st.phase, Phase::Quarantined) {
             tracing::info!(site = %site, "site released from quarantine");
             st.phase = Phase::Idle;
+            slot.status.send_replace(SlotStatus::Available);
             slot.changed.notify_waiters();
+            return true;
         }
+        false
+    }
+
+    /// The availability signal of `site` (created with its slot).
+    pub async fn status(&self, site: &SiteId) -> watch::Receiver<SlotStatus> {
+        self.inner.slot(site).await.status.subscribe()
+    }
+
+    /// The handles of every site whose actor is running now. Never opens a
+    /// site. Ordered by site id.
+    pub async fn running_sites(&self) -> Vec<SiteHandle> {
+        let slots: Vec<Arc<Slot>> = self.inner.slots.lock().await.values().cloned().collect();
+        let mut out = Vec::new();
+        for slot in slots {
+            let st = slot.state.lock().await;
+            if let Phase::Running(handle) = &st.phase
+                && !handle.tx.is_closed()
+            {
+                out.push(handle.clone());
+            }
+        }
+        out
     }
 
     /// Ends every live stream (now and from now on). Called when the server
@@ -236,6 +274,23 @@ impl SiteRegistry {
     /// `Stopped`. No restarts happen after this is called; returns when
     /// every actor and watcher has ended.
     pub async fn shutdown(&self) {
+        self.stop_all(None).await;
+    }
+
+    /// [`SiteRegistry::shutdown`], waiting at most `limit`: returns the
+    /// sites whose actors had not ended by then (they are abandoned, left
+    /// to end on their own or with the process).
+    pub async fn shutdown_within(&self, limit: Duration) -> Vec<SiteId> {
+        self.stop_all(Instant::now().checked_add(limit)).await
+    }
+
+    async fn stop_all(&self, deadline: Option<Instant>) -> Vec<SiteId> {
+        async fn until<F: Future>(deadline: Option<Instant>, f: F) -> Option<F::Output> {
+            match deadline {
+                Some(deadline) => tokio::time::timeout_at(deadline, f).await.ok(),
+                None => Some(f.await),
+            }
+        }
         self.inner.closed.store(true, Ordering::SeqCst);
         self.close_streams();
         let slots: Vec<Arc<Slot>> = self.inner.slots.lock().await.values().cloned().collect();
@@ -255,15 +310,20 @@ impl SiteRegistry {
                 }
             };
             if let Some(handle) = running {
-                // Waits for channel space; a closed channel means the actor
-                // has already ended.
-                let _ = handle.tx.send(SiteRequest::Stop(StopToken::new())).await;
+                // Waits for channel space (until the deadline); a closed
+                // channel means the actor has already ended.
+                let stop = handle.tx.send(SiteRequest::Stop(StopToken::new()));
+                let _ = until(deadline, stop).await;
             }
         }
         let watchers = std::mem::take(&mut *self.inner.watchers.lock().await);
-        for watcher in watchers {
-            let _ = watcher.await;
+        let mut abandoned = Vec::new();
+        for (site, watcher) in watchers {
+            if until(deadline, watcher).await.is_none() {
+                abandoned.push(site);
+            }
         }
+        abandoned
     }
 }
 
@@ -278,6 +338,7 @@ impl Inner {
                 Arc::new(Slot {
                     site: site.clone(),
                     live,
+                    status: watch::Sender::new(SlotStatus::Available),
                     state: Mutex::new(SlotState {
                         phase: Phase::Idle,
                         failures: VecDeque::new(),
@@ -310,13 +371,11 @@ impl Inner {
         let mut watchers = self.watchers.lock().await;
         let (handle, join) = self.spawn(slot, st, service);
         let own = handle.tx.downgrade();
-        watchers.retain(|w| !w.is_finished());
-        watchers.push(tokio::spawn(supervise(
-            self.clone(),
-            slot.clone(),
-            join,
-            own,
-        )));
+        watchers.retain(|(_, w)| !w.is_finished());
+        watchers.push((
+            slot.site.clone(),
+            tokio::spawn(supervise(self.clone(), slot.clone(), join, own)),
+        ));
         handle
     }
 
@@ -368,6 +427,7 @@ impl Inner {
                 if st.failures.len() >= QUARANTINE_FAILURES {
                     tracing::error!(site = %slot.site, failures = st.failures.len(), "site quarantined");
                     st.phase = Phase::Quarantined;
+                    slot.status.send_replace(SlotStatus::Quarantined);
                     slot.changed.notify_waiters();
                     return None;
                 }
@@ -466,7 +526,7 @@ fn backoff(failures: usize) -> Duration {
         .map_or(MAX_RESTART_BACKOFF, |d| d.min(MAX_RESTART_BACKOFF))
 }
 
-fn is_unknown_site(e: &ServiceError) -> bool {
+pub(crate) fn is_unknown_site(e: &ServiceError) -> bool {
     matches!(
         e,
         ServiceError::Chain(ChainError::Empty)

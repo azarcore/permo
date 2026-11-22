@@ -25,7 +25,7 @@ pub use actor::{
     SiteHandle, SiteRequest, SiteSnapshot, StopToken, spawn_site_actor,
 };
 pub use auth::Authenticated;
-pub use config::{ConfigError, ServerConfig};
+pub use config::{ConfigError, ServerConfig, TomlError};
 pub use error::ApiError;
-pub use registry::{RegistryError, SiteRegistry};
+pub use registry::{RegistryError, SiteRegistry, SlotStatus};
 pub use routes::{ApiJson, ApiQuery, AppState, StrictJson, router, serve, serve_on};

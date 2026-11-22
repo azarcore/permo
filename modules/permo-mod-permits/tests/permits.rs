@@ -1391,6 +1391,71 @@ fn green_permit_cannot_be_overridden() {
     }
 }
 
+/// Ruling S13: a permit whose window ends while it is overridden becomes
+/// Expired (not back to its origin gate) and its activity stays, open-ended,
+/// blocking conflicting work until the permit is closed.
+#[test]
+fn override_window_end_expires_and_keeps_blocking() {
+    let mut w = world();
+    let plant = space(&w, "L2-plant-room");
+    approved(&mut w, "hot", "hot-work", near_plant_room(), win(8, 12));
+    go(&mut w, &ivan(), "hot", Transition::Issue, at(8, 0)).unwrap();
+    create(&mut w, "gas", "gas-line-work", plant.clone(), win(8, 10));
+    go(&mut w, &alice(), "gas", Transition::Request, at(8, 30)).unwrap();
+    let err = go(&mut w, &bob(), "gas", Transition::Approve, at(8, 45)).unwrap_err();
+    assert!(matches!(err, PermitError::Blocked(_)), "{err:?}");
+    // Overridden until 11:00, past the window end at 10:00.
+    let s = override_of(&mut w, "gas", 120, at(9, 0));
+    let PermitState::ActiveOverridden { override_ } = s else {
+        panic!("{s:?}");
+    };
+    assert_eq!(override_.expires_at, at(11, 0));
+
+    // The window ends first: Expired, not Requested.
+    assert_eq!(
+        w.book.tick(&mut w.site, &w.engine, at(10, 0)).unwrap(),
+        vec![pid("gas")]
+    );
+    assert_eq!(state(&w, "gas"), PermitState::Expired);
+    let a = &w.site.activity(&activity_id("gas")).unwrap().activity;
+    assert_eq!(a.window, TimeWindow::new(at(8, 0), None).unwrap());
+    assert!(a.gated);
+    // The override's own expiry later changes nothing.
+    assert_eq!(
+        w.book.tick(&mut w.site, &w.engine, at(11, 0)).unwrap(),
+        vec![]
+    );
+    assert_eq!(state(&w, "gas"), PermitState::Expired);
+
+    // Electrical work next to the gas line, after both the window and the
+    // override ended: still Red because of the expired gas permit.
+    let electrical = CheckRequest {
+        work_type: WorkTypeId::new("facility-maintenance/electrical-work"),
+        volume: plant.clone(),
+        window: win(11, 12),
+        exclude: None,
+    };
+    let d = w.engine.check(&w.site, &electrical, at(11, 5));
+    assert_eq!(d.verdict, Verdict::Red, "{d:?}");
+    assert!(
+        d.reasons
+            .iter()
+            .any(|r| r.related.contains(&activity_id("gas"))),
+        "{d:?}"
+    );
+    // Only Close lifts it.
+    go(&mut w, &bob(), "gas", Transition::Close, at(11, 10)).unwrap();
+    assert_eq!(state(&w, "gas"), PermitState::Closed);
+    assert!(w.site.activity(&activity_id("gas")).is_none());
+    let d = w.engine.check(&w.site, &electrical, at(11, 15));
+    assert!(
+        !d.reasons
+            .iter()
+            .any(|r| r.related.contains(&activity_id("gas"))),
+        "{d:?}"
+    );
+}
+
 /// L2 at x 40..41: away from everything else.
 fn far_east() -> Shape {
     Shape::Box(Aabb {

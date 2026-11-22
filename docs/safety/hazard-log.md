@@ -13,7 +13,7 @@ where plan N is the implementation plan that delivers or will deliver the mitiga
 | H4 | Conflicting approvals both succeed | SR-PMT-002, SR-PMT-003 | mitigated (plan 1) |
 | H5 | Stale or expired controls and permits are trusted | SR-PMT-004, SR-ENG-010, Review Focus 5 (plan-mandated mapping). SR-PMT-004 covers only unconfirmed controls and SR-ENG-010 ended permit windows before a tick; further staleness evidence rests on the unnumbered tests `control_expiring_exactly_now_is_expired`, `window_end_expires_permit_but_keeps_activity`, `issue_and_resume_refused_after_window_end`; SR-SRV-007 (plan 3a): expiries that fell due while the server was down are applied by each site's startup tick, without waiting for a request | mitigated (plan 1) |
 | H6 | A change after approval goes unnoticed | SR-PMT-005, SR-PMT-006 | mitigated (plan 1) |
-| H7 | Clock skew across server instances | none yet; plan 3a runs a single server instance per database (an advisory lock refuses a second one), so skew between instances cannot arise yet | open (plan 3b) |
+| H7 | Clock skew across server instances | Avoided for now rather than mitigated: the server runs as a single instance per database, enforced by the instance advisory lock taken at startup (a second instance against the same database is refused), so skew between instances cannot arise; multi-instance operation, and with it clock-skew handling, is deferred to plan 3c | open (plan 3c) |
 | H8 | Lost or tampered audit events | SR-AUD-001, SR-AUD-002, SR-AUD-003, SR-AUD-004, SR-AUD-005, SR-AUD-006, SR-AUD-007, SR-AUD-008, SR-AUD-009. Residual risk: (1) no external anchor: a database superuser can rewrite the whole chain consistently, or truncate the tail together with the `sites` head, without detection (planned: head-hash anchoring / exported checkpoints, plans 3 and 5); (2) replay is bound to the exact engine version: `SiteCreated` records `engine_version`, a log is replayed only by the engine version that wrote it (`replay_refuses_other_engine_version`), and an engine upgrade needs a migration or re-baseline of existing logs (plan 3). | mitigated (plan 2), residual risk open (plans 3, 5) |
 | H9 | Rules changed after the fact (pack files edited after publication) | `altered_pack_files_refused`, `publish_pack_idempotent_and_immutable` (permo-store), `pack_hash_mismatch_refused` (permo-events); unnumbered tests, see below | mitigated (plan 2) |
 | H10 | Roles asserted by the caller instead of derived from grants | `roles_come_from_grants_not_caller` (permo-events); unnumbered test, see below | mitigated (plan 2) |
@@ -29,16 +29,17 @@ where plan N is the implementation plan that delivers or will deliver the mitiga
 
 ## Residual risks (server)
 
-- Single instance only until plan 3b: the server takes a PostgreSQL advisory lock and a
+- Single instance only until plan 3c: the server takes a PostgreSQL advisory lock and a
   second instance against the same database is refused; there is no failover.
 - ~~Revoking a role does not end a live stream that is already open.~~ Mitigated (plan 3b,
   SR-SRV-010): revoking the subscriber's last role at the site closes the stream with an
   explicit `revoked` event.
 - ~~Open live streams outlive a role revocation, an account disable and a person's
   erasure.~~ Mitigated (plan 3b, SR-SRV-010): the stream's token is re-authenticated every
-  keep-alive interval (15 s), so a disabled account, a revoked token or an erased person
-  closes the stream within one interval (events recorded during that interval may still be
-  delivered).
+  `stream_reauth_interval` (`PERMO_STREAM_REAUTH_SECS`, default 15 s), so a disabled
+  account, a revoked token or an erased person closes the stream (`revoked`) within one
+  interval, and a failed check closes it (`unavailable`, `auth_check_failed`); events
+  recorded during that interval may still be delivered.
 - A deterministic panic in a tick restarts the site actor; the restart's startup tick panics
   again at once, so such a site is quarantined (5 failures within 60 s). A tick panic that
   recurs less often than that (e.g. one that depends on the time) restarts the actor forever
@@ -88,9 +89,8 @@ where plan N is the implementation plan that delivers or will deliver the mitiga
 - An override from Requested (ruling S9) starts work that never went through the approval
   chain; it is signed, recorded with reason and category, and listed in the overrides report.
 - A permit whose window ends while it is overridden becomes Expired and keeps blocking its
-  area until an area authority closes it (ruling S13); this follows the general window-end
-  rule (`window_end_expires_permit_but_keeps_activity`) but is not pinned by a dedicated
-  test of the overridden case.
+  area until an area authority closes it (ruling S13;
+  `override_window_end_expires_and_keeps_blocking`).
 
 ## Personal data in events
 
@@ -135,5 +135,5 @@ Tests are referenced by name.
 | H8 | A log is replayed only by the engine version that wrote it. | `replay_refuses_other_engine_version` (permo-events) |
 | H17 | A handover offer moves nothing until the recipient accepts: only the holder may offer or withdraw, an offer to oneself or a second pending offer is refused, and a pending offer is cleared when the permit completes or expires. | `non_holder_cannot_offer`, `self_offer_rejected`, `double_offer_rejected`, `withdraw_clears_offer`, `offer_cleared_on_complete_and_expiry` (permits), `handover_over_http_two_parties` (permo-server) |
 | H17 | Every permit type's signable actions need a statement in the pack, shared statements must not differ across packs, and statement hashes are fixed SHA-256 of the text. | `statements_required_for_signable_actions`, `differing_shared_statements_rejected`, `statement_hash_known_vector` (pack) |
-| H18 | An override returns to its origin gate on expiry from every origin (Requested, Approved, Suspended); an override needs the pack's rules and role; an override from Requested inserts its activity; overrides replay exactly. | `override_expiry_returns_to_origin_gate`, `override_from_requested_inserts_activity` (permits), `override_needs_pack_rules`, `override_suspends_neighbour_with_ended_window` (runtime), `override_replays_exactly` (permo-events) |
+| H18 | An override returns to its origin gate on expiry from every origin (Requested, Approved, Suspended); a permit whose window ends while overridden becomes Expired and keeps blocking until closed (S13); an override needs the pack's rules and role; an override from Requested inserts its activity; overrides replay exactly. | `override_expiry_returns_to_origin_gate`, `override_window_end_expires_and_keeps_blocking`, `override_from_requested_inserts_activity` (permits), `override_needs_pack_rules`, `override_suspends_neighbour_with_ended_window` (runtime), `override_replays_exactly` (permo-events) |
 | H18 | A pack role `override-authority` requires override rules (and vice versa); several packs' rules merge to the minimum duration and the union of categories. | `override_role_requires_rules`, `override_rules_merge_minimum_and_union` (pack) |

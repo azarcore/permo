@@ -69,6 +69,8 @@ pub enum GeometryError {
     PolygonTooSmall,
     #[error("union must have at least one part")]
     EmptyUnion,
+    #[error("levels overlap vertically")]
+    OverlappingLevels,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

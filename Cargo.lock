@@ -352,6 +352,12 @@ version = "0.1.0"
 [[package]]
 name = "permo-spatial"
 version = "0.1.0"
+dependencies = [
+ "permo-core",
+ "proptest",
+ "serde",
+ "thiserror",
+]
 
 [[package]]
 name = "pin-project-lite"

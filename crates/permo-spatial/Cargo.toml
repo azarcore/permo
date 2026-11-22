@@ -9,5 +9,9 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+permo-core = { path = "../permo-core" }
 serde = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }

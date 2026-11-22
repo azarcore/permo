@@ -51,7 +51,11 @@ async fn store_of(pool: PgPool) -> Store {
 }
 
 fn config() -> ServerConfig {
-    ServerConfig::from_toml("database_url = \"postgres://unused\"", &BTreeMap::new()).unwrap()
+    ServerConfig::from_toml(
+        "database_url = \"postgres://unused\"\nrequest_timeout_secs = 30",
+        &BTreeMap::new(),
+    )
+    .unwrap()
 }
 
 async fn app(pool: PgPool) -> Router {
@@ -274,6 +278,16 @@ async fn api_error_status_mapping() {
         (s, b["error"].as_str()),
         (StatusCode::CONFLICT, Some("conflict"))
     );
+    let (s, _, b) = error_parts(ApiError::from(permo_service::ServiceError::OutcomeUnknown(
+        permo_store::StoreError::Crypto("SELECT secret".into()),
+    )))
+    .await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (StatusCode::SERVICE_UNAVAILABLE, Some("outcome_unknown"))
+    );
+    assert!(!b.to_string().contains("SELECT"), "{b}");
+    assert!(b["message"].as_str().unwrap().contains("may or may not"));
     let (s, _, b) = error_parts(ApiError::from(permo_service::ServiceError::UnknownActor(
         ActorId::new("ghost"),
     )))
@@ -402,7 +416,7 @@ async fn raw_http(addr: std::net::SocketAddr, request: &str) -> String {
 async fn serve_on_serves_and_refuses_second_instance(_pool: PgPoolOptions, opts: PgConnectOptions) {
     let url = opts.to_url_lossy().to_string();
     let cfg = ServerConfig::from_toml(
-        "",
+        "request_timeout_secs = 30",
         &BTreeMap::from([("PERMO_DATABASE_URL".to_string(), url)]),
     )
     .unwrap();
@@ -466,6 +480,9 @@ struct World {
     tokens: BTreeMap<&'static str, String>,
     pin: permo_events::PackPin,
     pool: PgPool,
+    /// The app's store (clones share the test fault hook).
+    store: Store,
+    registry: SiteRegistry,
 }
 
 impl World {
@@ -568,8 +585,8 @@ async fn world(pool: PgPool, mut cfg: ActorConfig) -> World {
     cfg.tick_interval = Duration::from_secs(3600);
     let registry = SiteRegistry::new(store.clone(), dyn_clock.clone(), cfg);
     let app = router(AppState {
-        store,
-        registry,
+        store: store.clone(),
+        registry: registry.clone(),
         clock: dyn_clock,
         config: config(),
     });
@@ -580,6 +597,8 @@ async fn world(pool: PgPool, mut cfg: ActorConfig) -> World {
         tokens,
         pin,
         pool,
+        store,
+        registry,
     }
 }
 
@@ -970,6 +989,50 @@ async fn full_site_channel_answers_503(pool: PgPool) {
     assert_eq!(queued.0, StatusCode::CREATED, "{}", queued.2);
     let (status, _, body) = slow.await.unwrap();
     assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+/// The connection drops after PostgreSQL committed a command's event: the
+/// caller gets `503 outcome_unknown`, the actor reloads from the log and
+/// publishes the event to live subscribers, reads show the logged state,
+/// and a retry is a new command recorded after it.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn sr_srv_006_ambiguous_commit_reloads_and_publishes(pool: PgPool) {
+    let w = world(pool, ActorConfig::default()).await;
+    w.site("demo").await;
+    let demo = permo_core::SiteId::new("demo");
+    let mut live = w.registry.get(&demo).await.unwrap().subscribe();
+
+    w.store.fail_next_append_after_commit();
+    let (status, body) = w
+        .post("alice", "/api/sites/demo/checks", &hot_work_check())
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["error"], "outcome_unknown", "{body}");
+    assert!(
+        body["message"].as_str().unwrap().contains("may or may not"),
+        "{body}"
+    );
+    // The committed event reached the live feed.
+    let event = tokio::time::timeout(Duration::from_secs(5), live.recv())
+        .await
+        .expect("the reloaded event was not published")
+        .unwrap();
+    assert_eq!(event.seq, 5);
+    assert_eq!(event.body.kind(), "check_recorded");
+    // Reads agree with the log.
+    assert_eq!(w.store.head(&demo).await.unwrap().0, 5);
+    let (status, site) = w.get("alice", "/api/sites/demo").await;
+    assert_eq!(status, StatusCode::OK, "{site}");
+    assert_eq!(site["seq"], 5, "{site}");
+
+    // A retry is a new command, recorded (once) after the first.
+    let (status, body) = w
+        .post("alice", "/api/sites/demo/checks", &hot_work_check())
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["seq"], 6, "{body}");
+    assert_eq!(live.recv().await.unwrap().seq, 6);
+    assert_eq!(w.store.verify_chain(&demo).await.unwrap().head_seq, 6);
 }
 
 #[sqlx::test(migrations = "../permo-store/migrations")]

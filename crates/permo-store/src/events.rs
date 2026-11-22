@@ -188,6 +188,16 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
+        #[cfg(feature = "test-faults")]
+        if self
+            .fail_after_commit
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(StoreError::Db(sqlx::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::ConnectionReset,
+                "injected fault: connection lost after COMMIT",
+            ))));
+        }
         Ok(out)
     }
 

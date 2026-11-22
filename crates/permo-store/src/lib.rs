@@ -86,6 +86,9 @@ pub enum StoreError {
 pub struct Store {
     pub pool: PgPool,
     pub(crate) hashing: std::sync::Arc<accounts::HashLimiter>,
+    /// **Test-only** (feature `test-faults`): shared by every clone.
+    #[cfg(feature = "test-faults")]
+    pub(crate) fail_after_commit: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Store {
@@ -98,7 +101,19 @@ impl Store {
         Store {
             pool,
             hashing: accounts::HashLimiter::new(),
+            #[cfg(feature = "test-faults")]
+            fail_after_commit: Default::default(),
         }
+    }
+
+    /// **Test-only** (feature `test-faults`): the next successful
+    /// [`Store::append`] (on this store or any clone) commits its events and
+    /// then reports a lost connection, like a connection that dropped while
+    /// PostgreSQL was acknowledging the `COMMIT`. One-shot.
+    #[cfg(feature = "test-faults")]
+    pub fn fail_next_append_after_commit(&self) {
+        self.fail_after_commit
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Takes the single-instance advisory lock on a connection detached

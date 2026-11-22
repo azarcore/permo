@@ -32,6 +32,8 @@ tracing = { workspace = true }
 utoipa = { workspace = true }
 
 [dev-dependencies]
+# Enables the test-only fault hook for this crate's tests.
+permo-store = { path = "../permo-store", features = ["test-faults"] }
 serde_json = { workspace = true }
 tower = { workspace = true, features = ["util"] }
 chrono = { workspace = true }

@@ -17,6 +17,8 @@ chrono = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+# Enables the test-only fault hook for this crate's tests.
+permo-store = { path = "../permo-store", features = ["test-faults"] }
 sqlx = { workspace = true }
 tokio = { workspace = true }
 permo-pack = { path = "../permo-pack" }

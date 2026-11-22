@@ -23,6 +23,11 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 tokio = { workspace = true }
 
+[features]
+# Test-only fault injection (`Store::fail_next_append_after_commit`). Never
+# enabled by a production build; test crates enable it as a dev-dependency.
+test-faults = []
+
 [dev-dependencies]
 serde_json = { workspace = true }
 permo-spatial = { path = "../permo-spatial" }

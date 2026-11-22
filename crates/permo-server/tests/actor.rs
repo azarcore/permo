@@ -331,6 +331,64 @@ async fn ticks_fire_on_interval(pool: PgPool) {
     );
 }
 
+/// An active permit whose window ended while the site was not running: the
+/// actor's startup tick records and broadcasts the expiry at once, without
+/// a request and before the first interval tick.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn startup_tick_applies_due_expiries(pool: PgPool) {
+    let store = store_of(pool).await;
+    let clock = Arc::new(ManualClock::new(at(7, 30)));
+    let mut svc = created(&store, clock.clone()).await;
+    for (actor, role) in [
+        ("alice", "requester"),
+        ("bob", "area-authority"),
+        ("ivan", "issuer"),
+    ] {
+        run(&mut svc, "root", at(7, 0), grant(actor, role)).await;
+    }
+    run(
+        &mut svc,
+        "alice",
+        at(7, 5),
+        Command::CreatePermit {
+            permit: PermitId::new("gas"),
+            permit_type: "facility-maintenance/gas-line-work".into(),
+            holder: ActorId::new("alice"),
+            volume: space("L2-plant-room"),
+            window: TimeWindow::new(at(8, 0), Some(at(12, 0))).unwrap(),
+        },
+    )
+    .await;
+    for (actor, now, t) in [
+        ("alice", at(7, 10), Transition::Request),
+        ("bob", at(7, 20), Transition::Approve),
+        ("ivan", at(7, 30), Transition::Issue),
+    ] {
+        run(&mut svc, actor, now, transition("gas", t)).await;
+    }
+    let before = svc.state().seq;
+    clock.set(at(12, 0));
+
+    // No interval tick within the test: only the startup tick can record.
+    let cfg = ActorConfig {
+        tick_interval: Duration::from_secs(3600),
+        ..cfg()
+    };
+    let (handle, _join) = spawn(svc, clock.clone(), cfg);
+    let mut live = handle.subscribe();
+    let event = tokio::time::timeout(Duration::from_secs(5), live.recv())
+        .await
+        .expect("no startup tick")
+        .unwrap();
+    assert_eq!(event.seq, before + 1);
+    let EventBody::Ticked { now, changed, .. } = &event.body else {
+        panic!("{:?}", event.body);
+    };
+    assert_eq!(*now, at(12, 0));
+    assert_eq!(changed, &vec!["gas".to_string()]);
+    assert_eq!(store.head(&site()).await.unwrap().0, before + 1);
+}
+
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn busy_when_channel_full(pool: PgPool) {
     let store = store_of(pool).await;

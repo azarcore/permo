@@ -7,8 +7,15 @@
 //! (`truncate_micros(clock.now())`) — callers never choose the time.
 //!
 //! Every recorded event is published to the site's live broadcast channel.
-//! An interval drives `Command::Tick`; a tick that changed nothing is
-//! neither recorded nor published ([`SiteService::execute_tick`]).
+//! When the service reloads from the log (a sequence conflict, or an
+//! ambiguous append whose outcome is unknown), every event the log gained
+//! is read back and published, in order, before the caller is answered.
+//!
+//! The actor runs one `Command::Tick` as soon as it starts (so expiries
+//! that fell due while the site was not running are applied without
+//! waiting for a request), then one per interval; a tick that changed
+//! nothing is neither recorded nor published
+//! ([`SiteService::execute_tick`]).
 //!
 //! Each request (and each tick) runs inside `catch_unwind`: a panic answers
 //! the caller `ActorError::Stopped` and ends the actor with
@@ -23,9 +30,9 @@ use std::time::Duration;
 
 use futures::FutureExt;
 use permo_core::{ActorId, Clock, SiteId};
-use permo_events::{Command, CommandEnvelope, EventBody, SiteState, truncate_micros};
+use permo_events::{Command, CommandEnvelope, EventBody, SiteState, decode, truncate_micros};
 use permo_service::{ServiceError, SiteService};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
@@ -107,11 +114,13 @@ pub enum HandleError {
 }
 
 /// What the test hook tells the actor to do with a command.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum HookAction {
     Proceed,
     /// Sleep this long, then execute.
     Delay(Duration),
+    /// Wait until the `Notify` is notified, then execute.
+    Wait(Arc<Notify>),
     /// Panic inside the actor's unwind boundary.
     Panic,
 }
@@ -217,8 +226,8 @@ pub fn spawn_site_actor(
 ) -> (SiteHandle, JoinHandle<ActorExit>) {
     let (tx, rx) = mpsc::channel(cfg.channel_capacity.max(1));
     let period = cfg.tick_interval.max(Duration::from_millis(1));
-    // Created here, not in the task, so the first tick is due one period
-    // after spawning (not after the task first runs).
+    // The startup tick runs when the task starts; created here, not in the
+    // task, so the first interval tick is due one period after spawning.
     let mut ticker = tokio::time::interval_at(Instant::now() + period, period);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let handle = SiteHandle {
@@ -249,6 +258,13 @@ impl Actor {
         mut rx: mpsc::Receiver<SiteRequest>,
         mut ticker: tokio::time::Interval,
     ) -> ActorExit {
+        // The startup tick: applies whatever fell due while the site was not
+        // running (e.g. the server was down) before any request is served.
+        if let Err(message) = self.tick().await {
+            rx.close();
+            tracing::error!(site = %self.service.site(), %message, "site actor failed");
+            return ActorExit::Failed(message);
+        }
         loop {
             // Unbiased: neither a request flood nor ticks starve the other.
             let step = tokio::select! {
@@ -332,6 +348,7 @@ impl Actor {
             match hook(&command) {
                 HookAction::Proceed => {}
                 HookAction::Delay(d) => tokio::time::sleep(d).await,
+                HookAction::Wait(notify) => notify.notified().await,
                 // Test-only (the hook is `None` in production): simulates a
                 // bug inside command execution, within the unwind boundary.
                 #[allow(clippy::panic)]
@@ -343,10 +360,20 @@ impl Actor {
             now: truncate_micros(self.clock.now()),
             command,
         };
-        let body = match self.service.execute(env.clone()).await {
-            // Cannot happen with a single writer; the service has reloaded,
-            // so retry once.
-            Err(ServiceError::Conflict) => self.service.execute(env).await?,
+        let before = self.service.state().seq;
+        let first = self.service.execute(env.clone()).await;
+        self.publish_reloaded(before, &first).await;
+        let body = match first {
+            // The service was stale — an earlier ambiguous append whose
+            // reload failed, or another writer (only possible if the
+            // instance lock was lost). It has reloaded and nothing was
+            // executed, so retry once.
+            Err(ServiceError::Conflict) => {
+                let before = self.service.state().seq;
+                let retry = self.service.execute(env).await;
+                self.publish_reloaded(before, &retry).await;
+                retry?
+            }
             result => result?,
         };
         Ok(self.publish(body))
@@ -356,10 +383,15 @@ impl Actor {
     /// published. Errors are logged; `Err` (a panic message) ends the actor.
     async fn tick(&mut self) -> Result<(), String> {
         let now = truncate_micros(self.clock.now());
-        let outcome = AssertUnwindSafe(self.service.execute_tick(now))
-            .catch_unwind()
-            .await
-            .map_err(|payload| panic_message(payload.as_ref()))?;
+        let before = self.service.state().seq;
+        let outcome = AssertUnwindSafe(async {
+            let outcome = self.service.execute_tick(now).await;
+            self.publish_reloaded(before, &outcome).await;
+            outcome
+        })
+        .catch_unwind()
+        .await
+        .map_err(|payload| panic_message(payload.as_ref()))?;
         match outcome {
             Ok(Some(body)) => {
                 self.publish(body);
@@ -370,6 +402,62 @@ impl Actor {
             }
         }
         Ok(())
+    }
+
+    /// After a call that made the service reload from the log (`Conflict`,
+    /// `OutcomeUnknown`): publishes every event with a seq in
+    /// `(before, new head]`, in order, read back from the log. A read
+    /// failure is logged; live streams then fill the gap from the log when
+    /// the next event arrives.
+    async fn publish_reloaded<T>(&self, before: i64, result: &Result<T, ServiceError>) {
+        if !matches!(
+            result,
+            Err(ServiceError::Conflict | ServiceError::OutcomeUnknown(_))
+        ) {
+            return;
+        }
+        if let Err(ServiceError::OutcomeUnknown(error)) = result {
+            tracing::error!(site = %self.service.site(), %error, "append outcome unknown; reloaded from the log");
+        }
+        let head = self.service.state().seq;
+        let mut next = before.saturating_add(1);
+        while next <= head {
+            let limit = head.saturating_sub(next).saturating_add(1).min(500);
+            let page = match self
+                .service
+                .store()
+                .read_events_page(self.service.site(), next, limit)
+                .await
+            {
+                Ok(page) if !page.is_empty() => page,
+                Ok(_) => {
+                    tracing::error!(site = %self.service.site(), seq = next, "reloaded event missing from the log");
+                    return;
+                }
+                Err(error) => {
+                    tracing::error!(site = %self.service.site(), %error, "cannot read back reloaded events");
+                    return;
+                }
+            };
+            for stored in page {
+                if stored.seq != next || stored.seq > head {
+                    return;
+                }
+                let body = match decode(&stored.payload) {
+                    Ok(body) => body,
+                    Err(error) => {
+                        tracing::error!(site = %self.service.site(), seq = stored.seq, %error, "reloaded event undecodable");
+                        return;
+                    }
+                };
+                let _ = self.live.send(LiveEvent {
+                    site: self.service.site().clone(),
+                    seq: stored.seq,
+                    body,
+                });
+                next = next.saturating_add(1);
+            }
+        }
     }
 
     /// Publishes a just-recorded event (no subscribers is fine).

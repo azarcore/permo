@@ -47,6 +47,10 @@ pub enum ApiError {
     /// The site actor did not reply in time: outcome unknown.
     #[error("{OUTCOME_UNKNOWN}")]
     Timeout,
+    /// The append failed ambiguously (e.g. the connection dropped during
+    /// `COMMIT`); the site was reloaded from the log. Details are logged.
+    #[error("{OUTCOME_UNKNOWN}")]
+    OutcomeUnknown(String),
     #[error("the site is out of service after repeated failures")]
     Quarantined,
     #[error("the server is shutting down")]
@@ -89,6 +93,7 @@ impl ApiError {
             ApiError::Busy
             | ApiError::Stopped
             | ApiError::Timeout
+            | ApiError::OutcomeUnknown(_)
             | ApiError::Quarantined
             | ApiError::ShuttingDown => StatusCode::SERVICE_UNAVAILABLE,
             ApiError::Conflict | ApiError::SiteExists | ApiError::ChainBroken { .. } => {
@@ -118,6 +123,7 @@ impl ApiError {
             ApiError::Busy => "busy",
             ApiError::Stopped => "site_stopped",
             ApiError::Timeout => "timeout",
+            ApiError::OutcomeUnknown(_) => "outcome_unknown",
             ApiError::Quarantined => "quarantined",
             ApiError::ShuttingDown => "shutting_down",
             ApiError::Conflict => "conflict",
@@ -141,6 +147,10 @@ impl IntoResponse for ApiError {
             ApiError::Internal(detail) => {
                 tracing::error!(%detail, "internal error");
                 "internal server error".to_string()
+            }
+            ApiError::OutcomeUnknown(detail) => {
+                tracing::error!(%detail, "command outcome unknown");
+                OUTCOME_UNKNOWN.to_string()
             }
             ApiError::Rejected(CommandRejected::MissingActor) => {
                 tracing::error!("command reached the service without an actor");
@@ -203,6 +213,7 @@ impl From<ServiceError> for ApiError {
             ServiceError::Rejected(r) => ApiError::Rejected(r),
             ServiceError::Conflict => ApiError::Conflict,
             ServiceError::UnknownActor(a) => ApiError::UnknownActor(a),
+            ServiceError::OutcomeUnknown(e) => ApiError::OutcomeUnknown(format!("store: {e}")),
             ServiceError::Store(StoreError::SiteExists) => ApiError::SiteExists,
             ServiceError::Store(e) => ApiError::Internal(format!("store: {e}")),
             ServiceError::Chain(e) => ApiError::Internal(format!("chain: {e}")),

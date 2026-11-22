@@ -431,11 +431,47 @@ async fn failed_append_leaves_state_unchanged(pool: PgPool) {
         transition("gm", Transition::Approve),
     )
     .await;
-    assert!(matches!(r, Err(ServiceError::Store(_))));
+    // Any append failure other than a conflict is ambiguous: the service
+    // reloads from the log (here: nothing was written) and says so.
+    assert!(matches!(r, Err(ServiceError::OutcomeUnknown(_))), "{r:?}");
     assert_eq!(permit_state(&b, "gm"), "requested");
     assert_eq!(b.state().seq, seq);
     assert_eq!(b.state().last_now, Some(at(7, 15)));
     assert_eq!(store.head(&site()).await.unwrap().0, seq);
+}
+
+/// The connection drops after PostgreSQL committed the event: the service
+/// cannot know the outcome, so it reloads from the log (which has the
+/// event) and reports `OutcomeUnknown`; its state matches the log and the
+/// next command appends after it.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn ambiguous_commit_reloads_from_log(pool: PgPool) {
+    let store = store_of(pool).await;
+    let mut svc = created(&store).await;
+    store.fail_next_append_after_commit();
+    let r = run(
+        &mut svc,
+        Some("root"),
+        at(7, 0),
+        grant("alice", "requester"),
+    )
+    .await;
+    assert!(matches!(r, Err(ServiceError::OutcomeUnknown(_))), "{r:?}");
+    // The event was committed: the reloaded state has it.
+    assert_eq!(store.head(&site()).await.unwrap().0, 2);
+    assert_eq!(svc.state().seq, 2);
+    assert!(svc.state().roles.has(&ActorId::new("alice"), "requester"));
+    // The next command appends after it (no conflict, no duplicate).
+    run(
+        &mut svc,
+        Some("root"),
+        at(7, 1),
+        grant("bob", "area-authority"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(svc.state().seq, 3);
+    assert_eq!(store.verify_chain(&site()).await.unwrap().head_seq, 3);
 }
 
 #[sqlx::test(migrations = "../permo-store/migrations")]

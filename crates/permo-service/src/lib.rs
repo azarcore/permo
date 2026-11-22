@@ -15,6 +15,9 @@
 //! atomically after the state's head, and only then does the clone replace
 //! the state — the in-memory state is never ahead of the database. A stale
 //! service (another writer appended first) reloads and reports `Conflict`.
+//! Any other append failure is ambiguous — the connection may have dropped
+//! after PostgreSQL committed — so the service reloads from the log and
+//! reports `OutcomeUnknown`.
 //!
 //! Before executing, the service checks what only it can know: the command
 //! time is at most [`MAX_CLOCK_LEAD`] ahead of the server clock
@@ -54,6 +57,12 @@ pub enum ServiceError {
     /// as a `RevokeRole` target) whose personal data has been erased.
     #[error("unknown or erased actor {0}")]
     UnknownActor(ActorId),
+    /// The append failed with something other than a sequence conflict
+    /// (e.g. the connection dropped during `COMMIT`): the event may or may
+    /// not have been recorded. The service has reloaded the site from the
+    /// log (when the reload itself succeeded), so its state matches the log.
+    #[error("the append failed; the command may or may not have been recorded: {0}")]
+    OutcomeUnknown(StoreError),
 }
 
 /// How far a command time may be ahead of the server clock.
@@ -263,7 +272,9 @@ impl SiteService {
 
     /// Executes `env` and appends its event. Rejected commands write
     /// nothing. On a sequence conflict the site is reloaded and `Conflict`
-    /// returned; on any error the state is unchanged (or reloaded).
+    /// returned; on any other append failure it is reloaded and
+    /// `OutcomeUnknown` returned; on any error the state is unchanged (or
+    /// reloaded).
     pub async fn execute(&mut self, env: CommandEnvelope) -> Result<EventBody, ServiceError> {
         self.require_not_future(env.now)?;
         require_actors(&self.store, referenced_actors(&env)).await?;
@@ -342,7 +353,11 @@ impl SiteService {
 
     /// Appends `body` after the current head; on success `next` and
     /// `resolver` replace the state. On a sequence conflict the site is
-    /// reloaded and `Conflict` returned.
+    /// reloaded and `Conflict` returned. Any other append error is
+    /// ambiguous (the event may have been committed): the site is reloaded
+    /// from the log and `OutcomeUnknown` returned. If that reload fails too
+    /// the state stays at the old head — never ahead of the log — and the
+    /// next append meets a sequence conflict and reloads then.
     async fn commit(
         &mut self,
         next: SiteState,
@@ -372,8 +387,26 @@ impl SiteService {
                 .await?;
                 Err(ServiceError::Conflict)
             }
-            Err(e) => Err(e.into()),
+            Err(e) => {
+                // A failed reload leaves the state at the old head (see
+                // above); the caller sees `OutcomeUnknown` either way.
+                if let Ok(reloaded) = SiteService::open(
+                    self.store.clone(),
+                    Arc::clone(&self.clock),
+                    self.site.clone(),
+                )
+                .await
+                {
+                    *self = reloaded;
+                }
+                Err(ServiceError::OutcomeUnknown(e))
+            }
         }
+    }
+
+    /// The store this service appends to.
+    pub fn store(&self) -> &Store {
+        &self.store
     }
 
     pub fn state(&self) -> &SiteState {

@@ -12,6 +12,9 @@ use crate::dto::{DecisionDto, OutcomeDto, PackPin, RecheckDto, TransitionDto, Wi
 pub enum EventBody {
     SiteCreated {
         site: String,
+        /// [`crate::ENGINE_VERSION`] that wrote the log; replay requires the
+        /// same version (an upgrade needs a migration or re-baseline).
+        engine_version: String,
         site_model_toml: String,
         vocabulary_toml: String,
         packs: Vec<PackPin>,

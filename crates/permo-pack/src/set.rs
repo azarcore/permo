@@ -83,25 +83,26 @@ impl PackSet {
                     None => {
                         first_def.insert(c.kind.as_str(), (pack_id, c));
                     }
-                    Some((other_id, other)) if *other_id != pack_id => {
+                    // The whole definitions are compared, so a field added
+                    // to `ControlDef` later can never be silently ignored;
+                    // the message then names the first differing field.
+                    Some((other_id, other)) if *other_id != pack_id && *other != c => {
                         let field = if other.confirm_role != c.confirm_role {
-                            Some("confirm_role")
+                            "confirm_role"
                         } else if other.valid_for_minutes != c.valid_for_minutes {
-                            Some("valid_for_minutes")
+                            "valid_for_minutes"
                         } else {
-                            None
+                            "definition"
                         };
-                        if let Some(field) = field {
-                            issues.push(PackIssue::new(
-                                "controls.toml",
-                                format!(
-                                    "control kind {:?} is defined differently by packs {:?} and {:?}: {field} differs",
-                                    c.kind.as_str(),
-                                    other_id,
-                                    pack_id
-                                ),
-                            ));
-                        }
+                        issues.push(PackIssue::new(
+                            "controls.toml",
+                            format!(
+                                "control kind {:?} is defined differently by packs {:?} and {:?}: {field} differs",
+                                c.kind.as_str(),
+                                other_id,
+                                pack_id
+                            ),
+                        ));
                     }
                     Some(_) => {}
                 }

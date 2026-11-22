@@ -14,9 +14,17 @@ where plan N is the implementation plan that delivers or will deliver the mitiga
 | H5 | Stale or expired controls and permits are trusted | SR-PMT-004, SR-ENG-010, Review Focus 5 (plan-mandated mapping). SR-PMT-004 covers only unconfirmed controls and SR-ENG-010 ended permit windows before a tick; further staleness evidence rests on the unnumbered tests `control_expiring_exactly_now_is_expired`, `window_end_expires_permit_but_keeps_activity`, `issue_and_resume_refused_after_window_end` | mitigated (plan 1) |
 | H6 | A change after approval goes unnoticed | SR-PMT-005, SR-PMT-006 | mitigated (plan 1) |
 | H7 | Clock skew across server instances | none yet | open (plan 3) |
-| H8 | Lost or tampered audit events | SR-AUD-001, SR-AUD-002, SR-AUD-003, SR-AUD-004, SR-AUD-005 | mitigated (plan 2) |
+| H8 | Lost or tampered audit events | SR-AUD-001, SR-AUD-002, SR-AUD-003, SR-AUD-004, SR-AUD-005, SR-AUD-006, SR-AUD-007, SR-AUD-008, SR-AUD-009. Residual risk: (1) no external anchor: a database superuser can rewrite the whole chain consistently, or truncate the tail together with the `sites` head, without detection (planned: head-hash anchoring / exported checkpoints, plans 3 and 5); (2) replay is bound to the exact engine version: `SiteCreated` records `engine_version`, a log is replayed only by the engine version that wrote it (`replay_refuses_other_engine_version`), and an engine upgrade needs a migration or re-baseline of existing logs (plan 3). | mitigated (plan 2), residual risk open (plans 3, 5) |
 | H9 | Rules changed after the fact (pack files edited after publication) | `altered_pack_files_refused`, `publish_pack_idempotent_and_immutable` (permo-store), `pack_hash_mismatch_refused` (permo-events); unnumbered tests, see below | mitigated (plan 2) |
 | H10 | Roles asserted by the caller instead of derived from grants | `roles_come_from_grants_not_caller` (permo-events); unnumbered test, see below | mitigated (plan 2) |
+| H11 | Caller-supplied command time: one command far in the future would make every later command `TimeWentBackwards` and freeze the site | The service rejects a command time more than 5 minutes ahead of the server clock (`FutureTime`), without an event; backdating below the last command time is already rejected (`future_command_time_rejected` (permo-service), `command_time_cannot_go_backwards` (permo-events); unnumbered tests). Skew between server instances stays H7. | mitigated (plan 2) |
+
+## Personal data in events
+
+Events reference actors only by opaque registered id (SR-AUD-004, SR-AUD-009). The free-text
+fields `label` (area closure) and the suspend `reason` are recorded verbatim and cannot be
+erased: they must not contain personal data. This is a residual risk, enforced only by
+convention until plan 3 adds UI guidance.
 
 ## Additional mitigations (tested, not SR-numbered)
 
@@ -47,3 +55,8 @@ Tests are referenced by name.
 | H8 | A failed append leaves the in-memory state, sequence number and clock unchanged. | `failed_append_leaves_state_unchanged` (permo-service) |
 | H9 | A published pack's files must hash to the pin; altered files are refused and re-publishing identical content is idempotent. | `altered_pack_files_refused`, `publish_pack_idempotent_and_immutable` (permo-store), `pack_hash_mismatch_refused` (permo-events) |
 | H10 | Roles are derived from recorded grants, so a caller cannot approve without the grant. | `roles_come_from_grants_not_caller` (permo-events) |
+| H8 | Chain verification reads the events and the `sites` head in one `REPEATABLE READ READ ONLY` snapshot, so a concurrent append never causes a false `HeadMismatch`. | `verify_never_fails_under_concurrent_appends`, `verify_reads_one_snapshot` (permo-store) |
+| H8 | Chain verification decodes every payload canonically and requires the current schema version, so `events verify` catches unreplayable logs. | `undecodable_payload_detected`, `unsupported_schema_detected` (permo-store) |
+| H8, H9 | A pack whose stored files no longer match their hash during activation surfaces as a store error (tamper signal), never as "pack unavailable". | `tampered_pack_files_surface_as_store_error` (permo-service) |
+| H8 | A failed (non-forbidden) admin activation is recorded with its packs loadable, so the site reopens. | `failed_admin_activation_reopens` (permo-service) |
+| H8 | A log is replayed only by the engine version that wrote it. | `replay_refuses_other_engine_version` (permo-events) |

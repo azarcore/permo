@@ -32,6 +32,10 @@ pub use roles::RoleBook;
 pub use state::{MemoryResolver, ReplayError, ResolveError, SiteState, SourceResolver, replay};
 
 pub const SCHEMA_VERSION: i32 = 1;
+/// Version of the engine that executes commands. A log is replayed only by
+/// the engine version that wrote it (recorded in `SiteCreated`): any change
+/// to engine behaviour could otherwise surface as a divergence.
+pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// `prev_hash` of the first event of every site: 64 `'0'` characters.
 pub const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 /// Reserved core role required for pack activation and role grants/revokes.

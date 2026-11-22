@@ -40,6 +40,7 @@ fn at(h: u32, m: u32) -> Timestamp {
 fn site_created(pin: Option<PackPin>) -> EventBody {
     EventBody::SiteCreated {
         site: "demo".into(),
+        engine_version: permo_events::ENGINE_VERSION.into(),
         site_model_toml: "[site]\nid = \"demo\"\n".into(),
         vocabulary_toml: "# vocab\n".into(),
         packs: pin.into_iter().collect(),

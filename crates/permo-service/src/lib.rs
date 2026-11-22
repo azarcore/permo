@@ -26,8 +26,8 @@ use std::sync::Arc;
 use chrono::TimeDelta;
 use permo_core::{ActorId, Clock, SiteId};
 use permo_events::{
-    Command, CommandEnvelope, CommandRejected, EventBody, MemoryResolver, PackPin, ReplayError,
-    SiteState, decode, replay, truncate_micros,
+    Command, CommandEnvelope, CommandRejected, ENGINE_VERSION, EventBody, MemoryResolver, PackPin,
+    ReplayError, SiteState, decode, replay, truncate_micros,
 };
 use permo_mod_permits::Transition;
 use permo_store::{ChainError, NewEvent, Store, StoreError};
@@ -114,6 +114,7 @@ impl SiteService {
         require_actors(&store, &admins).await?;
         let body = EventBody::SiteCreated {
             site: site.as_str().to_string(),
+            engine_version: ENGINE_VERSION.to_string(),
             site_model_toml,
             vocabulary_toml,
             packs,

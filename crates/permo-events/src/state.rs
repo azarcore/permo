@@ -18,7 +18,6 @@ use permo_pack::{
 use permo_runtime::{RuntimeError, SiteRuntime};
 use permo_spatial::Shape;
 
-use crate::SITE_ADMIN;
 use crate::body::EventBody;
 use crate::command::{Command, CommandEnvelope, CommandRejected, MAX_UNION_DEPTH};
 use crate::dto::{
@@ -27,6 +26,7 @@ use crate::dto::{
 use crate::encode::{EncodeError, decode, encode};
 use crate::hash::content_hash;
 use crate::roles::RoleBook;
+use crate::{ENGINE_VERSION, SITE_ADMIN};
 
 /// Pack role allowed to close and reopen areas (besides `SITE_ADMIN`).
 const AREA_AUTHORITY: &str = "area-authority";
@@ -92,6 +92,8 @@ pub enum ReplayError {
     Zones(#[from] ZonesError),
     #[error("site_created names site {site:?} but the site model is for {model:?}")]
     SiteMismatch { site: String, model: String },
+    #[error("log written by engine {recorded}, this is engine {running}")]
+    EngineVersion { recorded: String, running: String },
     #[error("site_created lists no admins")]
     NoAdmins,
     #[error(transparent)]
@@ -457,6 +459,7 @@ impl SiteState {
     ) -> Result<SiteState, ReplayError> {
         let EventBody::SiteCreated {
             site,
+            engine_version,
             site_model_toml,
             vocabulary_toml,
             packs,
@@ -465,6 +468,12 @@ impl SiteState {
         else {
             return Err(ReplayError::NotSiteCreated);
         };
+        if engine_version != ENGINE_VERSION {
+            return Err(ReplayError::EngineVersion {
+                recorded: engine_version.clone(),
+                running: ENGINE_VERSION.to_string(),
+            });
+        }
         let model = SiteModel::from_toml_str("site_model.toml", site_model_toml)?;
         if model.site.as_str() != site {
             return Err(ReplayError::SiteMismatch {

@@ -74,6 +74,7 @@ fn all_bodies() -> Vec<EventBody> {
     vec![
         EventBody::SiteCreated {
             site: "demo".into(),
+            engine_version: "0.1.0".into(),
             site_model_toml: "a = 1\n".into(),
             vocabulary_toml: "b = \"x\"\n".into(),
             packs: vec![pin()],

@@ -62,6 +62,7 @@ fn site_created() -> EventBody {
     let model = SiteModel::from_toml_str("site_model.toml", &model_text()).unwrap();
     EventBody::SiteCreated {
         site: model.site.as_str().to_string(),
+        engine_version: ENGINE_VERSION.into(),
         site_model_toml: model_text(),
         vocabulary_toml: std::fs::read_to_string(VOCAB).unwrap(),
         packs: vec![pin()],
@@ -827,4 +828,24 @@ fn sr_aud_007_out_of_range_year_rejected_without_event() {
     let y9999 = Utc.with_ymd_and_hms(9999, 12, 31, 23, 0, 0).unwrap();
     log.run(None, y9999, Command::Tick);
     assert!(replay(&log.bodies, &log.resolver).is_ok());
+}
+
+#[test]
+fn replay_refuses_other_engine_version() {
+    let EventBody::SiteCreated { engine_version, .. } = site_created() else {
+        panic!("site_created");
+    };
+    assert_eq!(engine_version, ENGINE_VERSION);
+    let mut other = site_created();
+    if let EventBody::SiteCreated { engine_version, .. } = &mut other {
+        *engine_version = "0.0.0-other".into();
+    }
+    match SiteState::create(&other, &resolver()) {
+        Err(ReplayError::EngineVersion { recorded, running }) => {
+            assert_eq!(recorded, "0.0.0-other");
+            assert_eq!(running, ENGINE_VERSION);
+        }
+        Err(e) => panic!("expected EngineVersion, got {e}"),
+        Ok(_) => panic!("replayed with another engine version"),
+    }
 }

@@ -47,6 +47,7 @@ async fn chain(store: &Store) {
             NewEvent {
                 body: EventBody::SiteCreated {
                     site: "demo".into(),
+                    engine_version: permo_events::ENGINE_VERSION.into(),
                     site_model_toml: "[site]\nid = \"demo\"\n".into(),
                     vocabulary_toml: "# vocab\n".into(),
                     packs: vec![],
@@ -211,6 +212,7 @@ async fn sr_aud_004_erasure_keeps_chain_and_replay(pool: PgPool) {
         std::fs::read_to_string(format!("{ROOT}/../../packs/_vocabulary/hazards.toml")).unwrap();
     let created = EventBody::SiteCreated {
         site: "demo".into(),
+        engine_version: permo_events::ENGINE_VERSION.into(),
         site_model_toml: model,
         vocabulary_toml: vocab,
         packs: vec![pin],

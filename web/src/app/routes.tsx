@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router";
 
 import { useAuth } from "../api/auth";
-import { copy } from "../copy";
+import { CheckHere } from "../check/CheckHere";
 import { MapScreen } from "../map/MapScreen";
 import { OverridesReport } from "../override/OverridesReport";
 import { PermitDetail } from "../permits/PermitDetail";
@@ -21,16 +21,6 @@ function RequireAuth({ children }: { children: ReactNode }) {
     return <Navigate to={to} replace />;
   }
   return <>{children}</>;
-}
-
-/** Stand-in for screens built in later tasks. */
-function Placeholder({ title }: { title: string }) {
-  return (
-    <section className="screen">
-      <h1>{title}</h1>
-      <p className="muted">{copy.placeholder.comingSoon}</p>
-    </section>
-  );
 }
 
 export function AppRoutes() {
@@ -57,7 +47,7 @@ export function AppRoutes() {
         <Route path="map" element={<MapScreen />} />
         <Route path="permits" element={<PermitList />} />
         <Route path="permits/:permit" element={<PermitDetail />} />
-        <Route path="check" element={<Placeholder title={copy.shell.check} />} />
+        <Route path="check" element={<CheckHere />} />
         <Route path="overrides" element={<OverridesReport />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

@@ -1112,3 +1112,96 @@ a {
 .areas__confirm-text {
   font-weight: 600;
 }
+
+/* Check here: phone first, one task per screen, large tap targets. */
+.check-here {
+  max-width: 36rem;
+  margin: 0 auto;
+}
+.check-here header p {
+  margin: 0 0 var(--space-4);
+}
+.check-here__heading {
+  font-size: 1.25rem;
+  margin: var(--space-4) 0 var(--space-3);
+}
+.check-here__heading:focus {
+  outline: none;
+}
+.check-here__chosen {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.check-here__search {
+  margin-bottom: var(--space-4);
+}
+.check-here__search input {
+  width: 100%;
+  min-width: 0;
+}
+.check-here__groups,
+.check-here__options {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.check-here__level {
+  font-size: 0.875rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  margin: var(--space-4) 0 var(--space-1);
+}
+.check-here__options li + li {
+  margin-top: var(--space-2);
+}
+.check-here__option {
+  display: block;
+  width: 100%;
+  min-height: 3rem;
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.check-here__option:hover {
+  background: var(--surface-2);
+}
+.check-here__pending {
+  font-weight: 600;
+}
+.check-here .decision {
+  margin-top: var(--space-3);
+  overflow-wrap: anywhere;
+}
+.check-here .decision .verdict {
+  white-space: normal;
+}
+.check-here__actions {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+}
+.check-here__actions .button {
+  width: 100%;
+  min-height: 3rem;
+}
+.check-here .verdict--large {
+  font-size: 1.5rem;
+  padding: var(--space-2) var(--space-4) var(--space-2) var(--space-2);
+}
+.check-here .verdict--large .verdict__icon {
+  width: 2.25rem;
+  height: 2.25rem;
+  font-size: 1.25rem;
+}

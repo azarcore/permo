@@ -1,0 +1,277 @@
+// "Check here": the phone-first, one-task screen. Pick the space (search or
+// the list by level), pick the work type, and the server decides and records
+// the check; its decision is shown with reasons and required controls. The
+// UI decides nothing: when the live feed is not current the recorded verdict
+// is shown grey "not current". Imports nothing of the 3D view, and the
+// model and catalog come from the client cache when they are there.
+
+import { useMutation } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useParams, useSearchParams } from "react-router";
+
+import { api, apiPath, userMessage } from "../api/client";
+import { isEventOf, type Decision } from "../api/events";
+import { toRfc3339, useCatalog, useModel, type SpaceView, type WorkTypeView } from "../api/queries";
+import { ErrorNotice } from "../app/ErrorNotice";
+import { copy, localName } from "../copy";
+import { useLive } from "../live/LiveProvider";
+import { DecisionPanel } from "../map/DecisionPanel";
+import { groupByLevel } from "../map/SpaceList";
+import type { Recorded } from "../sign/useSignedAction";
+
+interface CheckInput {
+  space: SpaceView;
+  workType: WorkTypeView;
+}
+
+interface CheckResult {
+  seq: number;
+  decision: Decision;
+}
+
+/** A 201 that is not a recorded check (never expected from the server). */
+class UnexpectedAnswer extends Error {}
+
+function workName(w: WorkTypeView): string {
+  return w.name !== "" ? w.name : localName(w.id);
+}
+
+function matches(space: SpaceView, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  return q === "" || space.name.toLowerCase().includes(q) || space.id.toLowerCase().includes(q);
+}
+
+export function CheckHere() {
+  const { site = "" } = useParams();
+  const [params, setParams] = useSearchParams();
+  const live = useLive();
+  const model = useModel(site);
+  const catalog = useCatalog(site);
+
+  const spaces = useMemo(() => model.data?.spaces ?? [], [model.data]);
+  const workTypes = catalog.data?.work_types ?? [];
+  const space = spaces.find((s) => s.id === params.get("space"));
+  // The work type picked for this space (a pick for another space is void;
+  // picking a space clears it, so an earlier answer never shows for a new pick).
+  const [picked, setPicked] = useState<{ space: string; work: string } | null>(null);
+  const workType =
+    space !== undefined && picked?.space === space.id
+      ? workTypes.find((w) => w.id === picked.work)
+      : undefined;
+
+  const check = useMutation({
+    mutationFn: async ({ space: s, workType: w }: CheckInput): Promise<CheckResult> => {
+      const recorded = await api.post<Recorded>(apiPath`/api/sites/${site}/checks`, {
+        work_type: w.id,
+        // The space's shape as /model sent it.
+        volume: s.shape,
+        // From now; no end: the server reads the window as open-ended.
+        window: { start: toRfc3339(Date.now()) },
+      });
+      if (!isEventOf("check_recorded", recorded.event)) throw new UnexpectedAnswer();
+      return { seq: recorded.seq, decision: recorded.event.decision };
+    },
+  });
+
+  const step = space === undefined ? "space" : workType === undefined ? "work" : "result";
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const firstStep = useRef(true);
+  useEffect(() => {
+    // Each step is its own screen: focus goes to its heading (not on load).
+    if (firstStep.current) {
+      firstStep.current = false;
+      return;
+    }
+    headingRef.current?.focus();
+  }, [step]);
+
+  const pickSpace = (id: string | null) => {
+    check.reset();
+    setPicked(null);
+    setParams((prev) => {
+      const next = new URLSearchParams(prev);
+      if (id === null) next.delete("space");
+      else next.set("space", id);
+      return next;
+    });
+  };
+
+  const run = (s: SpaceView, w: WorkTypeView) => {
+    setPicked({ space: s.id, work: w.id });
+    check.mutate({ space: s, workType: w });
+  };
+
+  const otherWork = () => {
+    check.reset();
+    setPicked(null);
+  };
+
+  return (
+    <section className="screen check-here" aria-labelledby="check-title">
+      <header>
+        <h1 id="check-title">{copy.check.title}</h1>
+        {step === "space" && <p className="muted">{copy.check.intro}</p>}
+      </header>
+
+      {(model.isPending || catalog.isPending) && <p className="muted">{copy.check.loading}</p>}
+      {model.isError && (
+        <ErrorNotice message={userMessage(model.error)} onRetry={() => void model.refetch()} />
+      )}
+      {catalog.isError && (
+        <ErrorNotice message={userMessage(catalog.error)} onRetry={() => void catalog.refetch()} />
+      )}
+
+      {model.isSuccess && catalog.isSuccess && (
+        <>
+          {step === "space" && (
+            <SpaceStep spaces={spaces} headingRef={headingRef} onPick={(id) => pickSpace(id)} />
+          )}
+
+          {step === "work" && space !== undefined && (
+            <div className="check-here__step">
+              <p className="check-here__chosen">
+                <span className="muted">{copy.check.space}: </span>
+                <strong>{space.name}</strong>{" "}
+                <button type="button" className="button button--quiet" onClick={() => pickSpace(null)}>
+                  {copy.check.changeSpace}
+                </button>
+              </p>
+              <h2 ref={headingRef} tabIndex={-1} className="check-here__heading">
+                {copy.check.pickWork}
+              </h2>
+              {workTypes.length === 0 ? (
+                <p className="notice">{copy.check.noWorkTypes}</p>
+              ) : (
+                <ul className="check-here__options">
+                  {workTypes.map((w) => (
+                    <li key={w.id}>
+                      <button type="button" className="check-here__option" onClick={() => run(space, w)}>
+                        {workName(w)}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
+          {step === "result" && space !== undefined && workType !== undefined && (
+            <div className="check-here__step">
+              <h2 ref={headingRef} tabIndex={-1} className="check-here__heading">
+                {copy.check.forWork(workName(workType))}
+              </h2>
+              {check.isPending && (
+                <p className="check-here__pending" role="status">
+                  {copy.check.checking}
+                </p>
+              )}
+              {check.isError && (
+                <ErrorNotice
+                  message={
+                    check.error instanceof UnexpectedAnswer
+                      ? copy.check.unexpected
+                      : userMessage(check.error)
+                  }
+                  onRetry={() => run(space, workType)}
+                />
+              )}
+              {check.isSuccess && (
+                <>
+                  <DecisionPanel
+                    decision={check.data.decision}
+                    space={space}
+                    permits={[]}
+                    current={live.current}
+                  />
+                  <p className="muted small">{copy.check.recorded}</p>
+                </>
+              )}
+              <div className="check-here__actions">
+                <button
+                  type="button"
+                  className="button button--primary"
+                  disabled={check.isPending}
+                  onClick={() => run(space, workType)}
+                >
+                  {copy.check.again}
+                </button>
+                <button type="button" className="button" onClick={otherWork}>
+                  {copy.check.otherWork}
+                </button>
+                <button type="button" className="button" onClick={() => pickSpace(null)}>
+                  {copy.check.otherSpace}
+                </button>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+function SpaceStep({
+  spaces,
+  headingRef,
+  onPick,
+}: {
+  spaces: readonly SpaceView[];
+  headingRef: RefObject<HTMLHeadingElement | null>;
+  onPick(id: string): void;
+}) {
+  const [query, setQuery] = useState("");
+  const all = useMemo(() => groupByLevel(spaces), [spaces]);
+  const groups = all
+    .map((g) => ({ ...g, spaces: g.spaces.filter((s) => matches(s, query)) }))
+    .filter((g) => g.spaces.length > 0);
+
+  return (
+    <div className="check-here__step">
+      <h2 ref={headingRef} tabIndex={-1} className="check-here__heading">
+        {copy.check.pickSpace}
+      </h2>
+      {spaces.length === 0 ? (
+        <p className="notice">{copy.check.noSpaces}</p>
+      ) : (
+        <>
+          <label className="field check-here__search">
+            <span>{copy.check.search}</span>
+            <input
+              type="search"
+              value={query}
+              autoComplete="off"
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </label>
+          {groups.length === 0 ? (
+            <p className="muted" role="status">
+              {copy.check.noMatch}
+            </p>
+          ) : (
+            <ul className="check-here__groups">
+              {groups.map((g) => (
+                <li key={g.level ?? "other"}>
+                  <div role="group" aria-labelledby={`check-level-${g.level ?? "other"}`}>
+                    <h3 id={`check-level-${g.level ?? "other"}`} className="check-here__level">
+                      {g.title}
+                    </h3>
+                    <ul className="check-here__options">
+                      {g.spaces.map((s) => (
+                        <li key={s.id}>
+                          <button type="button" className="check-here__option" onClick={() => onPick(s.id)}>
+                            {s.name}
+                            {s.level && <span className="muted small"> ({copy.map.wholeLevel})</span>}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

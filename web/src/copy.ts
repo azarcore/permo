@@ -521,11 +521,28 @@ export const copy = {
     lastOutcome: "Last area action",
   },
 
-  people: {
-    you: "you",
+  check: {
+    title: "Check here",
+    intro: "Before you start work: pick the space, pick the work. The server answers and records the check.",
+    loading: "Loading the site…",
+    search: "Find a space",
+    pickSpace: "Where are you?",
+    noMatch: "No space matches.",
+    noSpaces: "The site model has no spaces.",
+    pickWork: "What work?",
+    noWorkTypes: "The site's rule packs define no work types.",
+    space: "Space",
+    changeSpace: "Change space",
+    checking: "Checking with the server…",
+    forWork: (work: string) => `For: ${work}`,
+    recorded: "This check is recorded in the site log.",
+    unexpected: "The server's answer could not be read. Check again.",
+    again: "Check again",
+    otherWork: "Other work type",
+    otherSpace: "Other space",
   },
 
-  placeholder: {
-    comingSoon: "This screen is not built yet.",
+  people: {
+    you: "you",
   },
 } as const;

@@ -99,7 +99,7 @@ describe("explain", () => {
       { result: "error", error: "InvalidTransition" },
       { fromState: "suspended_system", transition: "issue" },
     );
-    expect(e.details).toContain("The permit is suspended by the system.");
+    expect(e.details).toContain("When you signed, the permit was suspended by the system.");
     expect(e.details).toContain("Requested step: issue permit.");
   });
 

@@ -13,6 +13,7 @@ import { api, apiPath, userMessage } from "../api/client";
 import type { EventBody, Shape } from "../api/events";
 import { keys } from "../api/keys";
 import { toRfc3339, useCatalog, useMembers, usePermits, type PermitView } from "../api/queries";
+import { ErrorNotice } from "../app/ErrorNotice";
 import { paths } from "../app/paths";
 import { copy, localName } from "../copy";
 import { Outcome, isRefusal } from "../outcome/Outcome";
@@ -212,19 +213,7 @@ export function CreatePermit({ site }: { site: string }) {
         </button>
       </div>
 
-      {failure !== null && (
-        <div className="notice notice--error" role="alert">
-          <span className="notice__icon" aria-hidden="true">
-            !
-          </span>
-          <div>
-            <p>{failure}</p>
-            <button type="button" className="button" onClick={() => void submit()}>
-              {copy.errors.retry}
-            </button>
-          </div>
-        </div>
-      )}
+      {failure !== null && <ErrorNotice message={failure} onRetry={() => void submit()} />}
 
       {result !== null && (
         <div aria-live="polite">

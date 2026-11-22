@@ -87,13 +87,15 @@ function permitView(extra: Record<string, unknown> = {}) {
 
 /** The permit the fake server answers with (tests change it). */
 let current: ReturnType<typeof permitView>;
+/** The site's head seq (`GET /api/sites/s1`). */
+let siteSeq = 3;
 
 function siteRoutes(): Route[] {
   return [
     on("GET", "/api/whoami", () => json(200, { actor: "u-alice", account: "acc-1" })),
     on("GET", "/api/sites", () => json(200, [{ site: "s1", roles_of_caller: ["requester"] }])),
     on("GET", "/api/sites/s1", () =>
-      json(200, { site: "s1", seq: 3, packs: [], roles_of_caller: ["requester"] }),
+      json(200, { site: "s1", seq: siteSeq, packs: [], roles_of_caller: ["requester"] }),
     ),
     on("GET", "/api/sites/s1/model", () => json(200, model)),
     on("GET", "/api/sites/s1/catalog", () => json(200, catalog)),
@@ -144,6 +146,7 @@ async function openDetail() {
 }
 
 beforeEach(() => {
+  siteSeq = 3;
   sessionStorage.setItem(TOKEN_KEY, "tok");
   current = permitView();
 });
@@ -318,7 +321,7 @@ describe("permits", () => {
     expect(
       await within(dialog).findByText("This step is not allowed in the permit's current state."),
     ).toBeInTheDocument();
-    expect(within(dialog).getByText("The permit is requested.")).toBeInTheDocument();
+    expect(within(dialog).getByText("When you signed, the permit was requested.")).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
 
     await waitFor(() => expect(permitGets(seen).length).toBeGreaterThan(before));
@@ -508,4 +511,193 @@ describe("permits", () => {
     const reads = seen.filter((r) => r.url.startsWith("/api/sites/s1/events?"));
     expect(reads[0]?.url).toBe("/api/sites/s1/events?from=0&limit=500");
   });
+
+  it("cancelled_result_still_refetches", async () => {
+    current = permitView({ allowed_transitions: ["approve"] });
+    const { seen } = mockFetch(...siteRoutes());
+    const user = userEvent.setup();
+    await openDetail();
+    await user.click(await screen.findByRole("button", { name: "Approve" }));
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("Statement text for approve.");
+    const before = permitGets(seen).length;
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(permitGets(seen).length).toBeGreaterThan(before));
+  });
+
+  it("ask_form_closes_when_transition_no_longer_allowed", async () => {
+    current = permitView({ state: "active", allowed_transitions: ["suspend"] });
+    const stream = pushableStream();
+    mockFetch(stream.route, ...siteRoutes());
+    const user = userEvent.setup();
+    await openDetail();
+    await user.click(await screen.findByRole("button", { name: "Suspend" }));
+    expect(screen.getByLabelText("Reason for suspending")).toBeInTheDocument();
+    current = permitView({ state: "suspended", allowed_transitions: ["resume"] });
+    stream.push(frame(41, "permit_transitioned"));
+    expect(await screen.findByRole("button", { name: "Resume" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Reason for suspending")).toBeNull();
+  });
+
+  it("failed_refetch_turns_actions_off", async () => {
+    current = permitView({ allowed_transitions: ["approve"] });
+    const stream = pushableStream();
+    let failing = false;
+    mockFetch(
+      stream.route,
+      (req) =>
+        failing && req.url === "/api/sites/s1/permits/HOT-1"
+          ? json(500, { error: "internal", message: "boom" })
+          : undefined,
+      ...siteRoutes(),
+    );
+    await openDetail();
+    expect(await screen.findByRole("button", { name: "Approve" })).toBeEnabled();
+    failing = true;
+    stream.push(frame(41, "permit_transitioned"));
+    expect(await screen.findByText(/This permit may be out of date/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+  });
+
+  it("history_starts_from_recent_window", async () => {
+    siteSeq = 5000;
+    const { seen } = mockFetch(...siteRoutes());
+    await openDetail();
+    const history = await screen.findByRole("region", { name: "History" });
+    await within(history).findByText("No events for this permit in the recent part of the site log.");
+    expect(eventReads(seen)).toEqual(["/api/sites/s1/events?from=3000&limit=500"]);
+    expect(within(history).getByRole("button", { name: "Show older events" })).toBeInTheDocument();
+  });
+
+  it("history_show_older_pages_backwards", async () => {
+    siteSeq = 5000;
+    const created = logRow(1500, { kind: "permit_created", by: "u-alice", permit: "HOT-1", permit_type: "core/hot-work", holder: "u-alice", volume: PLANT_SHAPE, window: { start: "", end: null }, outcome: { result: "ok" } });
+    const fillers = (from: number, n: number) =>
+      Array.from({ length: n }, (_, i) => logRow(from + i, { kind: "ticked", changed: [], outcome: { result: "ok" }, rechecks: [] }));
+    const { seen } = mockFetch(
+      (req) => {
+        if (!req.url.startsWith("/api/sites/s1/events?")) return undefined;
+        const q = new URL(req.url, "http://x").searchParams;
+        const from = Number(q.get("from"));
+        const limit = Number(q.get("limit"));
+        if (from >= 3000) return json(200, []);
+        // The log before 3000: one event of HOT-1 at 1500, ticks elsewhere.
+        const rows = fillers(from, Math.min(limit, 3000 - from)).map((r) => (r.seq === 1500 ? created : r));
+        return json(200, rows);
+      },
+      ...siteRoutes(),
+    );
+    const user = userEvent.setup();
+    await openDetail();
+    const history = await screen.findByRole("region", { name: "History" });
+    await user.click(await within(history).findByRole("button", { name: "Show older events" }));
+    expect(await within(history).findByText("Created")).toBeInTheDocument();
+    expect(eventReads(seen)).toEqual([
+      "/api/sites/s1/events?from=3000&limit=500",
+      "/api/sites/s1/events?from=1000&limit=500",
+      "/api/sites/s1/events?from=1500&limit=500",
+      "/api/sites/s1/events?from=2000&limit=500",
+      "/api/sites/s1/events?from=2500&limit=500",
+    ]);
+    // Older again: the window before 1000, then nothing older is left.
+    await user.click(within(history).getByRole("button", { name: "Show older events" }));
+    await waitFor(() =>
+      expect(within(history).queryByRole("button", { name: /older events/ })).toBeNull(),
+    );
+    expect(eventReads(seen).slice(5)).toEqual([
+      "/api/sites/s1/events?from=0&limit=500",
+      "/api/sites/s1/events?from=500&limit=500",
+    ]);
+    expect(within(history).getAllByText("Created")).toHaveLength(1);
+  });
+
+  it("history_resumes_after_invalidation", async () => {
+    siteSeq = 3000;
+    const stream = pushableStream();
+    let release: (r: Response) => void = () => undefined;
+    const full = Array.from({ length: 500 }, (_, i) =>
+      logRow(1000 + i, { kind: "ticked", changed: i === 7 ? ["HOT-1"] : [], outcome: { result: "ok" }, rechecks: [] }),
+    );
+    let held = 0;
+    const { seen } = mockFetch(
+      stream.route,
+      (req) => {
+        if (!req.url.startsWith("/api/sites/s1/events?")) return undefined;
+        const from = Number(new URL(req.url, "http://x").searchParams.get("from"));
+        if (from === 1000) return json(200, full);
+        held += 1;
+        // The first read past the full page is held until after the invalidation.
+        if (held === 1) return new Promise<Response>((resolve) => (release = resolve));
+        return json(200, []);
+      },
+      ...siteRoutes(),
+    );
+    await openDetail();
+    await waitFor(() => expect(held).toBe(1));
+    stream.push(frame(41, "ticked"));
+    // The new read resumes after the page already read; it does not start over.
+    await waitFor(() => expect(held).toBe(2));
+    release(json(200, []));
+    const history = await screen.findByRole("region", { name: "History" });
+    expect(await within(history).findByText("Changed by the site clock")).toBeInTheDocument();
+    expect(eventReads(seen).filter((u) => u.includes("from=1000"))).toHaveLength(1);
+    expect(eventReads(seen).filter((u) => u.includes("from=1500"))).toHaveLength(2);
+  });
+  it("picked_space_follows_model_refetch", async () => {
+    const stream = pushableStream();
+    const moved = box(0, 0, 4, 12, 12, 8);
+    let shape: unknown = PLANT_SHAPE;
+    const { seen } = mockFetch(
+      stream.route,
+      on("GET", "/api/sites/s1/model", () =>
+        json(200, { ...model, spaces: model.spaces.map((sp) => (sp.id === "L2-plant" ? { ...sp, shape } : sp)) }),
+      ),
+      on("POST", "/api/sites/s1/permits", () =>
+        json(201, recorded({ kind: "permit_created", permit: "HOT-2", permit_type: "core/hot-work", holder: "u-alice", volume: moved, window: { start: "", end: null }, outcome: { result: "ok" } })),
+      ),
+      ...siteRoutes(),
+    );
+    const user = userEvent.setup();
+    renderApp("/sites/s1/permits");
+    await user.click(await screen.findByRole("button", { name: "New permit" }));
+    const form = await screen.findByRole("form", { name: "New permit" });
+    await user.selectOptions(await within(form).findByLabelText("Space"), "L2-plant");
+    const modelReads = () => seen.filter((r) => r.url === "/api/sites/s1/model").length;
+    const before = modelReads();
+    shape = moved;
+    stream.push(frame(41, "packs_activated"));
+    await waitFor(() => expect(modelReads()).toBeGreaterThan(before));
+    await user.click(within(form).getByRole("button", { name: "Create permit" }));
+    await waitFor(() => expect(posts(seen, "/api/sites/s1/permits")).toHaveLength(1));
+    expect((posts(seen, "/api/sites/s1/permits")[0]?.body as { volume: unknown }).volume).toEqual(moved);
+  });
 });
+
+/** A site stream the test can push frames into. */
+function pushableStream() {
+  let push: (text: string) => void = () => undefined;
+  const route: Route = (req) => {
+    if (!req.url.startsWith("/api/sites/s1/stream")) return undefined;
+    const enc = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        push = (text) => c.enqueue(enc.encode(text));
+      },
+    });
+    return new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+  };
+  return { route, push: (text: string) => push(text) };
+}
+
+function frame(seq: number, kind: string) {
+  return `id: ${seq}\nevent: ${kind}\ndata: ${JSON.stringify({ kind })}\n\n`;
+}
+
+function logRow(seq: number, event: Record<string, unknown>) {
+  return { seq, kind: event.kind, recorded_at: "2026-11-23T09:00:00Z", hash: "h", event: { now: "2026-11-23T09:00:00Z", ...event } };
+}
+
+function eventReads(seen: SeenRequest[]): string[] {
+  return seen.filter((r) => r.url.startsWith("/api/sites/s1/events?")).map((r) => r.url);
+}

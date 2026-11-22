@@ -7,6 +7,7 @@ import { Link, useParams, useSearchParams } from "react-router";
 
 import { userMessage } from "../api/client";
 import { usePermits } from "../api/queries";
+import { ErrorNotice } from "../app/ErrorNotice";
 import { paths } from "../app/paths";
 import { copy, localName, stateName } from "../copy";
 import { ActorName } from "../people/ActorName";
@@ -83,17 +84,7 @@ export function PermitList() {
 
       {permits.isPending && <p className="muted">{copy.permits.loading}</p>}
       {permits.isError && (
-        <div className="notice notice--error" role="alert">
-          <span className="notice__icon" aria-hidden="true">
-            !
-          </span>
-          <div>
-            <p>{userMessage(permits.error)}</p>
-            <button type="button" className="button" onClick={() => void permits.refetch()}>
-              {copy.errors.retry}
-            </button>
-          </div>
-        </div>
+        <ErrorNotice message={userMessage(permits.error)} onRetry={() => void permits.refetch()} />
       )}
       {permits.data !== undefined &&
         (shown.length === 0 ? (

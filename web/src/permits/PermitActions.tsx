@@ -36,11 +36,14 @@ export function PermitActions({
   permit,
   catalog,
   members,
+  stale,
 }: {
   site: string;
   permit: PermitView;
   catalog: CatalogView | undefined;
   members: readonly MemberView[] | undefined;
+  /** The permit shown is old data (its last refetch failed): no action is offered. */
+  stale: boolean;
 }) {
   const queryClient = useQueryClient();
   const { run, dialog } = useSignedAction(site);
@@ -50,6 +53,14 @@ export function PermitActions({
   const [to, setTo] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [last, setLast] = useState<Last | null>(null);
+
+  // A refetch that no longer allows the transition being asked for closes its form.
+  if (asking !== null && !permit.allowed_transitions.includes(asking.kind)) {
+    setAsking(null);
+    setError(null);
+    setReason("");
+    setTo("");
+  }
 
   const permitType = catalog?.permit_types.find((t) => t.id === permit.permit_type);
   const handoverTargets = (members ?? []).filter((m) => m.actor !== permit.holder);
@@ -111,7 +122,7 @@ export function PermitActions({
 
   function submitAsked(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (asking === null) return;
+    if (asking === null || stale) return;
     if (asking.kind === "suspend") {
       const text = reason.trim();
       if (text === "") {
@@ -148,18 +159,24 @@ export function PermitActions({
                 type="button"
                 className="button"
                 aria-expanded={name === "suspend" || name === "handover" ? asking?.kind === name : undefined}
+                disabled={stale}
                 onClick={() => start(name)}
               >
                 {transitionButton(name)}
               </button>
             ))}
             {permit.can_confirm.map((kind) => (
-              <button key={`confirm-${kind}`} type="button" className="button" onClick={() => void confirmControl(kind)}>
+              <button
+                key={`confirm-${kind}`}
+                type="button"
+                className="button"
+                disabled={stale}
+                onClick={() => void confirmControl(kind)}>
                 {copy.permits.confirmControl(kind)}
               </button>
             ))}
           </div>
-          <p className="muted small">{copy.permits.actionsHint}</p>
+          <p className="muted small">{stale ? copy.permits.actionsOff : copy.permits.actionsHint}</p>
         </>
       )}
 
@@ -205,7 +222,7 @@ export function PermitActions({
           )}
           <div className="permit-actions__buttons">
             {!(asking.kind === "handover" && handoverTargets.length === 0) && (
-              <button type="submit" className="button button--primary">
+              <button type="submit" className="button button--primary" disabled={stale}>
                 {copy.permits.continueToSign}
               </button>
             )}

@@ -8,6 +8,7 @@ import { Link, useParams } from "react-router";
 
 import { userMessage } from "../api/client";
 import { useCatalog, useMembers, useModel, usePermit, type PermitView } from "../api/queries";
+import { ErrorNotice } from "../app/ErrorNotice";
 import { paths } from "../app/paths";
 import { copy, localName, stateName } from "../copy";
 import { useLive } from "../live/LiveProvider";
@@ -58,18 +59,9 @@ export function PermitDetail() {
 
       {permit.isPending && <p className="muted">{copy.permits.loadingPermit}</p>}
       {permit.isError && (
-        <div className="notice notice--error" role="alert">
-          <span className="notice__icon" aria-hidden="true">
-            !
-          </span>
-          <div>
-            <p>{userMessage(permit.error)}</p>
-            <button type="button" className="button" onClick={() => void permit.refetch()}>
-              {copy.errors.retry}
-            </button>
-          </div>
-        </div>
+        <ErrorNotice message={userMessage(permit.error)} onRetry={() => void permit.refetch()} />
       )}
+      {permit.isError && p !== undefined && <p className="notice">{copy.permits.outOfDate}</p>}
 
       {p !== undefined && (
         <PermitBody
@@ -81,7 +73,14 @@ export function PermitDetail() {
         />
       )}
       {p !== undefined && (
-        <PermitActions site={site} permit={p} catalog={catalog.data} members={members.data} />
+        <PermitActions
+          site={site}
+          permit={p}
+          catalog={catalog.data}
+          members={members.data}
+          // Old data after a failed refetch: no action is offered on it.
+          stale={permit.status !== "success"}
+        />
       )}
       {p !== undefined && <History site={site} permit={p.id} />}
     </section>

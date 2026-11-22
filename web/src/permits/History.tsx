@@ -1,14 +1,21 @@
 // A permit's history, read from the site log (`GET /events`) and filtered
 // here by permit id. Display only: the permit's state always comes from the
-// server's permit view, never from replaying these events. Pages already
-// read are kept, so a refetch (each live event invalidates it) only reads
-// the events recorded since.
+// server's permit view, never from replaying these events.
+//
+// Bounded: the first read starts WINDOW events before the site's head seq
+// (from `GET /api/sites/{site}`); "Show older events" reads the window
+// before that. Progress is merged into the query data after every page, so
+// a read interrupted by a live invalidation resumes where it stopped, and a
+// refresh reads only events after the highest seq already read.
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 
 import { api, apiPath, userMessage } from "../api/client";
 import type { EventBody } from "../api/events";
 import { keys } from "../api/keys";
+import { useSite } from "../api/sites";
+import { ErrorNotice } from "../app/ErrorNotice";
 import { copy } from "../copy";
 import { explain } from "../outcome/explain";
 import { outcomeOf } from "../outcome/Outcome";
@@ -23,14 +30,19 @@ interface EventRow {
   event: EventBody;
 }
 
-interface HistoryData {
-  /** Next seq to read from. */
+export interface HistoryData {
+  /** Lowest seq covered: every event from here up to `next` has been read. */
+  oldest: number;
+  /** Next seq to read forward from. */
   next: number;
+  /** This permit's events, by seq. */
   rows: EventRow[];
 }
 
 /** The server's largest page. */
 const PAGE = 500;
+/** Events read on first open, and per "Show older events". */
+export const HISTORY_WINDOW = 2000;
 
 /** Whether an event concerns `permit` (its own events, clock changes, re-checks). */
 function concerns(e: EventBody, permit: string): boolean {
@@ -39,20 +51,148 @@ function concerns(e: EventBody, permit: string): boolean {
   return "rechecks" in e && e.rechecks.some((r) => r.activity === permit);
 }
 
-async function readSince(site: string, permit: string, from: HistoryData, signal: AbortSignal) {
-  let next = from.next;
-  const rows = [...from.rows];
-  for (;;) {
-    const page = await api.get<EventRow[]>(
-      `${apiPath`/api/sites/${site}/events`}?from=${next}&limit=${PAGE}`,
-      { signal },
-    );
-    for (const row of page) {
-      if (concerns(row.event, permit)) rows.push(row);
-      next = Math.max(next, row.seq + 1);
+/** Two reads of the log joined (each covers a contiguous seq range touching the other). */
+function merge(a: HistoryData | undefined, b: HistoryData): HistoryData {
+  if (a === undefined) return b;
+  const bySeq = new Map<number, EventRow>();
+  for (const r of a.rows) bySeq.set(r.seq, r);
+  for (const r of b.rows) bySeq.set(r.seq, r);
+  return {
+    oldest: Math.min(a.oldest, b.oldest),
+    next: Math.max(a.next, b.next),
+    rows: [...bySeq.values()].sort((x, y) => x.seq - y.seq),
+  };
+}
+
+function eventsPage(site: string, from: number, limit: number, signal?: AbortSignal) {
+  return api.get<EventRow[]>(`${apiPath`/api/sites/${site}/events`}?from=${from}&limit=${limit}`, {
+    signal,
+  });
+}
+
+export function History({ site, permit }: { site: string; permit: string }) {
+  const queryClient = useQueryClient();
+  const siteQuery = useSite(site);
+  const headSeq = siteQuery.data?.seq;
+  const key = keys.permitHistory(site, permit);
+  const [older, setOlder] = useState<{ loading: boolean; error: unknown }>({ loading: false, error: null });
+
+  /** Merges progress into the cached history (unless this read was cancelled). */
+  const save = (progress: HistoryData, signal?: AbortSignal) => {
+    if (signal?.aborted === true) return;
+    queryClient.setQueryData<HistoryData>(key, (prev) => merge(prev, progress));
+  };
+
+  const history = useQuery({
+    queryKey: key,
+    enabled: headSeq !== undefined,
+    queryFn: async ({ signal }) => {
+      const have = queryClient.getQueryData<HistoryData>(key);
+      const start = Math.max(0, (headSeq ?? 0) - HISTORY_WINDOW);
+      let progress: HistoryData = have ?? { oldest: start, next: start, rows: [] };
+      for (;;) {
+        const page = await eventsPage(site, progress.next, PAGE, signal);
+        let next = progress.next;
+        const rows = [...progress.rows];
+        for (const row of page) {
+          if (concerns(row.event, permit)) rows.push(row);
+          next = Math.max(next, row.seq + 1);
+        }
+        progress = { oldest: progress.oldest, next, rows };
+        if (page.length < PAGE) break;
+        save(progress, signal);
+      }
+      return merge(queryClient.getQueryData<HistoryData>(key), progress);
+    },
+  });
+
+  async function showOlder() {
+    const data = queryClient.getQueryData<HistoryData>(key);
+    if (data === undefined || data.oldest === 0 || older.loading) return;
+    const end = data.oldest;
+    const from = Math.max(0, end - HISTORY_WINDOW);
+    setOlder({ loading: true, error: null });
+    try {
+      let cursor = from;
+      const rows: EventRow[] = [];
+      while (cursor < end) {
+        const limit = Math.min(PAGE, end - cursor);
+        const page = await eventsPage(site, cursor, limit);
+        for (const row of page) {
+          if (row.seq < end && concerns(row.event, permit)) rows.push(row);
+          cursor = Math.max(cursor, row.seq + 1);
+        }
+        if (page.length < limit) break;
+        // Pages read so far are kept even if a later one fails.
+        save({ oldest: data.oldest, next: data.next, rows });
+      }
+      save({ oldest: from, next: data.next, rows });
+      setOlder({ loading: false, error: null });
+    } catch (e) {
+      setOlder({ loading: false, error: e });
     }
-    if (page.length < PAGE) return { next, rows };
   }
+
+  const headingId = `history-${permit}`;
+  const data = history.data;
+  const rows = data?.rows ?? [];
+  const partial = data !== undefined && data.oldest > 0;
+  const loading = !siteQuery.isError && (siteQuery.isPending || history.isPending);
+
+  return (
+    <section className="permit__section" aria-labelledby={headingId}>
+      <h2 id={headingId}>{copy.permits.history}</h2>
+      <p className="muted small">{copy.permits.historyNote}</p>
+      {loading && <p className="muted">{copy.permits.historyLoading}</p>}
+      {siteQuery.isError && (
+        <ErrorNotice message={userMessage(siteQuery.error)} onRetry={() => void siteQuery.refetch()} />
+      )}
+      {history.isError && (
+        <ErrorNotice message={userMessage(history.error)} onRetry={() => void history.refetch()} />
+      )}
+      {data !== undefined && rows.length === 0 && !history.isFetching && (
+        <p className="muted">{partial ? copy.permits.historyEmptyRecent : copy.permits.historyEmpty}</p>
+      )}
+      {rows.length > 0 && (
+        <ol className="history">
+          {[...rows].reverse().map((row) => {
+            const e = row.event;
+            const own = "permit" in e && e.permit === permit;
+            const by = "by" in e ? e.by : undefined;
+            const outcome = own ? explain(outcomeOf(e)).title : undefined;
+            return (
+              <li key={row.seq} className="history__item">
+                <p className="history__what">
+                  <What e={e} permit={permit} />
+                </p>
+                <p className="muted small">
+                  <time dateTime={row.recorded_at}>{when(row.recorded_at)}</time>
+                  {by !== undefined && own && (
+                    <>
+                      {" "}
+                      {copy.permits.historyBy} <ActorName id={by} />
+                    </>
+                  )}
+                  {outcome !== undefined && <> · {outcome}</>}
+                </p>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+      {partial && (
+        <div className="history__older">
+          {rows.length > 0 && <p className="muted small">{copy.permits.historyRecentNote}</p>}
+          {older.error !== null && (
+            <ErrorNotice message={userMessage(older.error)} onRetry={() => void showOlder()} />
+          )}
+          <button type="button" className="button" disabled={older.loading} onClick={() => void showOlder()}>
+            {older.loading ? copy.permits.loadingOlder : copy.permits.showOlder}
+          </button>
+        </div>
+      )}
+    </section>
+  );
 }
 
 /** What happened, in words (not the outcome). */
@@ -91,67 +231,4 @@ function What({ e, permit }: { e: EventBody; permit: string }) {
       break;
   }
   return <>{copy.history.recheck(e.kind)}</>;
-}
-
-export function History({ site, permit }: { site: string; permit: string }) {
-  const queryClient = useQueryClient();
-  const key = keys.permitHistory(site, permit);
-  const history = useQuery({
-    queryKey: key,
-    queryFn: ({ signal }) => {
-      const have = queryClient.getQueryData<HistoryData>(key) ?? { next: 0, rows: [] };
-      return readSince(site, permit, have, signal);
-    },
-  });
-  const headingId = `history-${permit}`;
-  const rows = history.data?.rows ?? [];
-
-  return (
-    <section className="permit__section" aria-labelledby={headingId}>
-      <h2 id={headingId}>{copy.permits.history}</h2>
-      <p className="muted small">{copy.permits.historyNote}</p>
-      {history.isPending && <p className="muted">{copy.permits.historyLoading}</p>}
-      {history.isError && (
-        <div className="notice notice--error" role="alert">
-          <span className="notice__icon" aria-hidden="true">
-            !
-          </span>
-          <div>
-            <p>{userMessage(history.error)}</p>
-            <button type="button" className="button" onClick={() => void history.refetch()}>
-              {copy.errors.retry}
-            </button>
-          </div>
-        </div>
-      )}
-      {history.isSuccess && rows.length === 0 && <p className="muted">{copy.permits.historyEmpty}</p>}
-      {rows.length > 0 && (
-        <ol className="history">
-          {[...rows].reverse().map((row) => {
-            const e = row.event;
-            const own = "permit" in e && e.permit === permit;
-            const by = "by" in e ? e.by : undefined;
-            const outcome = own ? explain(outcomeOf(e)).title : undefined;
-            return (
-              <li key={row.seq} className="history__item">
-                <p className="history__what">
-                  <What e={e} permit={permit} />
-                </p>
-                <p className="muted small">
-                  <time dateTime={row.recorded_at}>{when(row.recorded_at)}</time>
-                  {by !== undefined && own && (
-                    <>
-                      {" "}
-                      {copy.permits.historyBy} <ActorName id={by} />
-                    </>
-                  )}
-                  {outcome !== undefined && <> · {outcome}</>}
-                </p>
-              </li>
-            );
-          })}
-        </ol>
-      )}
-    </section>
-  );
 }

@@ -2,7 +2,7 @@
 // (its shape exactly as `/model` sends it), or a numeric box in metres.
 // Reports the chosen shape, or null while the choice is incomplete.
 
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import type { Shape } from "../api/events";
 import { useModel, type SpaceView } from "../api/queries";
@@ -68,6 +68,18 @@ export function VolumePicker({
   const [mode, setMode] = useState<Mode>("space");
   const [space, setSpace] = useState("");
   const [box, setBox] = useState<BoxFields>(EMPTY_BOX);
+  const onChangeRef = useRef(onChange);
+  useEffect(() => {
+    onChangeRef.current = onChange;
+  }, [onChange]);
+
+  // A model refetch (pack or site change): the picked space's shape is
+  // reported again from the current model, or null if the space is gone.
+  const modelData = model.data;
+  useEffect(() => {
+    if (mode !== "space" || space === "" || modelData === undefined) return;
+    onChangeRef.current(modelData.spaces.find((s) => s.id === space)?.shape ?? null);
+  }, [modelData, mode, space]);
 
   function emit(nextMode: Mode, nextSpace: string, nextBox: BoxFields) {
     if (nextMode === "space") {

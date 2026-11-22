@@ -213,7 +213,7 @@ pub enum CommandErrors {
     Internal(ErrorBody),
     #[response(
         status = 503,
-        description = "busy, site_stopped, timeout, outcome_unknown, quarantined or shutting_down; for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying)"
+        description = "busy, site_stopped, timeout, outcome_unknown, quarantined or shutting_down; for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying"
     )]
     Unavailable(ErrorBody),
 }
@@ -347,6 +347,7 @@ fn create_permit() {}
 fn permit_info() {}
 
 #[utoipa::path(post, path = "/api/sites/{site}/permits/{permit}/transitions", tag = "permits", summary = "Transition a permit (signed: consumes signing_ticket)",
+    description = "Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). The ticket records when the signer re-authenticated; the signature must be no older than 120 s when the site executes the command, so a ticket used close to its 120 s expiry can be recorded as ReauthenticationStale (the site actor's queue adds a little delay): sign promptly after getting the ticket.",
     params(("site" = String, Path, description = "Site id"), ("permit" = String, Path, description = "Permit id")),
     request_body = TransitionRequest,
     responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),
@@ -355,6 +356,7 @@ fn permit_info() {}
 fn transition_permit() {}
 
 #[utoipa::path(post, path = "/api/sites/{site}/permits/{permit}/controls", tag = "permits", summary = "Confirm a control of a permit (signed: consumes signing_ticket)",
+    description = "Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). The ticket records when the signer re-authenticated; the signature must be no older than 120 s when the site executes the command, so a ticket used close to its 120 s expiry can be recorded as ReauthenticationStale (the site actor's queue adds a little delay): sign promptly after getting the ticket.",
     params(("site" = String, Path, description = "Site id"), ("permit" = String, Path, description = "Permit id")),
     request_body = ConfirmControlRequest,
     responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),
@@ -363,7 +365,7 @@ fn transition_permit() {}
 fn confirm_control() {}
 
 #[utoipa::path(post, path = "/api/sites/{site}/permits/{permit}/override", tag = "permits", summary = "Emergency override of a Red verdict (signed: consumes signing_ticket)",
-    description = "Requires the pack role override-authority, a reason (1-500 characters, no personal data), a category from the packs' list and a duration of at most the packs' max_override_minutes; the permit must be requested, approved or suspended and its verdict Red. Anything else is recorded as an error outcome (InvalidOverride, Forbidden, ...). On success the permit becomes active_overridden until expires_at; conflicting neighbours are suspended.",
+    description = "Signed like a transition (signing_ticket and statement_hash of the override statement). Requires the pack role override-authority, a reason (1-500 characters, free text kept in the log and the overrides report: no personal data), a category from the packs' list and a duration of at most the packs' max_override_minutes; the permit must be requested, approved or suspended and its verdict Red without the permit's own activity (the check excludes it, as for approve). Anything else is recorded as an error outcome (InvalidOverride, Forbidden, ...). On success the permit becomes active_overridden until expires_at; conflicting neighbours are suspended. An override from requested is not an approval: if the permit is then suspended it must be approved before it can be resumed.",
     params(("site" = String, Path, description = "Site id"), ("permit" = String, Path, description = "Permit id")),
     request_body = OverrideRequest,
     responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),
@@ -444,6 +446,7 @@ fn grant_role() {}
 fn revoke_role() {}
 
 #[utoipa::path(post, path = "/api/sites/{site}/packs/activate", tag = "packs", summary = "Activate rule packs (signed: consumes signing_ticket)",
+    description = "Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). The ticket records when the signer re-authenticated; the signature must be no older than 120 s when the site executes the command, so a ticket used close to its 120 s expiry can be recorded as ReauthenticationStale (the site actor's queue adds a little delay): sign promptly after getting the ticket.",
     params(("site" = String, Path, description = "Site id")),
     request_body = ActivatePacksRequest,
     responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),

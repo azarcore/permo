@@ -136,10 +136,14 @@ impl Store {
     /// A resolver holding every pack pinned by the `SiteCreated` body and
     /// the `PacksActivated` bodies of `bodies` whose outcome is not
     /// `Forbidden`. A forbidden activation's outcome does not depend on its
-    /// packs (replay does not resolve them), so its pins are never loaded;
-    /// every other recorded activation was resolved, hash-checked and loaded
-    /// when it was executed, and replay needs its sources to reproduce the
-    /// outcome (`Ok`, or a deterministic failure such as `InvalidPack`).
+    /// packs (replay does not resolve them), so its pins are never loaded.
+    /// Every other recorded activation was resolved, hash-checked and loaded
+    /// when it was executed, and replay resolves it again before checking
+    /// its signature and role: its sources are needed to reproduce the
+    /// outcome (`Ok`, a deterministic failure such as `InvalidPack`) and
+    /// also when the outcome is a signature error (`SignatureRequired`,
+    /// `StatementMismatch`, `ReauthenticationStale`), which does not depend
+    /// on them.
     pub async fn resolver_for(&self, bodies: &[EventBody]) -> Result<MemoryResolver, StoreError> {
         let pins: BTreeSet<&PackPin> = bodies
             .iter()

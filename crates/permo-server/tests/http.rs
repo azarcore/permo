@@ -527,11 +527,39 @@ impl World {
         body["ticket"].as_str().unwrap().to_string()
     }
 
-    /// `post` of a signable request, with a fresh signing ticket of `who`.
+    /// `post` of a signable request, with a fresh signing ticket of `who`
+    /// and (unless `body` has one) the hash of the statement for its action
+    /// as `GET /statements` shows it to `who`.
     async fn post_signed(&self, who: &str, uri: &str, body: &Value) -> (StatusCode, Value) {
         let mut body = body.clone();
         body["signing_ticket"] = json!(self.ticket(who).await);
+        if body.get("statement_hash").is_none() {
+            body["statement_hash"] = json!(self.statement_hash(who, uri, &body).await);
+        }
         self.post(who, uri, &body).await
+    }
+
+    /// The hash of the statement `who` is shown for the action of a signed
+    /// request to `uri` with `body`; 64 zeros when there is none.
+    async fn statement_hash(&self, who: &str, uri: &str, body: &Value) -> String {
+        let site = uri.split('/').nth(3).unwrap_or_default();
+        let (_, statements) = self
+            .get(who, &format!("/api/sites/{site}/statements"))
+            .await;
+        let action = if uri.ends_with("/transitions") {
+            body["transition"]["name"].as_str().unwrap_or_default()
+        } else if uri.ends_with("/controls") {
+            "confirm_control"
+        } else if uri.ends_with("/override") {
+            "override"
+        } else {
+            "activate_packs"
+        };
+        statements
+            .as_array()
+            .and_then(|a| a.iter().find(|s| s["action"] == action))
+            .and_then(|s| s["hash"].as_str())
+            .map_or_else(|| "0".repeat(64), str::to_string)
     }
 
     async fn get(&self, who: &str, uri: &str) -> (StatusCode, Value) {
@@ -712,12 +740,12 @@ async fn sr_srv_003_client_cannot_choose_actor_or_time(pool: PgPool) {
     for (uri, body, path) in [
         (
             "/api/sites/demo/permits/P1/transitions",
-            json!({"transition": {"name": "issue", "now": at(23, 0)}, "signing_ticket": "pst_x"}),
+            json!({"transition": {"name": "issue", "now": at(23, 0)}, "signing_ticket": "pst_x", "statement_hash": H0}),
             "transition.now",
         ),
         (
             "/api/sites/demo/permits/P1/transitions",
-            json!({"transition": {"name": "request", "actor": w.actor("root")}, "signing_ticket": "pst_x"}),
+            json!({"transition": {"name": "request", "actor": w.actor("root")}, "signing_ticket": "pst_x", "statement_hash": H0}),
             "transition.actor",
         ),
         ("/api/sites/demo/checks", volume_actor, "volume.actor"),
@@ -1408,11 +1436,11 @@ async fn non_member_commands_404(pool: PgPool) {
         ),
         (
             "/api/sites/demo/permits/P1/transitions",
-            json!({"transition": {"name": "request"}, "signing_ticket": "pst_x"}),
+            json!({"transition": {"name": "request"}, "signing_ticket": "pst_x", "statement_hash": H0}),
         ),
         (
             "/api/sites/demo/permits/P1/controls",
-            json!({"control": "fire-watch", "signing_ticket": "pst_x"}),
+            json!({"control": "fire-watch", "signing_ticket": "pst_x", "statement_hash": H0}),
         ),
         (
             "/api/sites/demo/areas",
@@ -1429,7 +1457,7 @@ async fn non_member_commands_404(pool: PgPool) {
         ),
         (
             "/api/sites/demo/packs/activate",
-            json!({"packs": [w.pin], "signing_ticket": "pst_x"}),
+            json!({"packs": [w.pin], "signing_ticket": "pst_x", "statement_hash": H0}),
         ),
     ];
     for (uri, body) in posts {
@@ -1538,7 +1566,7 @@ async fn openapi_lists_every_route(pool: PgPool) {
     ] {
         assert!(doc["components"]["schemas"][schema].is_object(), "{schema}");
     }
-    // Signed requests require a signing ticket.
+    // Signed requests require a signing ticket and the statement's hash.
     for schema in [
         "TransitionRequest",
         "ConfirmControlRequest",
@@ -1546,14 +1574,13 @@ async fn openapi_lists_every_route(pool: PgPool) {
         "OverrideRequest",
     ] {
         let s = &doc["components"]["schemas"][schema];
-        assert_eq!(s["properties"]["signing_ticket"]["type"], "string", "{s}");
-        assert!(
-            s["required"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("signing_ticket")),
-            "{s}"
-        );
+        for field in ["signing_ticket", "statement_hash"] {
+            assert_eq!(s["properties"][field]["type"], "string", "{s}");
+            assert!(
+                s["required"].as_array().unwrap().contains(&json!(field)),
+                "{field}: {s}"
+            );
+        }
     }
 }
 
@@ -2270,7 +2297,24 @@ async fn head(w: &World) -> i64 {
 }
 
 fn request_with(ticket: &str) -> Value {
-    json!({"transition": {"name": "request"}, "signing_ticket": ticket})
+    json!({
+        "transition": {"name": "request"},
+        "signing_ticket": ticket,
+        "statement_hash": facility_hash(permo_pack::SignableAction::Request),
+    })
+}
+
+/// A well-formed statement hash that is no statement's.
+const H0: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+/// The hash of the facility pack's statement for `action`.
+fn facility_hash(action: permo_pack::SignableAction) -> String {
+    let pack = permo_pack::load_pack(std::path::Path::new(&format!(
+        "{ROOT}/packs/facility-maintenance"
+    )))
+    .unwrap();
+    let statement = pack.statements.iter().find(|s| s.action == action).unwrap();
+    permo_pack::statement_hash(&statement.text)
 }
 
 const P1_TRANSITIONS: &str = "/api/sites/demo/permits/P1/transitions";
@@ -2301,11 +2345,11 @@ async fn transition_without_ticket_401_no_event(pool: PgPool) {
         (P1_TRANSITIONS, request_with("pst_unknown")),
         (
             "/api/sites/demo/permits/P1/controls",
-            json!({"control": "fire-watch", "signing_ticket": "pst_unknown"}),
+            json!({"control": "fire-watch", "signing_ticket": "pst_unknown", "statement_hash": H0}),
         ),
         (
             "/api/sites/demo/packs/activate",
-            json!({"packs": [w.pin], "signing_ticket": "pst_unknown"}),
+            json!({"packs": [w.pin], "signing_ticket": "pst_unknown", "statement_hash": H0}),
         ),
     ] {
         let who = if uri.ends_with("activate") {
@@ -2341,7 +2385,11 @@ async fn transition_without_ticket_401_no_event(pool: PgPool) {
         .post(
             "alice",
             P1_TRANSITIONS,
-            &json!({"transition": {"name": "cancel"}, "signing_ticket": ticket}),
+            &json!({
+                "transition": {"name": "cancel"},
+                "signing_ticket": ticket,
+                "statement_hash": facility_hash(permo_pack::SignableAction::Cancel),
+            }),
         )
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{resp}");
@@ -2364,6 +2412,81 @@ async fn ticket_from_other_actor_401(pool: PgPool) {
     let (status, resp) = w.post("bob", P1_TRANSITIONS, &request_with(&bobs)).await;
     assert_eq!(status, StatusCode::CREATED, "{resp}");
     assert_eq!(resp["event"]["by"], json!(w.actor("bob")));
+}
+
+/// A non-member's request with a valid ticket is `404` before the ticket is
+/// looked at: the ticket stays unconsumed and still signs at a site where
+/// the actor is a member.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn non_member_valid_ticket_not_consumed(pool: PgPool) {
+    let w = world(pool, ActorConfig::default()).await;
+    w.site("demo").await;
+    draft_p1(&w).await;
+    // A site alice is not a member of.
+    let (status, body) = w.post("root", "/api/sites", &w.site_body("other")).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let ticket = w.ticket("alice").await;
+    let (status, resp) = w
+        .post(
+            "alice",
+            "/api/sites/other/permits/P1/transitions",
+            &request_with(&ticket),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{resp}");
+    let unconsumed: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM signing_tickets WHERE used_at IS NULL")
+            .fetch_one(&w.store.pool)
+            .await
+            .unwrap();
+    assert_eq!(unconsumed, 1);
+    // The same ticket signs at demo.
+    let (status, resp) = w
+        .post("alice", P1_TRANSITIONS, &request_with(&ticket))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{resp}");
+    assert_eq!(resp["event"]["outcome"]["state"], "requested", "{resp}");
+}
+
+/// The client says which statement it showed (ruling S20): a hash that is
+/// not the site's current statement for the action (an outdated text) is
+/// recorded as `StatementMismatch`, the ticket consumed and the permit
+/// unchanged; a malformed hash is `422` and consumes nothing.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn stale_statement_hash_recorded_as_mismatch(pool: PgPool) {
+    let w = world(pool, ActorConfig::default()).await;
+    w.site("demo").await;
+    draft_p1(&w).await;
+    let before = head(&w).await;
+
+    let stale = permo_pack::statement_hash("I request this permit (old wording).");
+    let ticket = w.ticket("alice").await;
+    for bad in ["", "ABC", &"A".repeat(64), &"0".repeat(63)] {
+        let mut body = request_with(&ticket);
+        body["statement_hash"] = json!(bad);
+        let (status, resp) = w.post("alice", P1_TRANSITIONS, &body).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{bad:?}: {resp}");
+        assert!(resp["message"].as_str().unwrap().contains("statement_hash"));
+    }
+    assert_eq!(head(&w).await, before, "no event for a malformed hash");
+
+    let mut body = request_with(&ticket);
+    body["statement_hash"] = json!(stale);
+    let (status, resp) = w.post("alice", P1_TRANSITIONS, &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{resp}");
+    let event = &resp["event"];
+    assert_eq!(event["outcome"]["error"], "StatementMismatch", "{resp}");
+    // The signature records what the signer was shown.
+    assert_eq!(event["signature"]["statement_hash"], json!(stale), "{resp}");
+    assert_eq!(event["signature"]["statement_id"], "request", "{resp}");
+    let (_, p1) = w.get("alice", "/api/sites/demo/permits/P1").await;
+    assert_eq!(p1["state"], "draft", "{p1}");
+    // The ticket was consumed.
+    let (status, resp) = w
+        .post("alice", P1_TRANSITIONS, &request_with(&ticket))
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{resp}");
+    assert_eq!(resp["error"], "reauthentication_required");
 }
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
@@ -2489,6 +2612,7 @@ async fn override_over_http_and_report(pool: PgPool) {
     );
     let mut unknown = body.clone();
     unknown["signing_ticket"] = json!("pst_unknown");
+    unknown["statement_hash"] = json!(H0);
     let (status, resp) = w.post("ivan", HOT_OVERRIDE, &unknown).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{resp}");
     assert_eq!(resp["error"], "reauthentication_required");

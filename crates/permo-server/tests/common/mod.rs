@@ -127,6 +127,14 @@ impl Client {
         assert_eq!(status, StatusCode::CREATED, "{ticket}");
         let mut body = body.clone();
         body["signing_ticket"] = ticket["ticket"].clone();
+        if body.get("statement_hash").is_none() {
+            // The hash of the statement shown, as a client gets it.
+            let site = path.split('/').nth(3).unwrap_or_default();
+            let (_, statements) = self
+                .get(server, who, &format!("/api/sites/{site}/statements"))
+                .await;
+            body["statement_hash"] = json!(statement_hash_for(&statements, path, &body));
+        }
         self.post(server, who, path, &body).await
     }
 
@@ -355,4 +363,32 @@ impl World {
             assert_eq!(body["event"]["outcome"], json!({"result": "ok"}), "{body}");
         }
     }
+}
+
+/// The action a signed request to `path` with `body` signs.
+pub fn signed_action(path: &str, body: &Value) -> String {
+    if path.ends_with("/transitions") {
+        body["transition"]["name"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    } else if path.ends_with("/controls") {
+        "confirm_control".into()
+    } else if path.ends_with("/override") {
+        "override".into()
+    } else {
+        "activate_packs".into()
+    }
+}
+
+/// The `hash` of the statement for the action of a signed request, from a
+/// `GET /statements` answer; 64 zeros when there is none (non-member, no
+/// statement for the action).
+pub fn statement_hash_for(statements: &Value, path: &str, body: &Value) -> String {
+    let action = signed_action(path, body);
+    statements
+        .as_array()
+        .and_then(|a| a.iter().find(|s| s["action"] == action.as_str()))
+        .and_then(|s| s["hash"].as_str())
+        .map_or_else(|| "0".repeat(64), str::to_string)
 }

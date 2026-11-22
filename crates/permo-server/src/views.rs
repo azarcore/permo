@@ -25,8 +25,9 @@ use utoipa::ToSchema;
 use crate::actor::Recorded;
 use crate::error::ApiError;
 
-/// `POST /api/auth/signing-ticket`: the caller's own password again.
-#[derive(Deserialize, Serialize, ToSchema)]
+/// `POST /api/auth/signing-ticket`: the caller's own password again. Never
+/// serialised (it carries a password).
+#[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SigningTicketRequest {
     pub password: String,
@@ -44,6 +45,14 @@ pub struct CreateSiteRequest {
     pub packs: Vec<PackPin>,
     #[schema(value_type = Vec<String>)]
     pub admins: Vec<ActorId>,
+}
+
+/// What a signed request carries besides its command: the signing ticket
+/// it consumes and the hash of the statement the signer was shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Signing {
+    pub ticket: String,
+    pub statement_hash: String,
 }
 
 /// `POST /api/sites/{site}/permits`.
@@ -83,17 +92,27 @@ pub struct TransitionRequest {
     pub transition: TransitionDto,
     /// From `POST /api/auth/signing-ticket`; consumed by this request.
     pub signing_ticket: String,
+    /// The `hash` (from `GET /statements`) of the statement the signer was
+    /// shown for this action: 64 lowercase hex characters. If it is not the
+    /// hash of the site's current statement, the request is recorded as
+    /// `StatementMismatch` (the ticket is consumed).
+    pub statement_hash: String,
 }
 
 impl TransitionRequest {
-    /// The command (unsigned) and the request's signing ticket.
-    pub fn into_command(self, permit: PermitId) -> (Command, String) {
+    /// The command (unsigned) and the request's signing ticket and statement
+    /// hash.
+    pub fn into_command(self, permit: PermitId) -> (Command, Signing) {
         let command = Command::Transition {
             permit,
             transition: Transition::from(&self.transition),
             signature: None,
         };
-        (command, self.signing_ticket)
+        let signing = Signing {
+            ticket: self.signing_ticket,
+            statement_hash: self.statement_hash,
+        };
+        (command, signing)
     }
 }
 
@@ -105,17 +124,27 @@ pub struct ConfirmControlRequest {
     pub control: ControlKindId,
     /// From `POST /api/auth/signing-ticket`; consumed by this request.
     pub signing_ticket: String,
+    /// The `hash` (from `GET /statements`) of the statement the signer was
+    /// shown for this action: 64 lowercase hex characters. If it is not the
+    /// hash of the site's current statement, the request is recorded as
+    /// `StatementMismatch` (the ticket is consumed).
+    pub statement_hash: String,
 }
 
 impl ConfirmControlRequest {
-    /// The command (unsigned) and the request's signing ticket.
-    pub fn into_command(self, permit: PermitId) -> (Command, String) {
+    /// The command (unsigned) and the request's signing ticket and statement
+    /// hash.
+    pub fn into_command(self, permit: PermitId) -> (Command, Signing) {
         let command = Command::ConfirmControl {
             permit,
             control: self.control,
             signature: None,
         };
-        (command, self.signing_ticket)
+        let signing = Signing {
+            ticket: self.signing_ticket,
+            statement_hash: self.statement_hash,
+        };
+        (command, signing)
     }
 }
 
@@ -134,11 +163,17 @@ pub struct OverrideRequest {
     pub duration_minutes: u32,
     /// From `POST /api/auth/signing-ticket`; consumed by this request.
     pub signing_ticket: String,
+    /// The `hash` (from `GET /statements`) of the statement the signer was
+    /// shown for this action: 64 lowercase hex characters. If it is not the
+    /// hash of the site's current statement, the request is recorded as
+    /// `StatementMismatch` (the ticket is consumed).
+    pub statement_hash: String,
 }
 
 impl OverrideRequest {
-    /// The command (unsigned) and the request's signing ticket.
-    pub fn into_command(self, permit: PermitId) -> (Command, String) {
+    /// The command (unsigned) and the request's signing ticket and statement
+    /// hash.
+    pub fn into_command(self, permit: PermitId) -> (Command, Signing) {
         let command = Command::Override {
             permit,
             reason: self.reason,
@@ -146,7 +181,11 @@ impl OverrideRequest {
             duration_minutes: self.duration_minutes,
             signature: None,
         };
-        (command, self.signing_ticket)
+        let signing = Signing {
+            ticket: self.signing_ticket,
+            statement_hash: self.statement_hash,
+        };
+        (command, signing)
     }
 }
 
@@ -202,16 +241,26 @@ pub struct ActivatePacksRequest {
     pub packs: Vec<PackPin>,
     /// From `POST /api/auth/signing-ticket`; consumed by this request.
     pub signing_ticket: String,
+    /// The `hash` (from `GET /statements`) of the statement the signer was
+    /// shown for this action: 64 lowercase hex characters. If it is not the
+    /// hash of the site's current statement, the request is recorded as
+    /// `StatementMismatch` (the ticket is consumed).
+    pub statement_hash: String,
 }
 
 impl ActivatePacksRequest {
-    /// The command (unsigned) and the request's signing ticket.
-    pub fn into_command(self) -> (Command, String) {
+    /// The command (unsigned) and the request's signing ticket and statement
+    /// hash.
+    pub fn into_command(self) -> (Command, Signing) {
         let command = Command::ActivatePacks {
             packs: self.packs,
             signature: None,
         };
-        (command, self.signing_ticket)
+        let signing = Signing {
+            ticket: self.signing_ticket,
+            statement_hash: self.statement_hash,
+        };
+        (command, signing)
     }
 }
 

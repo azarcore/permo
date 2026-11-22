@@ -38,13 +38,13 @@ use crate::auth::Authenticated;
 use crate::config::ServerConfig;
 use crate::error::{ApiError, error_body};
 use crate::registry::{SiteRegistry, is_unknown_site};
-use crate::views::SigningTicketRequest;
 use crate::views::{
     ActivatePacksRequest, CheckRequest, CloseAreaRequest, ConfirmControlRequest,
     CreatePermitRequest, CreateSiteRequest, EventView, EventsQuery, GrantRoleRequest,
     OverrideReportRow, OverrideRequest, PermitView, SiteListItem, SiteView, SpaceVerdict,
     StatementView, TransitionRequest, VerdictMapQuery, VerifyView, override_report, recorded_view,
 };
+use crate::views::{Signing, SigningTicketRequest};
 
 /// Shared by every request handler. Cheap to clone.
 #[derive(Clone)]
@@ -518,7 +518,9 @@ async fn issue_signing_ticket(
     State(state): State<AppState>,
     PeerIp(peer): PeerIp,
     Authenticated(principal): Authenticated,
-    StrictJson(req): StrictJson<SigningTicketRequest>,
+    // Flat and `deny_unknown_fields`, so as strict as `StrictJson` without
+    // being serialisable (it carries a password).
+    ApiJson(req): ApiJson<SigningTicketRequest>,
 ) -> Result<Response, ApiError> {
     let now = state.clock.now();
     // Counters are per account, apart from anonymous logins (ruling S19):
@@ -705,30 +707,48 @@ async fn execute(
     Ok((StatusCode::CREATED, Json(recorded_view(&recorded)?)).into_response())
 }
 
-/// Runs a signable `command` signed with the caller's signing ticket. The
-/// ticket is consumed (single use, bound to the caller, 120 s) before
-/// anything runs; an unknown, expired, used or other actor's ticket is
-/// `401 reauthentication_required` and nothing is executed or recorded. The
+/// Runs a signable `command` signed with the caller's signing ticket. A
+/// `statement_hash` that is not 64 lowercase hex characters is
+/// `422 invalid_input` and nothing is consumed or recorded. The ticket is
+/// then consumed (single use, bound to the caller, 120 s) before anything
+/// runs; an unknown, expired, used or other actor's ticket is
+/// `401 reauthentication_required` and nothing is executed or recorded. A
+/// ticket consumed here stays consumed even if the command then fails to be
+/// recorded (`503 busy`, a timeout): no event, a new ticket is needed. The
 /// signature names the statement for the command's action in the caller's
-/// snapshot of the site's packs (none if the packs define none, recorded as
-/// `SignatureRequired`; packs changed concurrently are recorded as
-/// `StatementMismatch`), re-authenticated when the ticket was issued.
+/// snapshot of the site's packs, with the hash the client says the signer
+/// was shown (ruling S20), re-authenticated when the ticket was issued.
+/// The site records `SignatureRequired` if the packs define no statement
+/// for the action, and `StatementMismatch` if the hash is not that of the
+/// current statement (an outdated text shown, or packs changed
+/// concurrently).
 async fn execute_signed(
     state: &AppState,
     site: &SiteId,
     principal: Principal,
-    (mut command, ticket): (Command, String),
+    (mut command, signing): (Command, Signing),
 ) -> Result<Response, ApiError> {
+    let hash = &signing.statement_hash;
+    if hash.len() != 64 || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(ApiError::InvalidInput(
+            "statement_hash must be 64 lowercase hex characters".into(),
+        ));
+    }
     let snapshot = readable(state, site, &principal).await?;
     let reauth = state
         .store
-        .consume_signing_ticket(&principal.actor, &ticket, state.clock.now())
+        .consume_signing_ticket(&principal.actor, &signing.ticket, state.clock.now())
         .await?
         .ok_or(ApiError::ReauthenticationRequired)?;
     let sig = command
         .signable_action()
         .and_then(|action| snapshot.state.runtime.site.packs().statement(action))
-        .map(|(_, statement)| SignatureInput::of(statement, reauth.at));
+        .map(|(_, statement)| SignatureInput {
+            statement_id: statement.id.clone(),
+            statement_version: statement.version,
+            statement_hash: signing.statement_hash.clone(),
+            reauthenticated_at: reauth.at,
+        });
     match &mut command {
         Command::Transition { signature, .. }
         | Command::ConfirmControl { signature, .. }

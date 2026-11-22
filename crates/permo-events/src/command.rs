@@ -15,9 +15,12 @@ use crate::dto::PackPin;
 pub const REAUTHENTICATION_WINDOW_SECS: i64 = 120;
 
 /// An electronic signature presented with a signable command: the statement
-/// signed (as the signer was shown it) and when the signer re-authenticated.
-/// The server builds it from a consumed signing ticket; `SiteState` checks
-/// it against the active packs' statement and records it in the event.
+/// signed (id and version of the site's statement for the action, and the
+/// hash of the text the client says it showed the signer) and when the
+/// signer re-authenticated. The server builds it from a consumed signing
+/// ticket and the request's `statement_hash`; `SiteState` checks it against
+/// the active packs' statement (a different hash is `StatementMismatch`) and
+/// records it in the event.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignatureInput {
     pub statement_id: String,

@@ -30,6 +30,14 @@ base64 = "0.22"
 futures = "0.3"
 tracing = "0.1"
 
+# Panics must unwind so a failing site actor is caught and restarted;
+# scripts/check.sh refuses "abort".
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 

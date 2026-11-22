@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+chrono = { workspace = true }
 permo-core = { path = "../permo-core" }
 permo-events = { path = "../permo-events" }
 permo-service = { path = "../permo-service" }

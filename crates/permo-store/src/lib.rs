@@ -24,8 +24,19 @@ pub use actors::ActorRecord;
 pub use events::{NewEvent, StoredEvent};
 pub use verify::{ChainError, VerifyReport};
 
-use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
+use sqlx::{Connection, PgConnection, PgPool};
+
+/// Advisory lock key of the single-instance guard ("PERMO").
+const INSTANCE_LOCK_KEY: i64 = 0x5045524D4F;
+
+/// Proof that this process is the only server instance using the database.
+/// Holds a dedicated session-level advisory lock, released when dropped
+/// (the server ends the session when its connection closes).
+#[derive(Debug)]
+pub struct InstanceLock {
+    _conn: PgConnection,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -65,6 +76,9 @@ pub enum StoreError {
     TokenNotFound,
     #[error("crypto: {0}")]
     Crypto(String),
+    /// Another server instance holds the instance lock.
+    #[error("another permo server instance is running against this database")]
+    InstanceLocked,
 }
 
 #[derive(Clone, Debug)]
@@ -84,6 +98,23 @@ impl Store {
             pool,
             hashing: accounts::HashLimiter::new(),
         }
+    }
+
+    /// Takes the single-instance advisory lock on a connection detached
+    /// from the pool, held by the returned guard; `InstanceLocked` if another
+    /// session holds it.
+    pub async fn acquire_instance_lock(&self) -> Result<InstanceLock, StoreError> {
+        let mut conn = self.pool.acquire().await?.detach();
+        let (locked,): (bool,) = sqlx::query_as("SELECT pg_try_advisory_lock($1)")
+            .bind(INSTANCE_LOCK_KEY)
+            .fetch_one(&mut conn)
+            .await?;
+        if !locked {
+            // Best effort: the session holds nothing worth a graceful close.
+            let _ = conn.close().await;
+            return Err(StoreError::InstanceLocked);
+        }
+        Ok(InstanceLock { _conn: conn })
     }
 
     /// Applies the embedded migrations (`crates/permo-store/migrations`).

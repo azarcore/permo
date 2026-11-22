@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Site actors rely on unwinding panics (caught, then restarted from the log).
+if grep -E 'panic\s*=\s*"abort"' Cargo.toml; then
+  echo "error: Cargo.toml sets panic = \"abort\"; profiles must unwind." >&2
+  exit 1
+fi
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 # Store tests need PostgreSQL; they are never skipped.

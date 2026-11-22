@@ -1,0 +1,397 @@
+//! The site registry: one supervised actor per open site.
+//!
+//! [`SiteRegistry::get`] returns the running actor of a site, or opens the
+//! site from its log and spawns one. Each site has a slot guarded by its own
+//! async mutex, so concurrent `get`s for one site spawn exactly one actor
+//! while other sites proceed independently.
+//!
+//! Supervision: a watcher task awaits each actor. When the actor fails (a
+//! panic caught inside it, or one that escaped), the watcher restarts it by
+//! re-opening the site from the log — the log is the only truth, the dead
+//! actor's memory is discarded. Restarts back off 100 ms, 200 ms, 400 ms …
+//! (capped at 10 s); the fifth failure within 60 s (by the injected clock)
+//! quarantines the site until [`SiteRegistry::release`]. `get` waits while a
+//! restart is pending.
+//!
+//! The registry owns one live broadcast sender per site and hands a clone
+//! to every actor incarnation, so subscribers survive restarts.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use chrono::TimeDelta;
+use permo_core::{ActorId, Clock, SiteId, Timestamp};
+use permo_events::PackPin;
+use permo_service::{ServiceError, SiteService};
+use permo_store::{ChainError, Store, StoreError};
+use tokio::sync::{Mutex, Notify, broadcast};
+use tokio::task::JoinHandle;
+
+use crate::actor::{ActorConfig, ActorExit, LiveEvent, SiteHandle, SiteRequest, spawn_site_actor};
+
+/// Delay before the first restart; doubled after each further failure.
+const RESTART_BACKOFF: Duration = Duration::from_millis(100);
+/// Longest delay between restarts.
+const MAX_RESTART_BACKOFF: Duration = Duration::from_secs(10);
+/// Failures within [`QUARANTINE_WINDOW`] that quarantine a site.
+const QUARANTINE_FAILURES: usize = 5;
+const QUARANTINE_WINDOW: TimeDelta = TimeDelta::seconds(60);
+
+#[derive(Debug, thiserror::Error)]
+pub enum RegistryError {
+    #[error("unknown site")]
+    UnknownSite,
+    /// The site could not be opened (or created).
+    #[error("cannot open the site: {0}")]
+    Open(ServiceError),
+    /// The site failed repeatedly and is out of service until released.
+    #[error("the site is quarantined after repeated failures")]
+    Quarantined,
+}
+
+/// The open sites of this server. Cheap to clone.
+#[derive(Clone)]
+pub struct SiteRegistry {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    store: Store,
+    clock: Arc<dyn Clock>,
+    cfg: ActorConfig,
+    slots: Mutex<BTreeMap<SiteId, Arc<Slot>>>,
+    watchers: Mutex<Vec<JoinHandle<()>>>,
+    closed: AtomicBool,
+}
+
+struct Slot {
+    site: SiteId,
+    /// Shared by every actor incarnation of the site.
+    live: broadcast::Sender<LiveEvent>,
+    state: Mutex<SlotState>,
+    /// Signalled (under the state lock) whenever the phase changes.
+    changed: Notify,
+}
+
+struct SlotState {
+    phase: Phase,
+    /// Failure times within the quarantine window.
+    failures: VecDeque<Timestamp>,
+    /// The slot was dropped from the map (unknown site); look it up again.
+    removed: bool,
+}
+
+enum Phase {
+    /// No actor; the next `get` opens the site.
+    Idle,
+    Running(SiteHandle),
+    /// The actor failed; the supervisor restarts it after a back-off.
+    Restarting,
+    Quarantined,
+}
+
+impl SiteRegistry {
+    pub fn new(store: Store, clock: Arc<dyn Clock>, cfg: ActorConfig) -> SiteRegistry {
+        SiteRegistry {
+            inner: Arc::new(Inner {
+                store,
+                clock,
+                cfg,
+                slots: Mutex::new(BTreeMap::new()),
+                watchers: Mutex::new(Vec::new()),
+                closed: AtomicBool::new(false),
+            }),
+        }
+    }
+
+    /// The running actor of `site`, opening the site from its log if needed.
+    /// Waits while a restart is pending.
+    pub async fn get(&self, site: &SiteId) -> Result<SiteHandle, RegistryError> {
+        let mut slot = self.inner.slot(site).await;
+        loop {
+            let mut st = slot.state.lock().await;
+            if st.removed {
+                drop(st);
+                slot = self.inner.slot(site).await;
+                continue;
+            }
+            match &st.phase {
+                Phase::Running(handle) if !handle.tx.is_closed() => return Ok(handle.clone()),
+                Phase::Quarantined => return Err(RegistryError::Quarantined),
+                // A closed handle: the actor has failed and its watcher is
+                // about to take over. Wait for the next phase.
+                Phase::Running(_) | Phase::Restarting => {
+                    let changed = slot.changed.notified();
+                    drop(st);
+                    changed.await;
+                }
+                Phase::Idle => {
+                    let opened = SiteService::open(
+                        self.inner.store.clone(),
+                        self.inner.clock.clone(),
+                        site.clone(),
+                    )
+                    .await;
+                    return match opened {
+                        Ok(service) => Ok(self.inner.start(&slot, &mut st, service).await),
+                        Err(e) if is_unknown_site(&e) => {
+                            if st.failures.is_empty() {
+                                st.removed = true;
+                                self.inner.forget(&slot).await;
+                            }
+                            Err(RegistryError::UnknownSite)
+                        }
+                        Err(e) => Err(RegistryError::Open(e)),
+                    };
+                }
+            }
+        }
+    }
+
+    /// Creates `site` (see [`SiteService::create`]) and spawns its actor.
+    pub async fn create_site(
+        &self,
+        site: SiteId,
+        site_model_toml: String,
+        vocabulary_toml: String,
+        packs: Vec<PackPin>,
+        admins: Vec<ActorId>,
+    ) -> Result<SiteHandle, RegistryError> {
+        let mut slot = self.inner.slot(&site).await;
+        let mut st = slot.state.lock().await;
+        while st.removed {
+            drop(st);
+            slot = self.inner.slot(&site).await;
+            st = slot.state.lock().await;
+        }
+        // An existing site is refused by the store (`SiteExists`).
+        let service = SiteService::create(
+            self.inner.store.clone(),
+            self.inner.clock.clone(),
+            site,
+            site_model_toml,
+            vocabulary_toml,
+            packs,
+            admins,
+        )
+        .await
+        .map_err(RegistryError::Open)?;
+        Ok(self.inner.start(&slot, &mut st, service).await)
+    }
+
+    /// Takes `site` out of quarantine (and forgets its failures); the next
+    /// `get` opens it from the log.
+    pub async fn release(&self, site: &SiteId) {
+        let slot = self.inner.slot(site).await;
+        let mut st = slot.state.lock().await;
+        st.failures.clear();
+        if matches!(st.phase, Phase::Quarantined) {
+            tracing::info!(site = %site, "site released from quarantine");
+            st.phase = Phase::Idle;
+            slot.changed.notify_waiters();
+        }
+    }
+
+    /// Stops every actor gracefully: each finishes the requests queued
+    /// before the stop and exits; handles still held by callers then answer
+    /// `Stopped`. No restarts happen after this is called; returns when
+    /// every actor and watcher has ended.
+    pub async fn shutdown(&self) {
+        self.inner.closed.store(true, Ordering::SeqCst);
+        let slots: Vec<Arc<Slot>> = self.inner.slots.lock().await.values().cloned().collect();
+        for slot in slots {
+            let running = {
+                let mut st = slot.state.lock().await;
+                let phase = std::mem::replace(&mut st.phase, Phase::Idle);
+                slot.changed.notify_waiters();
+                match phase {
+                    Phase::Running(handle) => Some(handle),
+                    // Keep the quarantine visible.
+                    Phase::Quarantined => {
+                        st.phase = Phase::Quarantined;
+                        None
+                    }
+                    Phase::Idle | Phase::Restarting => None,
+                }
+            };
+            if let Some(handle) = running {
+                // Waits for channel space; a closed channel means the actor
+                // has already ended.
+                let _ = handle.tx.send(SiteRequest::Stop).await;
+            }
+        }
+        let watchers = std::mem::take(&mut *self.inner.watchers.lock().await);
+        for watcher in watchers {
+            let _ = watcher.await;
+        }
+    }
+}
+
+impl Inner {
+    /// The slot of `site`, created if missing.
+    async fn slot(&self, site: &SiteId) -> Arc<Slot> {
+        let mut slots = self.slots.lock().await;
+        slots
+            .entry(site.clone())
+            .or_insert_with(|| {
+                let (live, _) = broadcast::channel(self.cfg.broadcast_capacity.max(1));
+                Arc::new(Slot {
+                    site: site.clone(),
+                    live,
+                    state: Mutex::new(SlotState {
+                        phase: Phase::Idle,
+                        failures: VecDeque::new(),
+                        removed: false,
+                    }),
+                    changed: Notify::new(),
+                })
+            })
+            .clone()
+    }
+
+    /// Drops `slot` from the map. The caller holds its state lock and has
+    /// marked it removed.
+    async fn forget(&self, slot: &Arc<Slot>) {
+        let mut slots = self.slots.lock().await;
+        if slots.get(&slot.site).is_some_and(|s| Arc::ptr_eq(s, slot)) {
+            slots.remove(&slot.site);
+        }
+    }
+
+    /// Spawns the actor for `service` and its watcher. The caller holds the
+    /// slot's state lock.
+    async fn start(
+        self: &Arc<Self>,
+        slot: &Arc<Slot>,
+        st: &mut SlotState,
+        service: SiteService,
+    ) -> SiteHandle {
+        let (handle, join) = self.spawn(slot, st, service);
+        let watcher = tokio::spawn(supervise(self.clone(), slot.clone(), join));
+        let mut watchers = self.watchers.lock().await;
+        watchers.retain(|w| !w.is_finished());
+        watchers.push(watcher);
+        handle
+    }
+
+    fn spawn(
+        &self,
+        slot: &Slot,
+        st: &mut SlotState,
+        service: SiteService,
+    ) -> (SiteHandle, JoinHandle<ActorExit>) {
+        let (handle, join) = spawn_site_actor(
+            service,
+            self.clock.clone(),
+            self.cfg.clone(),
+            slot.live.clone(),
+        );
+        st.phase = Phase::Running(handle.clone());
+        slot.changed.notify_waiters();
+        (handle, join)
+    }
+
+    /// After a failure: back off, then reopen the site from the log. Returns
+    /// the new actor, or `None` once the site is quarantined, released,
+    /// reopened by someone else, or the registry is shut down.
+    async fn restart(&self, slot: &Slot) -> Option<JoinHandle<ActorExit>> {
+        loop {
+            let delay = {
+                let mut st = slot.state.lock().await;
+                if self.closed.load(Ordering::SeqCst) {
+                    st.phase = Phase::Idle;
+                    slot.changed.notify_waiters();
+                    return None;
+                }
+                let now = self.clock.now();
+                st.failures.retain(|t| now - *t < QUARANTINE_WINDOW);
+                st.failures.push_back(now);
+                if st.failures.len() >= QUARANTINE_FAILURES {
+                    tracing::error!(site = %slot.site, failures = st.failures.len(), "site quarantined");
+                    st.phase = Phase::Quarantined;
+                    slot.changed.notify_waiters();
+                    return None;
+                }
+                st.phase = Phase::Restarting;
+                slot.changed.notify_waiters();
+                backoff(st.failures.len())
+            };
+            tokio::time::sleep(delay).await;
+            let mut st = slot.state.lock().await;
+            if self.closed.load(Ordering::SeqCst) {
+                if matches!(st.phase, Phase::Restarting) {
+                    st.phase = Phase::Idle;
+                    slot.changed.notify_waiters();
+                }
+                return None;
+            }
+            if !matches!(st.phase, Phase::Restarting) {
+                return None;
+            }
+            match SiteService::open(self.store.clone(), self.clock.clone(), slot.site.clone()).await
+            {
+                Ok(service) => {
+                    tracing::info!(site = %slot.site, "site actor restarted from the log");
+                    return Some(self.spawn(slot, &mut st, service).1);
+                }
+                // Counts as another failure.
+                Err(error) => {
+                    tracing::error!(site = %slot.site, %error, "reopening the site failed");
+                }
+            }
+        }
+    }
+}
+
+/// Watches one site's actors until a clean exit, quarantine or shutdown.
+async fn supervise(inner: Arc<Inner>, slot: Arc<Slot>, mut join: JoinHandle<ActorExit>) {
+    loop {
+        let message = match (&mut join).await {
+            Ok(ActorExit::Shutdown) => return,
+            Ok(ActorExit::Failed(message)) => message,
+            Err(error) => error.to_string(),
+        };
+        tracing::error!(site = %slot.site, %message, "site actor failed; restarting from the log");
+        match inner.restart(&slot).await {
+            Some(next) => join = next,
+            None => return,
+        }
+    }
+}
+
+/// 100 ms after the first failure, doubling, capped at 10 s.
+fn backoff(failures: usize) -> Duration {
+    let doublings = u32::try_from(failures.saturating_sub(1))
+        .unwrap_or(u32::MAX)
+        .min(16);
+    RESTART_BACKOFF
+        .checked_mul(1 << doublings)
+        .map_or(MAX_RESTART_BACKOFF, |d| d.min(MAX_RESTART_BACKOFF))
+}
+
+fn is_unknown_site(e: &ServiceError) -> bool {
+    matches!(
+        e,
+        ServiceError::Chain(ChainError::Empty)
+            | ServiceError::Chain(ChainError::Store(StoreError::SiteNotFound))
+            | ServiceError::Store(StoreError::SiteNotFound)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_doubles_and_caps() {
+        let ms = |n| backoff(n).as_millis();
+        assert_eq!(
+            [ms(1), ms(2), ms(3), ms(4), ms(5)],
+            [100, 200, 400, 800, 1600]
+        );
+        assert_eq!(ms(8), 10_000);
+        assert_eq!(ms(usize::MAX), 10_000);
+    }
+}

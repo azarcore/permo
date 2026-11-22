@@ -13,7 +13,8 @@
 //! Each request (and each tick) runs inside `catch_unwind`: a panic answers
 //! the caller `ActorError::Stopped` and ends the actor with
 //! `ActorExit::Failed` — its in-memory state may be inconsistent, so it is
-//! never reused; the supervisor reopens the site from the log.
+//! never reused; the supervisor reopens the site from the log. The command
+//! channel is closed before the panicked caller is answered.
 
 use std::any::Any;
 use std::panic::AssertUnwindSafe;
@@ -43,6 +44,9 @@ pub enum SiteRequest {
     Snapshot {
         reply: oneshot::Sender<SiteSnapshot>,
     },
+    /// Ends the actor (`ActorExit::Shutdown`) after the requests queued
+    /// before it; requests queued after it are dropped (`Stopped`).
+    Stop,
 }
 
 /// An executed, recorded command.
@@ -131,7 +135,7 @@ impl Default for ActorConfig {
 /// Why an actor task ended.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ActorExit {
-    /// Every handle was dropped.
+    /// Every handle was dropped, or `SiteRequest::Stop` was received.
     Shutdown,
     /// A request or tick panicked; the message is the panic payload.
     Failed(String),
@@ -238,12 +242,14 @@ impl Actor {
             // Unbiased: neither a request flood nor ticks starve the other.
             let step = tokio::select! {
                 request = rx.recv() => match request {
-                    None => return ActorExit::Shutdown,
-                    Some(request) => self.handle(request).await,
+                    None | Some(SiteRequest::Stop) => return ActorExit::Shutdown,
+                    Some(request) => self.handle(request, &mut rx).await,
                 },
                 _ = ticker.tick() => self.tick().await,
             };
             if let Err(message) = step {
+                // Queued requests are dropped (their callers see `Stopped`).
+                rx.close();
                 tracing::error!(site = %self.service.site(), %message, "site actor failed");
                 return ActorExit::Failed(message);
             }
@@ -251,7 +257,11 @@ impl Actor {
     }
 
     /// Processes one request; `Err` (a panic message) ends the actor.
-    async fn handle(&mut self, request: SiteRequest) -> Result<(), String> {
+    async fn handle(
+        &mut self,
+        request: SiteRequest,
+        rx: &mut mpsc::Receiver<SiteRequest>,
+    ) -> Result<(), String> {
         match request {
             SiteRequest::Execute {
                 actor,
@@ -269,6 +279,10 @@ impl Actor {
                         Ok(())
                     }
                     Err(payload) => {
+                        // Closed before replying: once the caller sees
+                        // `Stopped`, every handle to this actor reports
+                        // closed, so the registry never hands it out again.
+                        rx.close();
                         let _ = reply.send(Err(ActorError::Stopped));
                         Err(panic_message(payload.as_ref()))
                     }
@@ -283,6 +297,8 @@ impl Actor {
                 let _ = reply.send(snapshot);
                 Ok(())
             }
+            // Handled by `run`.
+            SiteRequest::Stop => Ok(()),
         }
     }
 

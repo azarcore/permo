@@ -613,3 +613,54 @@ impl From<VerifyReport> for VerifyView {
         }
     }
 }
+
+/// `GET /api/sites/{site}/model`: the site's building model.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SiteModelView {
+    #[schema(value_type = String)]
+    pub site: SiteId,
+    pub name: String,
+    pub seq: i64,
+    /// Every space, in id order.
+    pub spaces: Vec<SpaceView>,
+}
+
+/// One space of the site model.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SpaceView {
+    #[schema(value_type = String)]
+    pub id: SpaceId,
+    pub name: String,
+    #[schema(value_type = Option<String>)]
+    pub parent: Option<SpaceId>,
+    /// Whether the space is a level of the building.
+    pub level: bool,
+    pub tags: Vec<String>,
+    /// A shape; JSON object discriminated by its `type` field.
+    #[schema(value_type = Object)]
+    pub shape: Shape,
+}
+
+/// One row of `GET /api/sites/{site}/areas`: an area currently closed.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AreaView {
+    #[schema(value_type = String)]
+    pub area: ActivityId,
+    pub label: String,
+    /// A shape; JSON object discriminated by its `type` field.
+    #[schema(value_type = Object)]
+    pub volume: Shape,
+    #[schema(value_type = crate::openapi::Window)]
+    pub window: WindowDto,
+}
+
+/// One row of `GET /api/sites/{site}/members`: an actor holding at least
+/// one role at the site.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MemberView {
+    #[schema(value_type = String)]
+    pub actor: ActorId,
+    /// The actor's display name; null when it has none or was erased.
+    pub name: Option<String>,
+    pub roles: Vec<String>,
+}

@@ -149,6 +149,18 @@ impl SiteRuntime {
         Ok(self.recheck_over(&bounds, now))
     }
 
+    /// The areas currently closed (closures added by [`Self::close_area`]
+    /// and not yet reopened or expired), in area-id order: id, label,
+    /// volume and window.
+    pub fn closed_areas(&self) -> Vec<(ActivityId, String, Shape, TimeWindow)> {
+        self.site
+            .activities()
+            .map(|a| &a.activity)
+            .filter(|a| a.source == ModuleId::new(permo_mod_zones::MODULE_ID))
+            .map(|a| (a.id.clone(), a.label.clone(), a.volume.clone(), a.window))
+            .collect()
+    }
+
     pub fn reopen_area(
         &mut self,
         id: &ActivityId,
@@ -454,6 +466,26 @@ mod tests {
             )
             .unwrap();
         assert_eq!(s, PermitState::Active);
+    }
+
+    #[test]
+    fn closed_areas_lists_closures_only() {
+        let mut rt = runtime();
+        hot_work_active(&mut rt);
+        assert!(rt.closed_areas().is_empty());
+        close_plant_side(&mut rt);
+        assert_eq!(
+            rt.closed_areas(),
+            vec![(
+                ActivityId::new("closure"),
+                "Closed".to_string(),
+                near_plant_room(),
+                win(9, 10),
+            )]
+        );
+        rt.reopen_area(&ActivityId::new("closure"), at(9, 30))
+            .unwrap();
+        assert!(rt.closed_areas().is_empty());
     }
 
     #[test]

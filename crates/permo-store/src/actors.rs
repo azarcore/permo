@@ -1,6 +1,8 @@
 //! Actors: the only mutable table and the only place personal data lives.
 //! Events reference actors by opaque id; erasure nulls the PII columns.
 
+use std::collections::BTreeMap;
+
 use permo_core::{ActorId, Timestamp};
 use permo_events::truncate_micros;
 use sqlx::Row;
@@ -54,6 +56,34 @@ impl Store {
             })
         })
         .transpose()
+    }
+
+    /// The display name of each of `ids`, in one query. Every requested id
+    /// is in the map; the name is `None` for an actor without one, an
+    /// erased actor or an unknown id.
+    pub async fn actor_names(
+        &self,
+        ids: &[ActorId],
+    ) -> Result<BTreeMap<ActorId, Option<String>>, StoreError> {
+        let mut names: BTreeMap<ActorId, Option<String>> =
+            ids.iter().map(|id| (id.clone(), None)).collect();
+        if ids.is_empty() {
+            return Ok(names);
+        }
+        let wanted: Vec<&str> = ids.iter().map(ActorId::as_str).collect();
+        let rows = sqlx::query(
+            "SELECT actor_id, display_name FROM actors \
+             WHERE actor_id = ANY($1) AND erased_at IS NULL",
+        )
+        .bind(&wanted)
+        .fetch_all(&self.pool)
+        .await?;
+        for row in rows {
+            let id: String = row.try_get("actor_id")?;
+            let name: Option<String> = row.try_get("display_name")?;
+            names.insert(ActorId::new(id), name);
+        }
+        Ok(names)
     }
 
     /// Clears the actor's name and contact and records `erased_at` (the first

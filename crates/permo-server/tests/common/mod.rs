@@ -149,6 +149,17 @@ impl Client {
         json_of(resp).await
     }
 
+    pub async fn delete(&self, server: &Server, who: &str, path: &str) -> (StatusCode, Value) {
+        let resp = self
+            .http
+            .delete(format!("{}{path}", server.base))
+            .bearer_auth(&self.tokens[who])
+            .send()
+            .await
+            .unwrap();
+        json_of(resp).await
+    }
+
     pub async fn stream(&self, server: &Server, who: &str, path: &str) -> Sse {
         let resp = self
             .http

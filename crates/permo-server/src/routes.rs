@@ -20,6 +20,7 @@ use axum::routing::{MethodRouter, delete, get, post};
 use axum::{Json, Router};
 use futures::{FutureExt, StreamExt};
 use permo_core::{ActivityId, ActorId, Clock, PermitId, RoleId, SiteId, SystemClock, Timestamp};
+use permo_events::WindowDto;
 use permo_events::dto::DecisionDto;
 use permo_events::{AREA_AUTHORITY, Command, RoleBook, SITE_ADMIN, SignatureInput, decode};
 use permo_service::SiteService;
@@ -39,10 +40,11 @@ use crate::config::ServerConfig;
 use crate::error::{ApiError, error_body};
 use crate::registry::{SiteRegistry, is_unknown_site};
 use crate::views::{
-    ActivatePacksRequest, CheckRequest, CloseAreaRequest, ConfirmControlRequest,
-    CreatePermitRequest, CreateSiteRequest, EventView, EventsQuery, GrantRoleRequest,
-    OverrideReportRow, OverrideRequest, PermitView, SiteListItem, SiteView, SpaceVerdict,
-    StatementView, TransitionRequest, VerdictMapQuery, VerifyView, override_report, recorded_view,
+    ActivatePacksRequest, AreaView, CheckRequest, CloseAreaRequest, ConfirmControlRequest,
+    CreatePermitRequest, CreateSiteRequest, EventView, EventsQuery, GrantRoleRequest, MemberView,
+    OverrideReportRow, OverrideRequest, PermitView, SiteListItem, SiteModelView, SiteView,
+    SpaceVerdict, SpaceView, StatementView, TransitionRequest, VerdictMapQuery, VerifyView,
+    override_report, recorded_view,
 };
 use crate::views::{Signing, SigningTicketRequest};
 
@@ -254,6 +256,18 @@ pub const ROUTES: &[Route] = &[
         path: "/api/sites/{site}/overrides",
     },
     Route {
+        method: "GET",
+        path: "/api/sites/{site}/model",
+    },
+    Route {
+        method: "GET",
+        path: "/api/sites/{site}/areas",
+    },
+    Route {
+        method: "GET",
+        path: "/api/sites/{site}/members",
+    },
+    Route {
         method: "POST",
         path: "/api/sites/{site}/areas",
     },
@@ -318,6 +332,9 @@ pub fn handler_of(route: &Route) -> Option<MethodRouter<AppState>> {
         ("GET", "/api/sites/{site}/verdict-map") => get(verdict_map),
         ("GET", "/api/sites/{site}/statements") => get(statements),
         ("GET", "/api/sites/{site}/overrides") => get(overrides),
+        ("GET", "/api/sites/{site}/model") => get(site_model),
+        ("GET", "/api/sites/{site}/areas") => get(closed_areas),
+        ("GET", "/api/sites/{site}/members") => get(members),
         ("POST", "/api/sites/{site}/areas") => post(close_area),
         ("DELETE", "/api/sites/{site}/areas/{area}") => delete(reopen_area),
         ("POST", "/api/sites/{site}/roles") => post(grant_role),
@@ -997,6 +1014,81 @@ async fn overrides(
     Ok(Json(override_report(
         snapshot.state.runtime.permits.permits(),
     )))
+}
+
+/// `GET /model`: the site's building model (every space, in id order).
+async fn site_model(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path(site): Path<SiteId>,
+) -> Result<Json<SiteModelView>, ApiError> {
+    let snapshot = readable(&state, &site, &principal).await?;
+    let model = &snapshot.state.runtime.model;
+    Ok(Json(SiteModelView {
+        site,
+        name: model.name.clone(),
+        seq: snapshot.seq,
+        spaces: model
+            .spaces
+            .values()
+            .map(|s| SpaceView {
+                id: s.id.clone(),
+                name: s.name.clone(),
+                parent: s.parent.clone(),
+                level: s.level,
+                tags: s.tags.iter().cloned().collect(),
+                shape: s.shape.clone(),
+            })
+            .collect(),
+    }))
+}
+
+/// `GET /areas`: the areas closed now (closed, not yet reopened or
+/// expired), in area-id order.
+async fn closed_areas(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path(site): Path<SiteId>,
+) -> Result<Json<Vec<AreaView>>, ApiError> {
+    let snapshot = readable(&state, &site, &principal).await?;
+    Ok(Json(
+        snapshot
+            .state
+            .runtime
+            .closed_areas()
+            .into_iter()
+            .map(|(area, label, volume, window)| AreaView {
+                area,
+                label,
+                volume,
+                window: WindowDto::from(&window),
+            })
+            .collect(),
+    ))
+}
+
+/// `GET /members`: every actor holding a role at the site, in actor-id
+/// order, with its display name from the store (null when it has none or
+/// was erased). Names never come from, nor go into, the event log.
+async fn members(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path(site): Path<SiteId>,
+) -> Result<Json<Vec<MemberView>>, ApiError> {
+    let snapshot = readable(&state, &site, &principal).await?;
+    let roles = &snapshot.state.roles;
+    let ids: Vec<ActorId> = roles.members().map(|(actor, _)| actor.clone()).collect();
+    let mut names = state.store.actor_names(&ids).await?;
+    Ok(Json(
+        roles
+            .members()
+            .map(|(actor, held)| MemberView {
+                actor: actor.clone(),
+                name: names.remove(actor).flatten(),
+                roles: held.iter().map(|r| r.as_str().to_string()).collect(),
+            })
+            .collect(),
+    ))
 }
 
 /// `GET /events?from=<seq>&limit=<n>`: events with `seq >= from`, at most

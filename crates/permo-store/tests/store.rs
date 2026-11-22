@@ -356,6 +356,42 @@ async fn resolver_for_loads_referenced_packs(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn actor_names_batch(pool: PgPool) {
+    use permo_core::ActorId;
+    let store = Store::from_pool(pool);
+    let alice = store
+        .create_actor(Some("Alice Example"), None, at(8, 0))
+        .await
+        .unwrap();
+    let nameless = store.create_actor(None, None, at(8, 0)).await.unwrap();
+    let erased = store
+        .create_actor(Some("Erased Person"), None, at(8, 0))
+        .await
+        .unwrap();
+    store.erase_actor(&erased, at(9, 0)).await.unwrap();
+    let unknown = ActorId::new("act_unknown");
+    let names = store
+        .actor_names(&[
+            alice.clone(),
+            nameless.clone(),
+            erased.clone(),
+            unknown.clone(),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(
+        names,
+        std::collections::BTreeMap::from([
+            (alice, Some("Alice Example".to_string())),
+            (nameless, None),
+            (erased, None),
+            (unknown, None),
+        ])
+    );
+    assert!(store.actor_names(&[]).await.unwrap().is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn erase_actor_clears_pii(pool: PgPool) {
     let store = Store::from_pool(pool);
     let id = store

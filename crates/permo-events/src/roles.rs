@@ -35,6 +35,11 @@ impl RoleBook {
             .is_some_and(|set| set.iter().any(|r| r.as_str() == role))
     }
 
+    /// Every actor holding at least one role, with its roles, in id order.
+    pub fn members(&self) -> impl Iterator<Item = (&ActorId, &BTreeSet<RoleId>)> {
+        self.roles.iter()
+    }
+
     /// Every actor holding `role`, in id order.
     pub fn holders_of(&self, role: &str) -> Vec<&ActorId> {
         self.roles

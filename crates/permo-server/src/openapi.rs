@@ -12,10 +12,11 @@ use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi, ToSchema};
 
 use crate::views::{
-    ActivatePacksRequest, CheckRequest, CloseAreaRequest, ConfirmControlRequest, ControlView,
-    CreatePermitRequest, CreateSiteRequest, EventView, GrantRoleRequest, OverrideReportRow,
-    OverrideRequest, OverrideView, PendingHandoverView, PermitView, SiteListItem, SiteView,
-    SpaceVerdict, StatementView, TransitionRequest, VerifyView,
+    ActivatePacksRequest, AreaView, CheckRequest, CloseAreaRequest, ConfirmControlRequest,
+    ControlView, CreatePermitRequest, CreateSiteRequest, EventView, GrantRoleRequest, MemberView,
+    OverrideReportRow, OverrideRequest, OverrideView, PendingHandoverView, PermitView,
+    SiteListItem, SiteModelView, SiteView, SpaceVerdict, SpaceView, StatementView,
+    TransitionRequest, VerifyView,
 };
 
 /// A rule pack pin (`permo_events::PackPin`).
@@ -258,7 +259,7 @@ impl Modify for BearerAuth {
 #[openapi(
     info(title = "Permo server", version = "0.1.0",
         description = "Permit-to-work safety interlock: real-time server core."),
-    paths(health, openapi_doc, auth_token, auth_signing_ticket, whoami, list_sites, create_site, site_info, list_permits, create_permit, permit_info, transition_permit, confirm_control, override_permit, events, stream, verify, verdict_map, statements, overrides, close_area, reopen_area, grant_role, revoke_role, activate_packs, check, release_site),
+    paths(health, openapi_doc, auth_token, auth_signing_ticket, whoami, list_sites, create_site, site_info, list_permits, create_permit, permit_info, transition_permit, confirm_control, override_permit, events, stream, verify, verdict_map, statements, overrides, site_model, closed_areas, members, close_area, reopen_area, grant_role, revoke_role, activate_packs, check, release_site),
     components(schemas(
         PackPinSchema, WindowSchema, HealthResponse, TokenResponse, SigningTicketResponse, WhoamiResponse,
         SeqResponse, RecordedResponse, ErrorBody, ChainBrokenBody, ControlView,
@@ -266,7 +267,7 @@ impl Modify for BearerAuth {
         TransitionRequest, ConfirmControlRequest, CloseAreaRequest, GrantRoleRequest,
         ActivatePacksRequest, CheckRequest, PermitView, SiteView, SiteListItem,
         EventView, SpaceVerdict, VerifyView, OverrideRequest, OverrideView, PendingHandoverView,
-        OverrideReportRow, StatementView,
+        OverrideReportRow, StatementView, SiteModelView, SpaceView, AreaView, MemberView,
     )),
     modifiers(&BearerAuth),
 )]
@@ -414,6 +415,28 @@ fn statements() {}
     security(("bearer" = [])))]
 #[allow(dead_code)]
 fn overrides() {}
+
+#[utoipa::path(get, path = "/api/sites/{site}/model", tag = "sites", summary = "The site's building model: every space with its shape, in id order",
+    params(("site" = String, Path, description = "Site id")),
+    responses((status = 200, body = SiteModelView), ReadErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn site_model() {}
+
+#[utoipa::path(get, path = "/api/sites/{site}/areas", tag = "areas", summary = "The areas closed now (not yet reopened or expired), in area-id order",
+    params(("site" = String, Path, description = "Site id")),
+    responses((status = 200, body = Vec<AreaView>), ReadErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn closed_areas() {}
+
+#[utoipa::path(get, path = "/api/sites/{site}/members", tag = "roles", summary = "Actors holding a role at the site, with their roles and display names",
+    description = "Every actor holding at least one role, in actor-id order. `name` is the actor's display name from the actor register; null when the actor has none or was erased.",
+    params(("site" = String, Path, description = "Site id")),
+    responses((status = 200, body = Vec<MemberView>), ReadErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn members() {}
 
 #[utoipa::path(post, path = "/api/sites/{site}/areas", tag = "areas", summary = "Close an area",
     params(("site" = String, Path, description = "Site id")),

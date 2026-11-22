@@ -770,4 +770,73 @@ mod tests {
         assert!(log[0].decision.verdict.is_red());
         assert!(rt.take_recheck_log().is_empty());
     }
+
+    #[test]
+    fn sr_pmt_007_activation_applies_new_hazard_tags() {
+        let mut rt = runtime();
+        let (alice, bob, ivan) = (
+            actor("alice", "requester"),
+            actor("bob", "area-authority"),
+            actor("ivan", "issuer"),
+        );
+        let room = office(&rt);
+        for (id, ty) in [("hot", "hot-work"), ("gm", "general-maintenance")] {
+            rt.permit_create(
+                pid(id),
+                &format!("facility-maintenance/{ty}"),
+                ActorId::new("alice"),
+                room.clone(),
+                win(8, 12),
+            )
+            .unwrap();
+        }
+        for id in ["hot", "gm"] {
+            rt.permit_transition(&alice, &pid(id), Transition::Request, at(7, 0))
+                .unwrap();
+            rt.permit_transition(&bob, &pid(id), Transition::Approve, at(7, 30))
+                .unwrap();
+            rt.permit_transition(&ivan, &pid(id), Transition::Issue, at(8, 0))
+                .unwrap();
+        }
+        let gm = |rt: &SiteRuntime| rt.permits.get(&pid("gm")).unwrap().state.clone();
+        assert_eq!(gm(&rt), PermitState::Active);
+
+        // New version: hot work also creates toxic-atmosphere, and general
+        // maintenance is now sensitive to it. The matrix is unchanged.
+        let mut sources = permo_pack::read_pack_sources(Path::new(FACILITY)).unwrap();
+        let hot_old = "creates = [\"ignition\", \"sparks\", \"hot-surface\"]";
+        let hot_new = "creates = [\"ignition\", \"sparks\", \"hot-surface\", \"toxic-atmosphere\"]";
+        let gm_old =
+            "name = \"General maintenance\"\ncreates = []\nsensitive_to = [\"falling-objects\"]";
+        let gm_new = "name = \"General maintenance\"\ncreates = []\nsensitive_to = [\"falling-objects\", \"toxic-atmosphere\"]";
+        let wt = &sources["work_types.toml"];
+        assert!(wt.contains(hot_old) && wt.contains(gm_old));
+        let wt = wt.replace(hot_old, hot_new).replace(gm_old, gm_new);
+        sources.insert("work_types.toml".into(), wt);
+        let vocab = load_vocabulary(Path::new(VOCAB)).unwrap();
+        let newer = PackSet::new(
+            vec![permo_pack::load_pack_from_sources(&sources).unwrap()],
+            &vocab,
+            vec![],
+        )
+        .unwrap();
+
+        let outcomes = rt.activate_packs(newer, at(9, 0)).unwrap();
+        let gm_outcome = outcomes
+            .iter()
+            .find(|o| o.activity == ActivityId::new("permit:gm"))
+            .unwrap();
+        assert!(gm_outcome.decision.verdict.is_red(), "{gm_outcome:?}");
+        assert!(
+            gm_outcome.decision.reasons.iter().any(|r| r.code
+                == permo_core::ReasonCode::HazardConflict {
+                    tag: permo_core::HazardTag::new("toxic-atmosphere")
+                }),
+            "{gm_outcome:?}"
+        );
+        let PermitState::Suspended { by_system, .. } = gm(&rt) else {
+            panic!("expected Suspended, got {:?}", gm(&rt));
+        };
+        assert!(by_system);
+    }
 }

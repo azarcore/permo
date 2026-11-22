@@ -80,20 +80,32 @@ impl Site {
         Ok(())
     }
 
-    /// Activates a new pack set: re-validates every activity's work type and
-    /// hazard tags, recomputes its effects and reach bounds and rebuilds the
+    /// Activates a new pack set: re-validates every activity's work type,
+    /// refreshes work-typed activities' `creates`/`sensitive_to` from the new
+    /// work type definition, validates hazard tags, recomputes its effects and reach bounds and rebuilds the
     /// index. Atomic: the new state is built off to the side, so on the first
     /// failing activity (in id order) the site is left unchanged.
     pub fn replace_packs(&mut self, packs: PackSet) -> Result<(), SiteError> {
         let mut activities = BTreeMap::new();
         let mut index = SpatialIndex::new();
         for (id, ia) in &self.activities {
-            let (effects, bounds) = derive(&ia.activity, &packs, &self.levels)?;
+            let mut activity = ia.activity.clone();
+            // New safety rules apply immediately (spec §15.4): a work-typed
+            // activity takes its hazard tags from the new work type (replace,
+            // not union); untyped activities keep their own tags.
+            if let Some(wt) = &activity.work_type {
+                let def = packs
+                    .work_type(wt)
+                    .ok_or_else(|| SiteError::UnknownWorkType(wt.clone()))?;
+                activity.creates = def.creates.clone();
+                activity.sensitive_to = def.sensitive_to.clone();
+            }
+            let (effects, bounds) = derive(&activity, &packs, &self.levels)?;
             index.insert(id.clone(), bounds);
             activities.insert(
                 id.clone(),
                 IndexedActivity {
-                    activity: ia.activity.clone(),
+                    activity,
                     effects,
                     reach_bounds: bounds,
                 },

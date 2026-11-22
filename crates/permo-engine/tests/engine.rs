@@ -770,3 +770,45 @@ fn replace_packs_recomputes_reach() {
         vec![ActivityId::new("a")]
     );
 }
+
+#[test]
+fn replace_packs_refreshes_work_typed_hazard_tags() {
+    let mut s = site();
+    // Work-typed activity with stale tags; untyped activity with its own.
+    let mut g = gated("g", 0.0);
+    g.creates = tags(&["y-hazard"]);
+    g.sensitive_to = tags(&["x-hazard"]);
+    s.add_activity(g).unwrap();
+    s.add_activity(activity("plain", 50.0, window(0, 4), &["y-hazard"]))
+        .unwrap();
+
+    // New pack version: `a` additionally creates y-hazard.
+    let newer = mini_edited(|src| {
+        let wt = src["work_types.toml"].replace(
+            "id = \"a\"\nname = \"Work A\"\ncreates = [\"x-hazard\"]",
+            "id = \"a\"\nname = \"Work A\"\ncreates = [\"x-hazard\", \"y-hazard\"]",
+        );
+        assert_ne!(wt, src["work_types.toml"]);
+        src.insert("work_types.toml".into(), wt);
+        // Work types are implicitly sensitive to area-closed: define it.
+        let hazards = format!(
+            "{}\n[[hazard]]\ntag = \"area-closed\"\nreach = {{ horizontal = 0.0 }}\n",
+            src["hazards.toml"]
+        );
+        src.insert("hazards.toml".into(), hazards);
+    });
+    s.replace_packs(newer).unwrap();
+
+    let ia = s.activity(&ActivityId::new("g")).unwrap();
+    assert_eq!(ia.activity.creates, tags(&["x-hazard", "y-hazard"]));
+    // Replaced, not unioned; the loader adds the implicit area-closed.
+    assert_eq!(ia.activity.sensitive_to, tags(&["y-hazard", "area-closed"]));
+    let effect_tags: Vec<&str> = ia.effects.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(effect_tags, ["x-hazard", "y-hazard"]);
+    // x-hazard (5 m, one floor up) now drives the reach.
+    assert_eq!(ia.reach_bounds.max.x, 6.0);
+
+    let plain = s.activity(&ActivityId::new("plain")).unwrap();
+    assert_eq!(plain.activity.creates, tags(&["y-hazard"]));
+    assert!(plain.activity.sensitive_to.is_empty());
+}

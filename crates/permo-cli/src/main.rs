@@ -65,6 +65,9 @@ enum Command {
         #[command(subcommand)]
         command: TokenCommand,
     },
+    /// Prints the server's OpenAPI document (JSON) to stdout; needs no
+    /// database or running server.
+    Openapi,
     /// Runs the HTTP server until SIGINT/SIGTERM. Every config value can be
     /// overridden by env `PERMO_<FIELD_UPPER>`; `--database-url` overrides
     /// both.
@@ -373,6 +376,10 @@ fn run(cli: Cli) -> Result<Done> {
     let ok = |b: bool| if b { Done::Ok } else { Done::Failed };
     match cli.command {
         Command::Serve { config } => serve(&config, cli.database_url),
+        Command::Openapi => {
+            println!("{}", permo_server::openapi::document_json()?);
+            Ok(Done::Ok)
+        }
         Command::Pack {
             command: PackCommand::Validate { dirs, vocabulary },
         } => pack_validate(&dirs, &vocabulary).map(ok),

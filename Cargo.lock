@@ -1331,6 +1331,7 @@ dependencies = [
  "permo-spatial",
  "permo-store",
  "serde",
+ "serde_json",
  "sqlx",
  "thiserror",
  "tokio",

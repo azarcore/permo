@@ -274,6 +274,12 @@ impl Modify for BearerAuth {
 )]
 pub struct ApiDoc;
 
+/// The OpenAPI document as pretty-printed JSON (what `GET /api/openapi.json`
+/// serves); static, needs no database or running server.
+pub fn document_json() -> Result<String, serde_json::Error> {
+    <ApiDoc as OpenApi>::openapi().to_pretty_json()
+}
+
 #[utoipa::path(get, path = "/api/health", tag = "meta", summary = "Liveness probe",
     responses((status = 200, body = HealthResponse)),
     security(()))]

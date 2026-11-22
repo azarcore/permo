@@ -25,3 +25,10 @@ else
   echo "warning: cargo-deny not installed; skipping licence/advisory checks" >&2
 fi
 scripts/trace.sh
+# Web UI: lint, strict typecheck and unit tests (lockfile must be current).
+if [ -d web ]; then
+  pnpm -C web install --frozen-lockfile
+  pnpm -C web lint
+  pnpm -C web typecheck
+  pnpm -C web test
+fi

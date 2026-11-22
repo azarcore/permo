@@ -465,3 +465,65 @@ async fn sr_aud_008_resolver_skips_forbidden_activation_pins(pool: PgPool) {
         assert_eq!(resolver.0.len(), 1);
     }
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn view_log_is_outside_the_chain(pool: PgPool) {
+    let store = Store::from_pool(pool);
+    store
+        .create_site(
+            &site(),
+            NewEvent {
+                body: site_created(None),
+                recorded_at: at(8, 0),
+            },
+        )
+        .await
+        .unwrap();
+    let head = store.head(&site()).await.unwrap();
+    let id = store
+        .log_view(
+            &site(),
+            &permo_core::ActorId::new("alice"),
+            &permo_core::WorkTypeId::new("facility-maintenance/hot-work"),
+            at(9, 0),
+            Some(at(11, 0)),
+            at(8, 30),
+        )
+        .await
+        .unwrap();
+    let again = store
+        .log_view(
+            &site(),
+            &permo_core::ActorId::new("alice"),
+            &permo_core::WorkTypeId::new("facility-maintenance/hot-work"),
+            at(9, 0),
+            None,
+            at(8, 31),
+        )
+        .await
+        .unwrap();
+    assert!(again > id);
+    let (rows, open_ended): (i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(*) FILTER (WHERE window_end IS NULL) FROM view_log WHERE site_id = 'demo'",
+    )
+    .fetch_one(&store.pool)
+    .await
+    .unwrap();
+    assert_eq!((rows, open_ended), (2, 1));
+    assert_eq!(store.head(&site()).await.unwrap(), head);
+    assert_eq!(store.read_events(&site()).await.unwrap().len(), 1);
+    // Unknown site: refused by the foreign key.
+    assert!(
+        store
+            .log_view(
+                &SiteId::new("nope"),
+                &permo_core::ActorId::new("alice"),
+                &permo_core::WorkTypeId::new("w"),
+                at(9, 0),
+                None,
+                at(9, 0),
+            )
+            .await
+            .is_err()
+    );
+}

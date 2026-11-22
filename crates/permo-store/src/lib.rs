@@ -18,6 +18,7 @@ pub mod actors;
 pub mod events;
 pub mod packs;
 pub mod verify;
+pub mod views;
 
 pub use accounts::{AccountId, Principal, TokenId};
 pub use actors::ActorRecord;

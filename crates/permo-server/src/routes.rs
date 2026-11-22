@@ -4,13 +4,15 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{DefaultBodyLimit, FromRequest, Path, Request, State};
+use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, Path, Query, Request, State};
+use axum::http::request::Parts;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use permo_core::{ActivityId, ActorId, Clock, PermitId, RoleId, SiteId, SystemClock};
-use permo_events::Command;
+use permo_events::dto::DecisionDto;
+use permo_events::{Command, SITE_ADMIN, decode};
 use permo_store::{Principal, Store};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -20,13 +22,16 @@ use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 
 use crate::actor::ActorConfig;
+use crate::actor::SiteSnapshot;
 use crate::auth::Authenticated;
 use crate::config::ServerConfig;
 use crate::error::{ApiError, error_body};
 use crate::registry::SiteRegistry;
 use crate::views::{
     ActivatePacksRequest, CheckRequest, CloseAreaRequest, ConfirmControlRequest,
-    CreatePermitRequest, CreateSiteRequest, GrantRoleRequest, TransitionRequest, recorded_view,
+    CreatePermitRequest, CreateSiteRequest, EventView, EventsQuery, GrantRoleRequest, PermitView,
+    SiteListItem, SiteView, SpaceVerdict, TransitionRequest, VerdictMapQuery, recorded_view,
+    verify_view,
 };
 
 /// Shared by every request handler. Cheap to clone.
@@ -52,6 +57,20 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for ApiJson<T> {
     }
 }
 
+/// A query string whose rejections are `422 invalid_input`.
+pub struct ApiQuery<T>(pub T);
+
+impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for ApiQuery<T> {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let Query(value) = Query::<T>::from_request_parts(parts, state)
+            .await
+            .map_err(|e| ApiError::InvalidInput(e.body_text()))?;
+        Ok(ApiQuery(value))
+    }
+}
+
 /// The API router with its tower layers (outermost first): tracing (method
 /// and path only — no headers or bodies), JSON error bodies for responses
 /// the layers and the router produce themselves, the request timeout and
@@ -63,8 +82,16 @@ pub fn router(state: AppState) -> Router {
         .route("/api/health", get(health))
         .route("/api/auth/token", post(issue_token))
         .route("/api/whoami", get(whoami))
-        .route("/api/sites", post(create_site))
-        .route("/api/sites/{site}/permits", post(create_permit))
+        .route("/api/sites", get(list_sites).post(create_site))
+        .route("/api/sites/{site}", get(site_info))
+        .route("/api/sites/{site}/permits/{permit}", get(permit_info))
+        .route("/api/sites/{site}/events", get(events))
+        .route("/api/sites/{site}/verify", get(verify))
+        .route("/api/sites/{site}/verdict-map", get(verdict_map))
+        .route(
+            "/api/sites/{site}/permits",
+            get(list_permits).post(create_permit),
+        )
         .route(
             "/api/sites/{site}/permits/{permit}/transitions",
             post(transition_permit),
@@ -260,6 +287,198 @@ async fn check(
     ApiJson(req): ApiJson<CheckRequest>,
 ) -> Result<Response, ApiError> {
     execute(&state, &site, principal, req.into_command()?).await
+}
+
+// ---------------------------------------------------------------------------
+// Read endpoints
+// ---------------------------------------------------------------------------
+
+/// Most sites `GET /api/sites` answers.
+const MAX_LISTED_SITES: usize = 200;
+
+/// A snapshot of `site` for a caller who holds at least one role there.
+/// A site that does not exist and a site where the caller has no role are
+/// the same `404`.
+async fn readable(
+    state: &AppState,
+    site: &SiteId,
+    principal: &Principal,
+) -> Result<SiteSnapshot, ApiError> {
+    let snapshot = state.registry.get(site).await?.snapshot().await?;
+    if snapshot.state.roles.roles_of(&principal.actor).is_empty() {
+        return Err(ApiError::NotFound);
+    }
+    Ok(snapshot)
+}
+
+fn roles_of_caller(snapshot: &SiteSnapshot, principal: &Principal) -> Vec<String> {
+    snapshot
+        .state
+        .roles
+        .roles_of(&principal.actor)
+        .iter()
+        .map(|r| r.as_str().to_string())
+        .collect()
+}
+
+/// `GET /api/sites`: the sites where the caller holds a role (at most 200).
+/// Opens every site to read its roles: acceptable for v1.
+async fn list_sites(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+) -> Result<Json<Vec<SiteListItem>>, ApiError> {
+    let mut out = Vec::new();
+    for site in state.store.list_sites().await? {
+        if out.len() >= MAX_LISTED_SITES {
+            break;
+        }
+        // A site that cannot be served right now (quarantined, busy) is
+        // left out of the list rather than failing it.
+        let Ok(handle) = state.registry.get(&site).await else {
+            continue;
+        };
+        let Ok(snapshot) = handle.snapshot().await else {
+            continue;
+        };
+        let roles = roles_of_caller(&snapshot, &principal);
+        if !roles.is_empty() {
+            out.push(SiteListItem {
+                site,
+                roles_of_caller: roles,
+            });
+        }
+    }
+    Ok(Json(out))
+}
+
+async fn site_info(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path(site): Path<SiteId>,
+) -> Result<Json<SiteView>, ApiError> {
+    let snapshot = readable(&state, &site, &principal).await?;
+    Ok(Json(SiteView {
+        site,
+        seq: snapshot.seq,
+        roles_of_caller: roles_of_caller(&snapshot, &principal),
+        packs: snapshot.state.packs,
+    }))
+}
+
+async fn list_permits(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path(site): Path<SiteId>,
+) -> Result<Json<Vec<PermitView>>, ApiError> {
+    let snapshot = readable(&state, &site, &principal).await?;
+    Ok(Json(
+        snapshot
+            .state
+            .runtime
+            .permits
+            .permits()
+            .map(PermitView::from)
+            .collect(),
+    ))
+}
+
+async fn permit_info(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path((site, permit)): Path<(SiteId, PermitId)>,
+) -> Result<Json<PermitView>, ApiError> {
+    let snapshot = readable(&state, &site, &principal).await?;
+    let found = snapshot.state.runtime.permits.get(&permit);
+    Ok(Json(PermitView::from(found.ok_or(ApiError::NotFound)?)))
+}
+
+/// `GET /events?from=<seq>&limit=<n>`: events with `seq >= from`, at most
+/// `limit` (default 100, at most 500). Chain verification is `/verify`'s job.
+async fn events(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path(site): Path<SiteId>,
+    ApiQuery(query): ApiQuery<EventsQuery>,
+) -> Result<Json<Vec<EventView>>, ApiError> {
+    let (from, limit) = query.validated()?;
+    readable(&state, &site, &principal).await?;
+    let stored = state.store.read_events(&site).await?;
+    let mut out = Vec::new();
+    for e in stored.into_iter().filter(|e| e.seq >= from).take(limit) {
+        let body = decode(&e.payload)
+            .map_err(|err| ApiError::Internal(format!("event {} undecodable: {err}", e.seq)))?;
+        let event = serde_json::to_value(&body)
+            .map_err(|err| ApiError::Internal(format!("event serialization: {err}")))?;
+        out.push(EventView {
+            seq: e.seq,
+            kind: e.kind,
+            recorded_at: e.recorded_at,
+            hash: e.hash,
+            event,
+        });
+    }
+    Ok(Json(out))
+}
+
+/// `GET /verify`: site admins only (`403` for other roles, `404` for none).
+async fn verify(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path(site): Path<SiteId>,
+) -> Result<Json<Value>, ApiError> {
+    let snapshot = readable(&state, &site, &principal).await?;
+    if !snapshot.state.roles.has(&principal.actor, SITE_ADMIN) {
+        return Err(ApiError::Forbidden);
+    }
+    let report = state
+        .store
+        .verify_chain(&site)
+        .await
+        .map_err(|e| ApiError::Internal(format!("verify: {e}")))?;
+    Ok(Json(verify_view(&report)))
+}
+
+/// `GET /verdict-map`: the advisory decision for every space of the site
+/// model, from a copy of the state at the server's time. Nothing is
+/// recorded per decision (spec §15.8); the request itself goes to the
+/// non-chained view log.
+async fn verdict_map(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path(site): Path<SiteId>,
+    ApiQuery(query): ApiQuery<VerdictMapQuery>,
+) -> Result<Json<Vec<SpaceVerdict>>, ApiError> {
+    let window = query.window()?;
+    let snapshot = readable(&state, &site, &principal).await?;
+    let now = state.clock.now();
+    let runtime = &snapshot.state.runtime;
+    let map = runtime
+        .model
+        .spaces
+        .values()
+        .map(|space| SpaceVerdict {
+            space: space.id.clone(),
+            name: space.name.clone(),
+            decision: DecisionDto::from(&runtime.check(
+                &query.work_type,
+                space.shape.clone(),
+                window,
+                now,
+            )),
+        })
+        .collect();
+    state
+        .store
+        .log_view(
+            &site,
+            &principal.actor,
+            &query.work_type,
+            query.start,
+            query.end,
+            now,
+        )
+        .await?;
+    Ok(Json(map))
 }
 
 /// Gives error responses made outside the handlers (timeout, body limit,

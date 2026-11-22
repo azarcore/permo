@@ -26,4 +26,4 @@ pub use auth::Authenticated;
 pub use config::{ConfigError, ServerConfig};
 pub use error::ApiError;
 pub use registry::{RegistryError, SiteRegistry};
-pub use routes::{ApiJson, AppState, router, serve, serve_on};
+pub use routes::{ApiJson, ApiQuery, AppState, router, serve, serve_on};

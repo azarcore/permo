@@ -465,6 +465,7 @@ struct World {
     actors: BTreeMap<&'static str, ActorId>,
     tokens: BTreeMap<&'static str, String>,
     pin: permo_events::PackPin,
+    pool: PgPool,
 }
 
 impl World {
@@ -480,6 +481,14 @@ impl World {
         let mut req = post_json(uri, body);
         req.headers_mut()
             .insert(header::AUTHORIZATION, self.auth(who).parse().unwrap());
+        send(&self.app, req).await
+    }
+
+    async fn get(&self, who: &str, uri: &str) -> (StatusCode, Value) {
+        let req = Request::get(uri)
+            .header(header::AUTHORIZATION, self.auth(who))
+            .body(Body::empty())
+            .unwrap();
         send(&self.app, req).await
     }
 
@@ -528,7 +537,7 @@ impl World {
 }
 
 async fn world(pool: PgPool, mut cfg: ActorConfig) -> World {
-    let store = Store::from_pool(pool);
+    let store = Store::from_pool(pool.clone());
     let mut actors = BTreeMap::new();
     let mut tokens = BTreeMap::new();
     for name in ["root", "alice", "bob", "ivan", "mallory"] {
@@ -570,6 +579,7 @@ async fn world(pool: PgPool, mut cfg: ActorConfig) -> World {
         actors,
         tokens,
         pin,
+        pool,
     }
 }
 
@@ -936,4 +946,282 @@ async fn future_time_impossible(pool: PgPool) {
         assert_eq!(resp["event"]["kind"], "check_recorded");
         assert_eq!(ts(&resp["event"]["now"]), t);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Read endpoints
+// ---------------------------------------------------------------------------
+
+/// `alice` creates GAS (gas-line-work in the L2 plant room) and takes it to
+/// `active` (clock 08:00).
+async fn gas_active(w: &World) {
+    let (status, resp) = w
+        .post(
+            "alice",
+            "/api/sites/demo/permits",
+            &json!({
+                "permit": "GAS",
+                "permit_type": "facility-maintenance/gas-line-work",
+                "holder": w.actor("alice"),
+                "volume": boxed([0.0, 0.0, 4.0], [10.0, 10.0, 8.0]),
+                "window": window(8, 16),
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{resp}");
+    for (who, name) in [("alice", "request"), ("bob", "approve")] {
+        let (status, resp) = w
+            .post(
+                who,
+                "/api/sites/demo/permits/GAS/transitions",
+                &json!({"transition": {"name": name}}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{resp}");
+    }
+    w.clock.set(at(8, 0));
+    let (status, resp) = w
+        .post(
+            "ivan",
+            "/api/sites/demo/permits/GAS/transitions",
+            &json!({"transition": {"name": "issue"}}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{resp}");
+    assert_eq!(resp["event"]["outcome"]["state"], "active", "{resp}");
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn permit_view_matches_state(pool: PgPool) {
+    let w = world(pool, ActorConfig::default()).await;
+    w.site("demo").await;
+    gas_active(&w).await;
+
+    let (status, one) = w.get("alice", "/api/sites/demo/permits/GAS").await;
+    assert_eq!(status, StatusCode::OK, "{one}");
+    assert_eq!(one["id"], "GAS");
+    assert_eq!(one["permit_type"], "facility-maintenance/gas-line-work");
+    assert_eq!(one["holder"], json!(w.actor("alice")));
+    assert_eq!(one["state"], "active");
+    assert_eq!(one["window"], window(8, 16));
+    assert_eq!(one["volume"], boxed([0.0, 0.0, 4.0], [10.0, 10.0, 8.0]));
+    assert!(one["controls"].is_array(), "{one}");
+    assert!(one["work_type"].is_string(), "{one}");
+    assert!(
+        ["green", "conditional", "red"]
+            .contains(&one["last_decision"]["verdict"].as_str().unwrap()),
+        "{one}"
+    );
+
+    let (status, all) = w.get("bob", "/api/sites/demo/permits").await;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    assert_eq!(all, json!([one]));
+
+    // A permit that does not exist is 404 for a member too.
+    let (status, body) = w.get("alice", "/api/sites/demo/permits/NOPE").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"], "not_found");
+
+    let (status, site) = w.get("alice", "/api/sites/demo").await;
+    assert_eq!(status, StatusCode::OK, "{site}");
+    assert_eq!(site["site"], "demo");
+    assert_eq!(site["seq"], 8);
+    assert_eq!(site["packs"], json!([w.pin]));
+    assert_eq!(site["roles_of_caller"], json!(["requester"]));
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn events_paging(pool: PgPool) {
+    let w = world(pool, ActorConfig::default()).await;
+    w.site("demo").await; // seq 1..=4
+    let seqs = |v: &Value| -> Vec<i64> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["seq"].as_i64().unwrap())
+            .collect()
+    };
+
+    let (status, page) = w.get("alice", "/api/sites/demo/events?limit=2").await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(seqs(&page), [1, 2]);
+    assert_eq!(page[0]["kind"], "site_created");
+    assert_eq!(page[0]["event"]["kind"], "site_created");
+    assert_eq!(page[0]["hash"].as_str().unwrap().len(), 64);
+    assert!(page[0]["recorded_at"].is_string());
+    assert_eq!(page[1]["kind"], "role_granted");
+
+    let (_, page) = w
+        .get("alice", "/api/sites/demo/events?from=3&limit=2")
+        .await;
+    assert_eq!(seqs(&page), [3, 4]);
+    let (_, page) = w.get("alice", "/api/sites/demo/events?from=4").await;
+    assert_eq!(seqs(&page), [4]);
+    let (_, page) = w.get("alice", "/api/sites/demo/events?from=5").await;
+    assert_eq!(seqs(&page), Vec::<i64>::new());
+    let (_, page) = w.get("alice", "/api/sites/demo/events").await;
+    assert_eq!(seqs(&page), [1, 2, 3, 4]);
+    let (status, page) = w.get("alice", "/api/sites/demo/events?limit=500").await;
+    assert_eq!((status, seqs(&page).len()), (StatusCode::OK, 4));
+
+    for bad in ["limit=501", "limit=0", "from=-1", "limit=x", "bogus=1"] {
+        let (status, body) = w
+            .get("alice", &format!("/api/sites/demo/events?{bad}"))
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}: {body}");
+        assert_eq!(body["error"], "invalid_input", "{bad}");
+    }
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn read_requires_role_404_otherwise(pool: PgPool) {
+    let w = world(pool, ActorConfig::default()).await;
+    w.site("demo").await;
+
+    let (status, unknown) = w.get("mallory", "/api/sites/nowhere").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(unknown["error"], "not_found");
+    for uri in [
+        "/api/sites/demo",
+        "/api/sites/demo/permits",
+        "/api/sites/demo/permits/GAS",
+        "/api/sites/demo/events",
+        "/api/sites/demo/verify",
+        "/api/sites/demo/verdict-map?work_type=facility-maintenance/hot-work&start=2026-11-23T09:00:00Z&end=2026-11-23T11:00:00Z",
+    ] {
+        // No role at the site: the same 404 as for a site that is not there.
+        let (status, body) = w.get("mallory", uri).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {body}");
+        assert_eq!(body, unknown, "{uri}");
+        // Unauthenticated: 401.
+        let (status, _) = send(&w.app, get(uri, None)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+    }
+    // A role (any role) is enough to read.
+    for uri in [
+        "/api/sites/demo",
+        "/api/sites/demo/permits",
+        "/api/sites/demo/events",
+    ] {
+        let (status, body) = w.get("ivan", uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+    }
+    // Revoking the last role closes the door again.
+    let (status, _) = w
+        .delete(
+            "root",
+            &format!("/api/sites/demo/roles/{}/issuer", w.actor("ivan")),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, body) = w.get("ivan", "/api/sites/demo").await;
+    assert_eq!((status, body), (StatusCode::NOT_FOUND, unknown));
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn verify_admin_only(pool: PgPool) {
+    let w = world(pool, ActorConfig::default()).await;
+    w.site("demo").await;
+    let (status, report) = w.get("root", "/api/sites/demo/verify").await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["events"], 4);
+    assert_eq!(report["head_seq"], 4);
+    assert_eq!(report["head_hash"].as_str().unwrap().len(), 64);
+    // Other roles: forbidden. No role: not found.
+    let (status, body) = w.get("alice", "/api/sites/demo/verify").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], "forbidden");
+    let (status, _) = w.get("mallory", "/api/sites/demo/verify").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn verdict_map_colours_and_logs_view(pool: PgPool) {
+    let w = world(pool, ActorConfig::default()).await;
+    w.site("demo").await;
+    gas_active(&w).await;
+    let (_, before) = w.get("root", "/api/sites/demo/verify").await;
+
+    w.clock.set(at(8, 30));
+    let uri = "/api/sites/demo/verdict-map?work_type=facility-maintenance/hot-work\
+               &start=2026-11-23T09:00:00Z&end=2026-11-23T11:00:00Z";
+    let (status, map) = w.get("alice", uri).await;
+    assert_eq!(status, StatusCode::OK, "{map}");
+    let verdict = |space: &str| -> String {
+        let entry = map
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["space"] == space)
+            .unwrap_or_else(|| panic!("no {space} in {map}"));
+        assert!(entry["name"].is_string());
+        assert_eq!(ts(&entry["decision"]["evaluated_at"]), at(8, 30));
+        entry["decision"]["verdict"].as_str().unwrap().to_string()
+    };
+    assert_eq!(verdict("L2-office"), "red", "{map}");
+    assert_eq!(verdict("L3-roof-access"), "green", "{map}");
+    assert_eq!(map.as_array().unwrap().len(), 8); // every space of the model
+
+    // The view is logged once, outside the chain …
+    let rows: Vec<(String, String, String, Option<Timestamp>)> =
+        sqlx::query_as("SELECT site_id, actor_id, work_type, window_end FROM view_log ORDER BY id")
+            .fetch_all(&w.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        rows,
+        [(
+            "demo".to_string(),
+            w.actor("alice").as_str().to_string(),
+            "facility-maintenance/hot-work".to_string(),
+            Some(at(11, 0)),
+        )]
+    );
+    // … and neither a decision nor the view itself is an event.
+    let (_, after) = w.get("root", "/api/sites/demo/verify").await;
+    assert_eq!(after, before);
+
+    // A bad window logs nothing.
+    let (status, body) = w
+        .get(
+            "alice",
+            "/api/sites/demo/verdict-map?work_type=facility-maintenance/hot-work\
+             &start=2026-11-23T11:00:00Z&end=2026-11-23T09:00:00Z",
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (n,): (i64,) = sqlx::query_as("SELECT count(*) FROM view_log")
+        .fetch_one(&w.pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn site_list_only_my_sites(pool: PgPool) {
+    let w = world(pool, ActorConfig::default()).await;
+    w.site("demo").await;
+    w.site("other").await;
+    // `hidden`: only root holds a role.
+    let (status, body) = w.post("root", "/api/sites", &w.site_body("hidden")).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let names = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["site"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let (status, mine) = w.get("alice", "/api/sites").await;
+    assert_eq!(status, StatusCode::OK, "{mine}");
+    assert_eq!(names(&mine), ["demo", "other"]);
+    assert_eq!(mine[0]["roles_of_caller"], json!(["requester"]));
+    let (_, root) = w.get("root", "/api/sites").await;
+    assert_eq!(names(&root), ["demo", "hidden", "other"]);
+    assert_eq!(root[1]["roles_of_caller"], json!(["site-admin"]));
+    let (_, nobody) = w.get("mallory", "/api/sites").await;
+    assert_eq!(nobody, json!([]));
+    let (status, _) = send(&w.app, get("/api/sites", None)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }

@@ -12,7 +12,8 @@
 //! into one single-writer object; every change triggers re-checks (spec §15.4).
 
 use permo_core::{
-    ActivityId, ActorId, ControlKindId, Decision, PermitId, TimeWindow, Timestamp, WorkTypeId,
+    ActivityId, ActorId, ControlKindId, Decision, ModuleId, PermitId, TimeWindow, Timestamp,
+    WorkTypeId,
 };
 use permo_engine::{CheckRequest, Engine, EngineError, RecheckOutcome, Site, SiteError};
 use permo_mod_conflicts::ConflictsModule;
@@ -113,6 +114,7 @@ impl SiteRuntime {
         let bounds = self
             .site
             .activity(id)
+            .filter(|a| a.activity.source == ModuleId::new("zones"))
             .ok_or_else(|| RuntimeError::UnknownArea(id.clone()))?
             .reach_bounds;
         self.site.remove_activity(id);
@@ -398,5 +400,111 @@ mod tests {
         .unwrap();
         assert_eq!(hot_state(&rt), PermitState::Closed);
         assert!(rt.site.activity(&ActivityId::new("permit:hot")).is_none());
+    }
+
+    fn far_box(x: f64) -> Shape {
+        Shape::Box(Aabb {
+            min: Vec3 { x, y: 0.0, z: 4.0 },
+            max: Vec3 {
+                x: x + 1.0,
+                y: 10.0,
+                z: 8.0,
+            },
+        })
+    }
+
+    #[test]
+    fn reopen_refuses_permit_activities() {
+        let mut rt = runtime();
+        hot_work_active(&mut rt);
+        let id = ActivityId::new("permit:hot");
+        let err = rt.reopen_area(&id, at(9, 0)).unwrap_err();
+        assert_eq!(err, RuntimeError::UnknownArea(id.clone()));
+        assert!(rt.site.activity(&id).is_some());
+    }
+
+    #[test]
+    fn approve_rechecks_active_neighbour_and_suspends_it() {
+        let mut rt = runtime();
+        hot_work_active(&mut rt);
+        rt.permit_create(
+            pid("hot2"),
+            "facility-maintenance/hot-work",
+            ActorId::new("alice"),
+            far_box(21.0),
+            win(8, 12),
+        )
+        .unwrap();
+        rt.permit_transition(
+            &actor("alice", "requester"),
+            &pid("hot2"),
+            Transition::Request,
+            at(8, 30),
+        )
+        .unwrap();
+        rt.permit_transition(
+            &actor("bob", "area-authority"),
+            &pid("hot2"),
+            Transition::Approve,
+            at(8, 45),
+        )
+        .unwrap();
+        let PermitState::Suspended { by_system, reason } = hot_state(&rt) else {
+            panic!("expected Suspended, got {:?}", hot_state(&rt));
+        };
+        assert!(by_system);
+        assert!(reason.contains("fire-watch"), "{reason}");
+    }
+
+    #[test]
+    fn close_rechecks_neighbours_and_unblocks_them() {
+        let mut rt = runtime();
+        let (alice, bob, ivan) = (
+            actor("alice", "requester"),
+            actor("bob", "area-authority"),
+            actor("ivan", "issuer"),
+        );
+        let plant = rt
+            .model
+            .space_shape(&SpaceId::new("L2-plant-room"))
+            .unwrap()
+            .clone();
+        // Gas work later in the day; hot work earlier, both approved.
+        rt.permit_create(
+            pid("gas"),
+            "facility-maintenance/gas-line-work",
+            ActorId::new("alice"),
+            plant,
+            win(14, 18),
+        )
+        .unwrap();
+        rt.permit_create(
+            pid("hot"),
+            "facility-maintenance/hot-work",
+            ActorId::new("alice"),
+            near_plant_room(),
+            win(8, 12),
+        )
+        .unwrap();
+        for id in ["gas", "hot"] {
+            rt.permit_transition(&alice, &pid(id), Transition::Request, at(7, 0))
+                .unwrap();
+            rt.permit_transition(&bob, &pid(id), Transition::Approve, at(7, 30))
+                .unwrap();
+        }
+        rt.permit_transition(&ivan, &pid("hot"), Transition::Issue, at(8, 0))
+            .unwrap();
+        // Completed hot work stays open-ended until closed: it now overlaps gas.
+        rt.permit_transition(&alice, &pid("hot"), Transition::Complete, at(11, 0))
+            .unwrap();
+        rt.tick(at(11, 0)).unwrap();
+        let gas = || rt.permits.get(&pid("gas")).unwrap().state.clone();
+        assert_eq!(gas(), PermitState::Approved { blocked: true });
+        rt.permit_transition(&bob, &pid("hot"), Transition::Close, at(11, 30))
+            .unwrap();
+        assert_eq!(
+            rt.permits.get(&pid("gas")).unwrap().state,
+            PermitState::Approved { blocked: false }
+        );
     }
 }

@@ -1799,14 +1799,43 @@ async fn sr_srv_008_stalled_connection_cannot_block_shutdown(
 /// the semaphore is FIFO: a slot holder ahead of a waiting request always
 /// times out first, so a waiter cannot be made to time out *while waiting*.
 /// The test therefore proves the wait itself.)
+///
+/// No fixed sleeps: the hook counts the checks that have reached it, and a
+/// check inside the hook is known to hold its general slot (the limiter
+/// wraps the handler). Checks on two sites run in two actors, so both can
+/// be inside the hook at once.
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn timeouts_and_concurrency_limit(pool: PgPool) {
-    let release = Arc::new(tokio::sync::Notify::new());
-    let hook_release = release.clone();
+    // One gate per check that reached the hook: releasing a gate never
+    // wakes the wrong check, and a release before the actor waits is kept.
+    let gates: Arc<std::sync::Mutex<Vec<Arc<tokio::sync::Notify>>>> = Arc::default();
+    let hook_gates = gates.clone();
+    let (entered_tx, entered) = tokio::sync::watch::channel(0_usize);
     let hook: permo_server::Hook = Arc::new(move |command| match command {
-        permo_events::Command::Check { .. } => permo_server::HookAction::Wait(hook_release.clone()),
+        permo_events::Command::Check { .. } => {
+            let gate = Arc::new(tokio::sync::Notify::new());
+            hook_gates.lock().unwrap().push(gate.clone());
+            entered_tx.send_modify(|n| *n += 1);
+            permo_server::HookAction::Wait(gate)
+        }
         _ => permo_server::HookAction::Proceed,
     });
+    // Lets every check that has reached the hook so far proceed.
+    let release_all = || {
+        for gate in gates.lock().unwrap().drain(..) {
+            gate.notify_one();
+        }
+    };
+    // Waits (generously) until `n` checks in total have reached the hook.
+    let entered_reaches = |n: usize| {
+        let mut entered = entered.clone();
+        async move {
+            tokio::time::timeout(Duration::from_secs(30), entered.wait_for(|e| *e >= n))
+                .await
+                .expect("a check never reached its actor")
+                .unwrap();
+        }
+    };
     let w = world(
         pool,
         ActorConfig {
@@ -1816,6 +1845,7 @@ async fn timeouts_and_concurrency_limit(pool: PgPool) {
     )
     .await;
     w.site("demo").await;
+    w.site("demo2").await;
     let app_with = |timeout: u64, extra: &str| {
         let clock: Arc<dyn Clock> = w.clock.clone();
         router(AppState {
@@ -1844,7 +1874,7 @@ async fn timeouts_and_concurrency_limit(pool: PgPool) {
         body["message"].as_str().unwrap().contains("may or may not"),
         "{body}"
     );
-    release.notify_one();
+    release_all();
 
     // Wait until the stuck check has run (the hook's notification is spent).
     let probe = || async {
@@ -1855,9 +1885,10 @@ async fn timeouts_and_concurrency_limit(pool: PgPool) {
         .await
         .unwrap();
 
-    let app = app_with(10, "max_concurrent_requests = 2\nmax_streams = 1");
-    let check = || {
-        let mut req = post_json("/api/sites/demo/checks", &hot_work_check());
+    let base = *entered.borrow();
+    let app = app_with(60, "max_concurrent_requests = 2\nmax_streams = 1");
+    let check = |site: &str| {
+        let mut req = post_json(&format!("/api/sites/{site}/checks"), &hot_work_check());
         req.headers_mut()
             .insert(header::AUTHORIZATION, w.auth("alice").parse().unwrap());
         let app = app.clone();
@@ -1872,36 +1903,41 @@ async fn timeouts_and_concurrency_limit(pool: PgPool) {
                 .status()
         })
     };
-    // Release the waiting checks one at a time (each takes one notification).
+    // Releases the waiting checks; each is then recorded.
     let release_checks = |held: Vec<tokio::task::JoinHandle<StatusCode>>| {
-        let release = release.clone();
+        release_all();
         async move {
             for task in held {
-                release.notify_one();
-                assert_eq!(task.await.unwrap(), StatusCode::CREATED);
+                let status = tokio::time::timeout(Duration::from_secs(30), task)
+                    .await
+                    .expect("a released check did not finish")
+                    .unwrap();
+                assert_eq!(status, StatusCode::CREATED);
             }
         }
     };
 
-    // Two checks stuck in the actor hold both general slots: a health probe
-    // waits for a slot, and is served as soon as one is free.
-    let held = vec![check(), check()];
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let waiting = health();
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    // Two checks stuck in their actors hold both general slots: a health
+    // probe waits for a slot, and is served once one is free.
+    let held = vec![check("demo"), check("demo2")];
+    entered_reaches(base + 2).await;
+    let mut waiting = health();
     assert!(
-        !waiting.is_finished(),
+        tokio::time::timeout(Duration::from_millis(500), &mut waiting)
+            .await
+            .is_err(),
         "a request was served while every general slot was taken"
     );
     release_checks(held).await;
-    let status = tokio::time::timeout(Duration::from_secs(5), waiting)
+    let status = tokio::time::timeout(Duration::from_secs(30), waiting)
         .await
         .expect("the waiting request was not served once slots were free")
         .unwrap();
     assert_eq!(status, StatusCode::OK);
 
-    // With a stream open and one check holding a general slot, the other
-    // general slot is still free: the stream took a stream slot only.
+    // With a stream established (its response is out, so it holds its
+    // stream slot) and one check holding a general slot, the other general
+    // slot is still free: the stream took a stream slot only.
     let stream = app
         .clone()
         .oneshot(
@@ -1913,9 +1949,9 @@ async fn timeouts_and_concurrency_limit(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(stream.status(), StatusCode::OK);
-    let held = vec![check()];
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let status = tokio::time::timeout(Duration::from_secs(1), health())
+    let held = vec![check("demo")];
+    entered_reaches(base + 3).await;
+    let status = tokio::time::timeout(Duration::from_secs(5), health())
         .await
         .expect("the open stream took a general slot")
         .unwrap();

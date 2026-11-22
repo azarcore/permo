@@ -9,9 +9,11 @@
 )]
 
 mod geom;
+mod index;
 mod inflate;
 mod levels;
 
 pub use geom::{Aabb, GeometryError, Shape, Vec3};
+pub use index::SpatialIndex;
 pub use inflate::{Reach, inflate, intersects};
 pub use levels::{Level, LevelTable};

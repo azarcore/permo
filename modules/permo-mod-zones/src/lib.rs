@@ -7,3 +7,32 @@
         clippy::indexing_slicing
     )
 )]
+//! Zones module: the site model (spaces, levels) and area closures.
+
+mod closure;
+mod site_model;
+
+use permo_core::ModuleId;
+use permo_engine::Constraint;
+use permo_module::{Module, ModuleManifest};
+use permo_pack::PackSet;
+
+pub use closure::closure_activity;
+pub use site_model::{SiteModel, Space, ZonesError, load_site_model};
+
+/// Supplies no constraints: closures act through `area-closed` hazards.
+pub struct ZonesModule;
+
+impl Module for ZonesModule {
+    fn manifest(&self) -> ModuleManifest {
+        ModuleManifest {
+            id: ModuleId::new("zones"),
+            version: semver::Version::new(0, 1, 0),
+            depends_on: vec![],
+        }
+    }
+
+    fn constraints(&self, _packs: &PackSet) -> Vec<Box<dyn Constraint>> {
+        vec![]
+    }
+}

@@ -385,6 +385,18 @@ version = "0.1.0"
 [[package]]
 name = "permo-mod-zones"
 version = "0.1.0"
+dependencies = [
+ "chrono",
+ "permo-core",
+ "permo-engine",
+ "permo-module",
+ "permo-pack",
+ "permo-spatial",
+ "semver",
+ "serde",
+ "thiserror",
+ "toml",
+]
 
 [[package]]
 name = "permo-module"

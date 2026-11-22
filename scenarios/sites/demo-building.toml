@@ -1,0 +1,53 @@
+[site]
+id = "demo"
+name = "Demo building"
+
+[[space]]
+id = "building"
+name = "Building"
+shape = { type = "box", min = { x = 0, y = 0, z = 0 }, max = { x = 60, y = 30, z = 12 } }
+
+[[space]]
+id = "L1"
+name = "Level 1"
+parent = "building"
+level = true
+shape = { type = "box", min = { x = 0, y = 0, z = 0 }, max = { x = 60, y = 30, z = 4 } }
+
+[[space]]
+id = "L2"
+name = "Level 2"
+parent = "building"
+level = true
+shape = { type = "box", min = { x = 0, y = 0, z = 4 }, max = { x = 60, y = 30, z = 8 } }
+
+[[space]]
+id = "L3"
+name = "Level 3"
+parent = "building"
+level = true
+shape = { type = "box", min = { x = 0, y = 0, z = 8 }, max = { x = 60, y = 30, z = 12 } }
+
+[[space]]
+id = "L2-plant-room"
+name = "Level 2 plant room"
+parent = "L2"
+shape = { type = "box", min = { x = 0, y = 0, z = 4 }, max = { x = 10, y = 10, z = 8 } }
+
+[[space]]
+id = "L2-office"
+name = "Level 2 office"
+parent = "L2"
+shape = { type = "box", min = { x = 20, y = 0, z = 4 }, max = { x = 40, y = 15, z = 8 } }
+
+[[space]]
+id = "L1-plant-room"
+name = "Level 1 plant room"
+parent = "L1"
+shape = { type = "box", min = { x = 0, y = 0, z = 0 }, max = { x = 10, y = 10, z = 4 } }
+
+[[space]]
+id = "L3-roof-access"
+name = "Level 3 roof access"
+parent = "L3"
+shape = { type = "cylinder", center = [50.0, 25.0], radius = 3.0, z_min = 8.0, z_max = 12.0 }

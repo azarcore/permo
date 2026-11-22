@@ -149,9 +149,10 @@ impl SiteRuntime {
         Ok(self.recheck_over(&bounds, now))
     }
 
-    /// The areas currently closed (closures added by [`Self::close_area`]
-    /// and not yet reopened or expired), in area-id order: id, label,
-    /// volume and window.
+    /// The areas closed and not yet reopened (closures added by
+    /// [`Self::close_area`]; an ended window is still listed, the window
+    /// says when it applies), in area-id order: id, label, volume and
+    /// window.
     pub fn closed_areas(&self) -> Vec<(ActivityId, String, Shape, TimeWindow)> {
         self.site
             .activities()

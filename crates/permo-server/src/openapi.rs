@@ -437,7 +437,7 @@ fn overrides() {}
 #[allow(dead_code)]
 fn site_model() {}
 
-#[utoipa::path(get, path = "/api/sites/{site}/areas", tag = "areas", summary = "The areas closed now (not yet reopened or expired), in area-id order",
+#[utoipa::path(get, path = "/api/sites/{site}/areas", tag = "areas", summary = "The areas closed and not yet reopened, in area-id order (an ended window is still listed; the window says when it applies)",
     params(("site" = String, Path, description = "Site id")),
     responses((status = 200, body = Vec<AreaView>), ReadErrors),
     security(("bearer" = [])))]

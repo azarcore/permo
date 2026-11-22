@@ -134,7 +134,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The areas closed now (not yet reopened or expired), in area-id order */
+        /** The areas closed and not yet reopened, in area-id order (an ended window is still listed; the window says when it applies) */
         get: operations["closed_areas"];
         put?: never;
         /** Close an area */

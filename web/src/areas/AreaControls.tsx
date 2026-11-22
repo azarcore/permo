@@ -1,6 +1,7 @@
-// Closing and reopening areas (unsigned): the areas closed now, each with
-// a reopen button, and a form to close one (id, label, volume — a space or
-// a numeric box — and a window whose end is optional). Reopening asks for a
+// Closing and reopening areas (unsigned): the areas closed and not yet
+// reopened (an ended window still listed), each with a reopen button, and a
+// form to close one (id, label, volume — a space or a numeric box — and a
+// window whose end is optional). Reopening asks for a
 // confirmation first: a misclick must not lift a safety closure. Shown to
 // site admins
 // and area authorities only (from the caller's roles at the site); that is

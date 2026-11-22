@@ -1188,8 +1188,8 @@ async fn site_model(
     }))
 }
 
-/// `GET /areas`: the areas closed now (closed, not yet reopened or
-/// expired), in area-id order.
+/// `GET /areas`: the areas closed and not yet reopened (an ended window
+/// is still listed; the window says when it applies), in area-id order.
 async fn closed_areas(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,

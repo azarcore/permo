@@ -19,7 +19,7 @@ pub mod routes;
 
 pub use actor::{
     ActorConfig, ActorError, ActorExit, HandleError, Hook, HookAction, LiveEvent, Recorded,
-    SiteHandle, SiteRequest, SiteSnapshot, spawn_site_actor,
+    SiteHandle, SiteRequest, SiteSnapshot, StopToken, spawn_site_actor,
 };
 pub use auth::Authenticated;
 pub use config::{ConfigError, ServerConfig};

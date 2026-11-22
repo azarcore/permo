@@ -17,19 +17,23 @@
 //! to every actor incarnation, so subscribers survive restarts.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use chrono::TimeDelta;
+use futures::FutureExt;
 use permo_core::{ActorId, Clock, SiteId, Timestamp};
 use permo_events::PackPin;
 use permo_service::{ServiceError, SiteService};
 use permo_store::{ChainError, Store, StoreError};
-use tokio::sync::{Mutex, Notify, broadcast};
+use tokio::sync::{Mutex, Notify, broadcast, mpsc};
 use tokio::task::JoinHandle;
 
-use crate::actor::{ActorConfig, ActorExit, LiveEvent, SiteHandle, SiteRequest, spawn_site_actor};
+use crate::actor::{
+    ActorConfig, ActorExit, LiveEvent, SiteHandle, SiteRequest, StopToken, spawn_site_actor,
+};
 
 /// Delay before the first restart; doubled after each further failure.
 const RESTART_BACKOFF: Duration = Duration::from_millis(100);
@@ -49,6 +53,9 @@ pub enum RegistryError {
     /// The site failed repeatedly and is out of service until released.
     #[error("the site is quarantined after repeated failures")]
     Quarantined,
+    /// The registry is shutting down; no actor is started any more.
+    #[error("the server is shutting down")]
+    Closed,
 }
 
 /// The open sites of this server. Cheap to clone.
@@ -117,6 +124,11 @@ impl SiteRegistry {
                 slot = self.inner.slot(site).await;
                 continue;
             }
+            // Checked under the slot lock: after `shutdown` has set it, no
+            // actor is started (the old one may still be draining).
+            if self.inner.closed.load(Ordering::SeqCst) {
+                return Err(RegistryError::Closed);
+            }
             match &st.phase {
                 Phase::Running(handle) if !handle.tx.is_closed() => return Ok(handle.clone()),
                 Phase::Quarantined => return Err(RegistryError::Quarantined),
@@ -165,6 +177,9 @@ impl SiteRegistry {
             drop(st);
             slot = self.inner.slot(&site).await;
             st = slot.state.lock().await;
+        }
+        if self.inner.closed.load(Ordering::SeqCst) {
+            return Err(RegistryError::Closed);
         }
         // An existing site is refused by the store (`SiteExists`).
         let service = SiteService::create(
@@ -219,7 +234,7 @@ impl SiteRegistry {
             if let Some(handle) = running {
                 // Waits for channel space; a closed channel means the actor
                 // has already ended.
-                let _ = handle.tx.send(SiteRequest::Stop).await;
+                let _ = handle.tx.send(SiteRequest::Stop(StopToken::new())).await;
             }
         }
         let watchers = std::mem::take(&mut *self.inner.watchers.lock().await);
@@ -261,18 +276,24 @@ impl Inner {
     }
 
     /// Spawns the actor for `service` and its watcher. The caller holds the
-    /// slot's state lock.
+    /// slot's state lock. No await between spawning the actor and recording
+    /// its watcher, so a cancelled caller cannot lose the watcher.
     async fn start(
         self: &Arc<Self>,
         slot: &Arc<Slot>,
         st: &mut SlotState,
         service: SiteService,
     ) -> SiteHandle {
-        let (handle, join) = self.spawn(slot, st, service);
-        let watcher = tokio::spawn(supervise(self.clone(), slot.clone(), join));
         let mut watchers = self.watchers.lock().await;
+        let (handle, join) = self.spawn(slot, st, service);
+        let own = handle.tx.downgrade();
         watchers.retain(|w| !w.is_finished());
-        watchers.push(watcher);
+        watchers.push(tokio::spawn(supervise(
+            self.clone(),
+            slot.clone(),
+            join,
+            own,
+        )));
         handle
     }
 
@@ -293,13 +314,26 @@ impl Inner {
         (handle, join)
     }
 
-    /// After a failure: back off, then reopen the site from the log. Returns
-    /// the new actor, or `None` once the site is quarantined, released,
-    /// reopened by someone else, or the registry is shut down.
-    async fn restart(&self, slot: &Slot) -> Option<JoinHandle<ActorExit>> {
+    /// After the actor whose channel is `own` failed: back off, then reopen
+    /// the site from the log. Returns the new actor, or `None` once the site
+    /// is quarantined, released, taken over by someone else, or the registry
+    /// is shut down. A panic while reopening counts as a failure.
+    async fn restart(&self, slot: &Slot, own: &Own) -> Option<(JoinHandle<ActorExit>, Own)> {
+        let mut first = true;
         loop {
             let delay = {
                 let mut st = slot.state.lock().await;
+                // The slot must still belong to the failed actor (first
+                // round) or to this restart (later rounds).
+                let ours = if first {
+                    holds(&st, own)
+                } else {
+                    matches!(st.phase, Phase::Restarting)
+                };
+                first = false;
+                if !ours {
+                    return None;
+                }
                 if self.closed.load(Ordering::SeqCst) {
                     st.phase = Phase::Idle;
                     slot.changed.notify_waiters();
@@ -320,42 +354,80 @@ impl Inner {
             };
             tokio::time::sleep(delay).await;
             let mut st = slot.state.lock().await;
-            if self.closed.load(Ordering::SeqCst) {
-                if matches!(st.phase, Phase::Restarting) {
-                    st.phase = Phase::Idle;
-                    slot.changed.notify_waiters();
-                }
-                return None;
-            }
             if !matches!(st.phase, Phase::Restarting) {
                 return None;
             }
-            match SiteService::open(self.store.clone(), self.clock.clone(), slot.site.clone()).await
-            {
-                Ok(service) => {
+            if self.closed.load(Ordering::SeqCst) {
+                st.phase = Phase::Idle;
+                slot.changed.notify_waiters();
+                return None;
+            }
+            let opened = AssertUnwindSafe(SiteService::open(
+                self.store.clone(),
+                self.clock.clone(),
+                slot.site.clone(),
+            ))
+            .catch_unwind()
+            .await;
+            match opened {
+                Ok(Ok(service)) => {
                     tracing::info!(site = %slot.site, "site actor restarted from the log");
-                    return Some(self.spawn(slot, &mut st, service).1);
+                    let (handle, join) = self.spawn(slot, &mut st, service);
+                    return Some((join, handle.tx.downgrade()));
                 }
-                // Counts as another failure.
-                Err(error) => {
+                // Both count as another failure (the phase stays
+                // `Restarting` for the next round).
+                Ok(Err(error)) => {
                     tracing::error!(site = %slot.site, %error, "reopening the site failed");
+                }
+                Err(_) => {
+                    tracing::error!(site = %slot.site, "reopening the site panicked");
                 }
             }
         }
     }
 }
 
+/// Identifies one actor incarnation by its channel, without keeping it open.
+type Own = mpsc::WeakSender<SiteRequest>;
+
+/// Whether the slot's running actor is the one whose channel is `own`.
+fn holds(st: &SlotState, own: &Own) -> bool {
+    match &st.phase {
+        Phase::Running(handle) => own.upgrade().is_some_and(|tx| tx.same_channel(&handle.tx)),
+        _ => false,
+    }
+}
+
 /// Watches one site's actors until a clean exit, quarantine or shutdown.
-async fn supervise(inner: Arc<Inner>, slot: Arc<Slot>, mut join: JoinHandle<ActorExit>) {
+async fn supervise(
+    inner: Arc<Inner>,
+    slot: Arc<Slot>,
+    mut join: JoinHandle<ActorExit>,
+    mut own: Own,
+) {
     loop {
         let message = match (&mut join).await {
-            Ok(ActorExit::Shutdown) => return,
+            Ok(ActorExit::Shutdown) => {
+                // A stop the registry did not send: free the slot so the
+                // next `get` reopens the site.
+                let mut st = slot.state.lock().await;
+                if !inner.closed.load(Ordering::SeqCst) && holds(&st, &own) {
+                    tracing::warn!(site = %slot.site, "site actor stopped outside shutdown");
+                    st.phase = Phase::Idle;
+                    slot.changed.notify_waiters();
+                }
+                return;
+            }
             Ok(ActorExit::Failed(message)) => message,
             Err(error) => error.to_string(),
         };
         tracing::error!(site = %slot.site, %message, "site actor failed; restarting from the log");
-        match inner.restart(&slot).await {
-            Some(next) => join = next,
+        match inner.restart(&slot, &own).await {
+            Some((next, next_own)) => {
+                join = next;
+                own = next_own;
+            }
             None => return,
         }
     }
@@ -393,5 +465,69 @@ mod tests {
         );
         assert_eq!(ms(8), 10_000);
         assert_eq!(ms(usize::MAX), 10_000);
+    }
+
+    async fn demo_registry(pool: sqlx::PgPool) -> (SiteRegistry, SiteHandle) {
+        let at = chrono::DateTime::parse_from_rfc3339("2026-11-23T06:00:00Z")
+            .unwrap()
+            .to_utc();
+        sqlx::query(
+            "INSERT INTO actors (actor_id, display_name, created_at) VALUES ('root', 'root', $1)",
+        )
+        .bind(at)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let store = Store::from_pool(pool);
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+        let pin = store
+            .publish_pack(
+                &permo_pack::read_pack_sources(std::path::Path::new(&format!(
+                    "{root}/packs/facility-maintenance"
+                )))
+                .unwrap(),
+                at,
+            )
+            .await
+            .unwrap();
+        let clock = Arc::new(permo_core::ManualClock::new(at));
+        let registry = SiteRegistry::new(store, clock, ActorConfig::default());
+        let handle = registry
+            .create_site(
+                SiteId::new("demo"),
+                std::fs::read_to_string(format!("{root}/scenarios/sites/demo-building.toml"))
+                    .unwrap(),
+                std::fs::read_to_string(format!("{root}/packs/_vocabulary/hazards.toml")).unwrap(),
+                vec![pin],
+                vec![ActorId::new("root")],
+            )
+            .await
+            .unwrap();
+        (registry, handle)
+    }
+
+    /// A `Stop` the registry did not send leaves the slot reusable: the next
+    /// `get` reopens the site instead of waiting forever.
+    #[sqlx::test(migrations = "../permo-store/migrations")]
+    async fn stray_stop_does_not_wedge_the_slot(pool: sqlx::PgPool) {
+        let (registry, handle) = demo_registry(pool).await;
+        handle
+            .tx
+            .send(SiteRequest::Stop(StopToken::new()))
+            .await
+            .unwrap();
+        let reopened = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let h = registry.get(&SiteId::new("demo")).await.unwrap();
+                if !h.tx.same_channel(&handle.tx) {
+                    return h;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("get wedged after a stray Stop");
+        assert_eq!(reopened.snapshot().await.unwrap().seq, 1);
+        registry.shutdown().await;
     }
 }

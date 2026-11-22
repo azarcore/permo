@@ -49,6 +49,8 @@ pub enum ApiError {
     Timeout,
     #[error("the site is out of service after repeated failures")]
     Quarantined,
+    #[error("the server is shutting down")]
+    ShuttingDown,
     #[error("the site changed concurrently; the command was not executed")]
     Conflict,
     #[error("unknown or erased actor {0}")]
@@ -78,9 +80,11 @@ impl ApiError {
                 // The server always supplies the actor; a missing one is a bug.
                 CommandRejected::MissingActor => StatusCode::INTERNAL_SERVER_ERROR,
             },
-            ApiError::Busy | ApiError::Stopped | ApiError::Timeout | ApiError::Quarantined => {
-                StatusCode::SERVICE_UNAVAILABLE
-            }
+            ApiError::Busy
+            | ApiError::Stopped
+            | ApiError::Timeout
+            | ApiError::Quarantined
+            | ApiError::ShuttingDown => StatusCode::SERVICE_UNAVAILABLE,
             ApiError::Conflict => StatusCode::CONFLICT,
             ApiError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
@@ -107,6 +111,7 @@ impl ApiError {
             ApiError::Stopped => "site_stopped",
             ApiError::Timeout => "timeout",
             ApiError::Quarantined => "quarantined",
+            ApiError::ShuttingDown => "shutting_down",
             ApiError::Conflict => "conflict",
             ApiError::UnknownActor(_) => "unknown_actor",
             ApiError::Internal(_) => "internal",
@@ -184,6 +189,7 @@ impl From<RegistryError> for ApiError {
         match e {
             RegistryError::UnknownSite => ApiError::NotFound,
             RegistryError::Quarantined => ApiError::Quarantined,
+            RegistryError::Closed => ApiError::ShuttingDown,
             RegistryError::Open(e) => ApiError::from(e),
         }
     }

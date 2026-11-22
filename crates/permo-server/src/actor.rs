@@ -45,8 +45,19 @@ pub enum SiteRequest {
         reply: oneshot::Sender<SiteSnapshot>,
     },
     /// Ends the actor (`ActorExit::Shutdown`) after the requests queued
-    /// before it; requests queued after it are dropped (`Stopped`).
-    Stop,
+    /// before it; requests queued after it are dropped (`Stopped`). Only
+    /// this crate (the registry's shutdown) can construct it.
+    Stop(StopToken),
+}
+
+/// Makes [`SiteRequest::Stop`] constructible only inside this crate.
+#[derive(Debug)]
+pub struct StopToken(());
+
+impl StopToken {
+    pub(crate) fn new() -> StopToken {
+        StopToken(())
+    }
 }
 
 /// An executed, recorded command.
@@ -242,7 +253,7 @@ impl Actor {
             // Unbiased: neither a request flood nor ticks starve the other.
             let step = tokio::select! {
                 request = rx.recv() => match request {
-                    None | Some(SiteRequest::Stop) => return ActorExit::Shutdown,
+                    None | Some(SiteRequest::Stop(_)) => return ActorExit::Shutdown,
                     Some(request) => self.handle(request, &mut rx).await,
                 },
                 _ = ticker.tick() => self.tick().await,
@@ -292,13 +303,23 @@ impl Actor {
                 let snapshot = std::panic::catch_unwind(AssertUnwindSafe(|| SiteSnapshot {
                     seq: self.service.state().seq,
                     state: self.service.state().clone(),
-                }))
-                .map_err(|payload| panic_message(payload.as_ref()))?;
-                let _ = reply.send(snapshot);
-                Ok(())
+                }));
+                match snapshot {
+                    Ok(snapshot) => {
+                        let _ = reply.send(snapshot);
+                        Ok(())
+                    }
+                    Err(payload) => {
+                        // As for `Execute`: closed before the caller learns
+                        // (from the dropped reply) that the actor stopped.
+                        rx.close();
+                        drop(reply);
+                        Err(panic_message(payload.as_ref()))
+                    }
+                }
             }
             // Handled by `run`.
-            SiteRequest::Stop => Ok(()),
+            SiteRequest::Stop(_) => Ok(()),
         }
     }
 

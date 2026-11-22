@@ -287,6 +287,11 @@ async fn api_error_status_mapping() {
         (s, b["error"].as_str()),
         (StatusCode::SERVICE_UNAVAILABLE, Some("quarantined"))
     );
+    let (s, _, b) = error_parts(ApiError::from(permo_server::RegistryError::Closed)).await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (StatusCode::SERVICE_UNAVAILABLE, Some("shutting_down"))
+    );
     let (s, _, b) = error_parts(ApiError::from(permo_server::RegistryError::UnknownSite)).await;
     assert_eq!(
         (s, b["error"].as_str()),

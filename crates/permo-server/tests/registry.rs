@@ -327,3 +327,63 @@ async fn second_instance_refused(pool: PgPool) {
     }
     assert!(reacquired.is_some());
 }
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn no_new_actor_after_shutdown(pool: PgPool) {
+    let store = store_of(pool).await;
+    let started = Arc::new(tokio::sync::Notify::new());
+    let hook_started = started.clone();
+    let cfg = ActorConfig {
+        hook: Some(Arc::new(move |_: &Command| {
+            hook_started.notify_one();
+            HookAction::Delay(Duration::from_millis(500))
+        })),
+        ..cfg()
+    };
+    let registry = registry(&store, cfg);
+    let handle = create(&registry, &store, demo()).await;
+    // A slow command is draining while shutdown starts.
+    let slow = tokio::spawn({
+        let handle = handle.clone();
+        async move { handle.execute(root(), grant("alice", "requester")).await }
+    });
+    started.notified().await;
+    let shutdown = tokio::spawn({
+        let registry = registry.clone();
+        async move { registry.shutdown().await }
+    });
+    let mut closed = false;
+    for _ in 0..200 {
+        match registry.get(&demo()).await {
+            Err(RegistryError::Closed) => {
+                closed = true;
+                break;
+            }
+            // Shutdown has not begun yet: the running actor.
+            Ok(h) => {
+                assert!(h.tx.same_channel(&handle.tx), "a second actor");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+    assert!(closed);
+    let created = registry
+        .create_site(
+            other(),
+            std::fs::read_to_string(BUILDING).unwrap(),
+            std::fs::read_to_string(VOCAB).unwrap(),
+            vec![],
+            vec![ActorId::new("root")],
+        )
+        .await;
+    assert!(matches!(created, Err(RegistryError::Closed)), "{created:?}");
+
+    // The queued command drains; only the one actor ever appended.
+    assert_eq!(slow.await.unwrap().unwrap().seq, 2);
+    shutdown.await.unwrap();
+    assert_eq!(store.verify_chain(&demo()).await.unwrap().head_seq, 2);
+    assert!(store.read_events(&other()).await.unwrap().is_empty());
+    let r = handle.snapshot().await.err();
+    assert!(matches!(r, Some(HandleError::Stopped)), "{r:?}");
+}

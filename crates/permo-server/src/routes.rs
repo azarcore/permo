@@ -2,13 +2,16 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::net::SocketAddr;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, FromRequest, FromRequestParts, Path, Query, Request, State};
+use axum::extract::{
+    ConnectInfo, DefaultBodyLimit, FromRequest, FromRequestParts, Path, Query, Request, State,
+};
 use axum::http::request::Parts;
 use axum::http::{StatusCode, header};
 use axum::middleware::Next;
@@ -16,10 +19,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, delete, get, post};
 use axum::{Json, Router};
 use futures::{FutureExt, StreamExt};
-use permo_core::{ActivityId, ActorId, Clock, PermitId, RoleId, SiteId, SystemClock};
+use permo_core::{ActivityId, ActorId, Clock, PermitId, RoleId, SiteId, SystemClock, Timestamp};
 use permo_events::dto::DecisionDto;
 use permo_events::{Command, RoleBook, SITE_ADMIN, SignatureInput, decode};
 use permo_service::SiteService;
+use permo_store::throttle::UNKNOWN_IP;
 use permo_store::{Principal, Store, StoreError};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -456,6 +460,7 @@ const MAX_TOKEN_LABEL: usize = 128;
 
 async fn issue_token(
     State(state): State<AppState>,
+    PeerIp(peer): PeerIp,
     StrictJson(req): StrictJson<TokenRequest>,
 ) -> Result<Response, ApiError> {
     if req.label.chars().count() > MAX_TOKEN_LABEL {
@@ -468,11 +473,17 @@ async fn issue_token(
             "label contains control characters".into(),
         ));
     }
-    let principal = state
+    let now = state.clock.now();
+    check_throttle(&state, &req.username, &peer, now).await?;
+    let verified = state
         .store
         .verify_password(&req.username, &req.password)
-        .await?
-        .ok_or(ApiError::InvalidCredentials)?;
+        .await?;
+    state
+        .store
+        .record_login(&req.username, peer.as_str(), verified.is_some(), now)
+        .await?;
+    let principal = verified.ok_or(ApiError::InvalidCredentials)?;
     let (token_id, token) = state
         .store
         .issue_token(&principal.account, &req.label, state.clock.now())
@@ -489,19 +500,71 @@ async fn issue_token(
 /// failed login.
 async fn issue_signing_ticket(
     State(state): State<AppState>,
+    PeerIp(peer): PeerIp,
     Authenticated(principal): Authenticated,
     StrictJson(req): StrictJson<SigningTicketRequest>,
 ) -> Result<Response, ApiError> {
-    let (ticket, expires_at) = state
+    let now = state.clock.now();
+    // Counters are keyed by the token's own account username. An account
+    // that vanished since authentication fails closed.
+    let username = state
         .store
-        .issue_signing_ticket(&principal, &req.password, state.clock.now())
+        .username_of(&principal.account)
         .await?
-        .ok_or(ApiError::InvalidCredentials)?;
+        .ok_or(ApiError::Unauthorized)?;
+    check_throttle(&state, &username, &peer, now).await?;
+    let issued = state
+        .store
+        .issue_signing_ticket(&principal, &req.password, now)
+        .await?;
+    state
+        .store
+        .record_login(&username, peer.as_str(), issued.is_some(), now)
+        .await?;
+    let (ticket, expires_at) = issued.ok_or(ApiError::InvalidCredentials)?;
     Ok((
         StatusCode::CREATED,
         Json(json!({"ticket": ticket, "expires_at": expires_at})),
     )
         .into_response())
+}
+
+/// The client address of the connection (the peer `SocketAddr`; no proxy
+/// header is ever trusted), or [`UNKNOWN_IP`] when the request carries none
+/// (e.g. a router driven directly in tests).
+struct PeerIp(String);
+
+impl<S: Send + Sync> FromRequestParts<S> for PeerIp {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        Ok(PeerIp(
+            parts
+                .extensions
+                .get::<ConnectInfo<SocketAddr>>()
+                .map_or_else(
+                    || UNKNOWN_IP.to_string(),
+                    |ConnectInfo(addr)| addr.ip().to_canonical().to_string(),
+                ),
+        ))
+    }
+}
+
+/// Refuses with `429 too_many_attempts` while `username` or `ip` is
+/// blocked. Runs before any password hashing and answers the same whether
+/// or not the username exists.
+async fn check_throttle(
+    state: &AppState,
+    username: &str,
+    ip: &str,
+    now: Timestamp,
+) -> Result<(), ApiError> {
+    match state.store.login_allowed(username, ip, now).await? {
+        Ok(()) => Ok(()),
+        Err(retry) => Err(ApiError::TooManyAttempts {
+            retry_after_secs: retry.num_seconds().max(1).unsigned_abs(),
+        }),
+    }
 }
 
 async fn whoami(Authenticated(principal): Authenticated) -> Json<Value> {
@@ -1067,7 +1130,7 @@ async fn serve_connections(
         };
         while connections.try_join_next().is_some() {}
         let stream = match accepted {
-            Ok((stream, _peer)) => stream,
+            Ok((stream, peer)) => (stream, peer),
             Err(error) => {
                 // E.g. out of file descriptors: back off instead of spinning.
                 tracing::error!(%error, "accepting a connection failed");
@@ -1075,8 +1138,11 @@ async fn serve_connections(
                 continue;
             }
         };
+        let (stream, peer) = stream;
+        // The handlers see the connection's peer address (`ConnectInfo`).
+        let service = app.clone().layer(axum::Extension(ConnectInfo(peer)));
         let conn =
-            builder.serve_connection(TokioIo::new(stream), TowerToHyperService::new(app.clone()));
+            builder.serve_connection(TokioIo::new(stream), TowerToHyperService::new(service));
         let conn = graceful.watch(conn);
         connections.spawn(async move {
             if let Err(error) = conn.await {

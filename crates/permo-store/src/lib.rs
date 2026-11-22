@@ -18,6 +18,7 @@ pub mod actors;
 pub mod events;
 pub mod packs;
 pub mod signing;
+pub mod throttle;
 pub mod verify;
 pub mod views;
 

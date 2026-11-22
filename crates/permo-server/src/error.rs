@@ -32,6 +32,11 @@ pub enum ApiError {
     /// used or another actor's: nothing is executed or recorded.
     #[error("a valid signing ticket is required; re-authenticate and retry")]
     ReauthenticationRequired,
+    /// Too many failed logins / re-authentications for the username or the
+    /// client IP (`429`, `Retry-After`). Identical for known and unknown
+    /// usernames.
+    #[error("too many failed attempts; retry later")]
+    TooManyAttempts { retry_after_secs: u64 },
     #[error("forbidden")]
     Forbidden,
     #[error("not found")]
@@ -83,6 +88,7 @@ impl ApiError {
             ApiError::Unauthorized
             | ApiError::InvalidCredentials
             | ApiError::ReauthenticationRequired => StatusCode::UNAUTHORIZED,
+            ApiError::TooManyAttempts { .. } => StatusCode::TOO_MANY_REQUESTS,
             ApiError::Forbidden => StatusCode::FORBIDDEN,
             ApiError::NotFound => StatusCode::NOT_FOUND,
             ApiError::InvalidInput(_) | ApiError::UnknownActor(_) => {
@@ -118,6 +124,7 @@ impl ApiError {
             ApiError::Unauthorized => "unauthorized",
             ApiError::InvalidCredentials => "invalid_credentials",
             ApiError::ReauthenticationRequired => "reauthentication_required",
+            ApiError::TooManyAttempts { .. } => "too_many_attempts",
             ApiError::Forbidden => "forbidden",
             ApiError::NotFound => "not_found",
             ApiError::InvalidInput(_) => "invalid_input",
@@ -182,6 +189,10 @@ impl IntoResponse for ApiError {
             ApiError::Busy => {
                 resp.headers_mut()
                     .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+            }
+            ApiError::TooManyAttempts { retry_after_secs } => {
+                resp.headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from(retry_after_secs));
             }
             ApiError::Unauthorized => {
                 resp.headers_mut()

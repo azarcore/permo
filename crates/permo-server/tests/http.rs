@@ -2393,3 +2393,240 @@ async fn signed_transition_records_statement_hash(pool: PgPool) {
     let (status, verify) = w.get("root", "/api/sites/demo/verify").await;
     assert_eq!(status, StatusCode::OK, "{verify}");
 }
+
+// ---------------------------------------------------------------------------
+// Login and re-authentication throttling
+// ---------------------------------------------------------------------------
+
+/// A router over `store` with a clock the test controls.
+fn throttled_app(store: Store) -> (Router, Arc<ManualClock>) {
+    let clock = Arc::new(ManualClock::new(at(7, 0)));
+    let dyn_clock: Arc<dyn Clock> = clock.clone();
+    let registry = SiteRegistry::new(store.clone(), dyn_clock.clone(), ActorConfig::default());
+    let app = router(AppState {
+        store,
+        registry,
+        clock: dyn_clock,
+        config: config(),
+    });
+    (app, clock)
+}
+
+/// `req` as if it arrived on a connection from `ip`.
+fn from_peer(mut req: Request<Body>, ip: &str) -> Request<Body> {
+    let addr = std::net::SocketAddr::new(ip.parse().unwrap(), 40000);
+    req.extensions_mut()
+        .insert(axum::extract::ConnectInfo(addr));
+    req
+}
+
+fn login_req(username: &str, password: &str, ip: &str) -> Request<Body> {
+    from_peer(
+        post_json(
+            "/api/auth/token",
+            &json!({"username": username, "password": password, "label": "laptop"}),
+        ),
+        ip,
+    )
+}
+
+/// Status, `Retry-After` and body of a response.
+async fn send_full(app: &Router, req: Request<Body>) -> (StatusCode, Option<String>, Value) {
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let retry = resp
+        .headers()
+        .get(header::RETRY_AFTER)
+        .map(|v| v.to_str().unwrap().to_string());
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, retry, serde_json::from_slice(&bytes).unwrap())
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn sr_srv_011_login_throttled_after_five_failures(pool: PgPool) {
+    let (app, clock) = throttled_app(store_of(pool).await);
+    for _ in 0..5 {
+        let (status, retry, _) =
+            send_full(&app, login_req("alice", "wrong password!!", "10.0.0.1")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(retry, None);
+    }
+    // The 6th attempt is refused even with the right password.
+    let (status, retry, body) = send_full(&app, login_req("alice", PASSWORD, "10.0.0.1")).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(body["error"], "too_many_attempts");
+    assert_eq!(retry.as_deref(), Some("900"));
+    // The block runs from the 5th failure; waiting shortens Retry-After.
+    clock.advance(chrono::Duration::minutes(10));
+    let (status, retry, _) = send_full(&app, login_req("alice", PASSWORD, "10.0.0.1")).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(retry.as_deref(), Some("300"));
+    // The username is blocked from any address; an unknown user is
+    // indistinguishable (same body and headers).
+    let (status, _, same) = send_full(&app, login_req("alice", PASSWORD, "10.0.0.2")).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    for _ in 0..5 {
+        send_full(&app, login_req("ghost", "wrong password!!", "10.0.0.3")).await;
+    }
+
+    let (status, ghost_retry, ghost) = send_full(&app, login_req("ghost", "x", "10.0.0.4")).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(ghost, same);
+    assert_eq!(ghost_retry.as_deref(), Some("900"));
+    // After 15 minutes from the 5th failure the right password works again.
+    clock.advance(chrono::Duration::minutes(5));
+    let (status, body) = send(&app, login_req("alice", PASSWORD, "10.0.0.1")).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn throttle_by_ip_across_usernames(pool: PgPool) {
+    let (app, _clock) = throttled_app(store_of(pool).await);
+    for user in ["u1", "u2", "u3", "u4", "u5"] {
+        let (status, _, _) = send_full(&app, login_req(user, "wrong password!!", "10.0.0.1")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    // A fresh username (even the real one) from that IP is refused …
+    let (status, _, _) = send_full(&app, login_req("alice", PASSWORD, "10.0.0.1")).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    // … but not from another IP.
+    let (status, body) = send(&app, login_req("alice", PASSWORD, "10.0.0.2")).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    // Without a peer address the username is still throttled, no IP is shared.
+    for _ in 0..5 {
+        let (status, _) = login(&app, "bob", "wrong password!!").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    let (status, _) = login(&app, "bob", "x").await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    let (status, _) = login(&app, "alice", PASSWORD).await;
+    assert_eq!(status, StatusCode::CREATED);
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn success_resets_username_counter(pool: PgPool) {
+    let (app, _clock) = throttled_app(store_of(pool).await);
+    for round in 0..3 {
+        for _ in 0..4 {
+            let (status, _, _) = send_full(
+                &app,
+                login_req("alice", "wrong password!!", &format!("10.0.1.{round}")),
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        let (status, body) = send(
+            &app,
+            login_req("alice", PASSWORD, &format!("10.0.1.{round}")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "round {round}: {body}");
+    }
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn throttled_before_hashing(pool: PgPool) {
+    let store = store_of(pool.clone()).await;
+    let now = at(7, 0);
+    for _ in 0..5 {
+        store
+            .record_login("alice", "10.0.0.1", false, now)
+            .await
+            .unwrap();
+    }
+    // A store that has never hashed anything: its peak must stay 0.
+    let fresh = Store::from_pool(pool);
+    assert_eq!(fresh.hashing_stats().1, 0);
+    let (app, _clock) = throttled_app(fresh.clone());
+    for (user, pw) in [("alice", PASSWORD), ("ghost", "whatever password")] {
+        let (status, _, _) = send_full(&app, login_req(user, pw, "10.0.0.1")).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    }
+    let (status, _, _) = send_full(&app, login_req("alice", PASSWORD, "10.9.9.9")).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        fresh.hashing_stats().1,
+        0,
+        "argon2 ran for a throttled attempt"
+    );
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn signing_ticket_attempts_are_throttled(pool: PgPool) {
+    let (app, _clock) = throttled_app(store_of(pool).await);
+    let (_, _, body) = send_full(&app, login_req("alice", PASSWORD, "10.0.0.1")).await;
+    let token = body["token"].as_str().unwrap().to_string();
+    let ticket = |pw: &str, ip: &str| {
+        from_peer(
+            post_json_auth("/api/auth/signing-ticket", &json!({"password": pw}), &token),
+            ip,
+        )
+    };
+    for _ in 0..5 {
+        let (status, _, _) = send_full(&app, ticket("wrong password!!", "10.0.0.1")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    // Right password, any address: the username is blocked.
+    let (status, retry, body) = send_full(&app, ticket(PASSWORD, "10.0.0.7")).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(retry.as_deref(), Some("900"));
+    // …and so is a login of that username.
+    let (status, _, _) = send_full(&app, login_req("alice", PASSWORD, "10.0.0.8")).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// Through a real socket the handlers see the peer address: five failures
+/// of five usernames from 127.0.0.1 block a sixth, fresh username.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn throttle_uses_the_connection_peer_address(_pool: PgPoolOptions, opts: PgConnectOptions) {
+    let url = opts.to_url_lossy().to_string();
+    let cfg = ServerConfig::from_toml(
+        "request_timeout_secs = 30",
+        &BTreeMap::from([("PERMO_DATABASE_URL".to_string(), url)]),
+    )
+    .unwrap();
+    let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(at(7, 0)));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(serve_on(listener, cfg, clock, async {
+        let _ = stopped.await;
+    }));
+    let attempt = |user: &str| {
+        let body =
+            json!({"username": user, "password": "wrong password!!", "label": "x"}).to_string();
+        format!(
+            "POST /api/auth/token HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let mut first = String::new();
+    for _ in 0..100 {
+        first = raw_http(addr, &attempt("u0")).await;
+        if !first.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(first.starts_with("HTTP/1.1 401"), "{first}");
+    for user in ["u1", "u2", "u3", "u4"] {
+        let r = raw_http(addr, &attempt(user)).await;
+        assert!(r.starts_with("HTTP/1.1 401"), "{r}");
+    }
+    let blocked = raw_http(addr, &attempt("fresh")).await;
+    assert!(blocked.starts_with("HTTP/1.1 429"), "{blocked}");
+    assert!(
+        blocked.to_lowercase().contains("retry-after: 900"),
+        "{blocked}"
+    );
+
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}

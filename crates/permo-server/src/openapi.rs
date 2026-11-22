@@ -283,14 +283,14 @@ fn openapi_doc() {}
 
 #[utoipa::path(post, path = "/api/auth/token", tag = "auth", summary = "Exchange username and password for a bearer token",
     request_body = crate::routes::TokenRequest,
-    responses((status = 201, body = TokenResponse), (status = 400, description = "bad_request", body = ErrorBody), (status = 401, description = "Invalid credentials", body = ErrorBody), (status = 405, description = "method_not_allowed", body = ErrorBody), (status = 415, description = "invalid_input (unsupported media type)", body = ErrorBody), (status = 422, description = "invalid_input (also a label longer than 128 characters or with control characters)", body = ErrorBody), (status = 503, description = "timeout", body = ErrorBody)),
+    responses((status = 201, body = TokenResponse), (status = 400, description = "bad_request", body = ErrorBody), (status = 401, description = "Invalid credentials", body = ErrorBody), (status = 405, description = "method_not_allowed", body = ErrorBody), (status = 415, description = "invalid_input (unsupported media type)", body = ErrorBody), (status = 429, description = "too_many_attempts (5 failures within 15 minutes for the username or the client IP; Retry-After seconds)", body = ErrorBody), (status = 422, description = "invalid_input (also a label longer than 128 characters or with control characters)", body = ErrorBody), (status = 503, description = "timeout", body = ErrorBody)),
     security(()))]
 #[allow(dead_code)]
 fn auth_token() {}
 
 #[utoipa::path(post, path = "/api/auth/signing-ticket", tag = "auth", summary = "Re-enter your password for a single-use signing ticket (valid 120 s)",
     request_body = crate::views::SigningTicketRequest,
-    responses((status = 201, body = SigningTicketResponse), (status = 400, description = "bad_request", body = ErrorBody), (status = 401, description = "unauthorized (bad token) or invalid_credentials (wrong password)", body = ErrorBody), (status = 405, description = "method_not_allowed", body = ErrorBody), (status = 415, description = "invalid_input (unsupported media type)", body = ErrorBody), (status = 422, description = "invalid_input", body = ErrorBody), (status = 503, description = "timeout", body = ErrorBody)),
+    responses((status = 201, body = SigningTicketResponse), (status = 400, description = "bad_request", body = ErrorBody), (status = 401, description = "unauthorized (bad token) or invalid_credentials (wrong password)", body = ErrorBody), (status = 405, description = "method_not_allowed", body = ErrorBody), (status = 415, description = "invalid_input (unsupported media type)", body = ErrorBody), (status = 422, description = "invalid_input", body = ErrorBody), (status = 429, description = "too_many_attempts (as for login; counted by the token's username and the client IP)", body = ErrorBody), (status = 503, description = "timeout", body = ErrorBody)),
     security(("bearer" = [])))]
 #[allow(dead_code)]
 fn auth_signing_ticket() {}

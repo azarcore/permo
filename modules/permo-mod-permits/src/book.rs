@@ -196,8 +196,10 @@ impl PermitBook {
         let ended =
             matches!(t, Transition::Issue | Transition::Resume) && permit.window.has_ended_at(now);
         // An offer needs none pending; accept and withdraw need one.
-        let pending_ok = match t {
-            Transition::Handover { .. } => permit.pending_handover.is_none(),
+        let pending_ok = match &t {
+            Transition::Handover { to } => {
+                permit.pending_handover.is_none() && to != &permit.holder
+            }
             Transition::AcceptHandover | Transition::WithdrawHandover => {
                 permit.pending_handover.is_some()
             }
@@ -210,9 +212,10 @@ impl PermitBook {
             });
         }
 
-        // Only the offered actor may accept and only the holder may withdraw
+        // Only the holder may offer or withdraw, only the offered actor may accept
         // (the role was checked above; `needed` is empty: it is identity).
         let wrong_party = match (&t, &permit.pending_handover) {
+            (Transition::Handover { .. }, _) => permit.holder != actor.id,
             (Transition::AcceptHandover, Some(p)) => p.to != actor.id,
             (Transition::WithdrawHandover, Some(_)) => permit.holder != actor.id,
             _ => false,
@@ -299,6 +302,10 @@ impl PermitBook {
         };
 
         permit.state = next.clone();
+        // An offer only lives while the permit is Active or Suspended.
+        if !matches!(next, PermitState::Active | PermitState::Suspended { .. }) {
+            permit.pending_handover = None;
+        }
         permit.signatures.push(Signature {
             actor: actor.id.clone(),
             role,
@@ -437,6 +444,7 @@ impl PermitBook {
             if live && permit.window.has_ended_at(now) {
                 keep_open_ended(site, permit)?;
                 permit.state = PermitState::Expired;
+                permit.pending_handover = None;
                 changed.push(permit.id.clone());
                 continue;
             }

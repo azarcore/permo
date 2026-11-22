@@ -784,6 +784,81 @@ fn sr_pmt_008_handover_needs_both_parties() {
 }
 
 #[test]
+fn non_holder_cannot_offer() {
+    let mut w = world();
+    active_permit(&mut w, "p1");
+    let err = go(
+        &mut w,
+        &carol(),
+        "p1",
+        Transition::Handover {
+            to: ActorId::new("carol"),
+        },
+        at(9, 0),
+    )
+    .unwrap_err();
+    assert!(matches!(err, PermitError::Forbidden { .. }), "{err:?}");
+    let p = w.book.get(&pid("p1")).unwrap();
+    assert_eq!(p.holder, ActorId::new("alice"));
+    assert_eq!(p.pending_handover, None);
+    let err = go(&mut w, &carol(), "p1", Transition::AcceptHandover, at(9, 1)).unwrap_err();
+    assert!(
+        matches!(err, PermitError::InvalidTransition { .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn self_offer_rejected() {
+    let mut w = world();
+    active_permit(&mut w, "p1");
+    let err = go(
+        &mut w,
+        &alice(),
+        "p1",
+        Transition::Handover {
+            to: ActorId::new("alice"),
+        },
+        at(9, 0),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, PermitError::InvalidTransition { .. }),
+        "{err:?}"
+    );
+    assert_eq!(w.book.get(&pid("p1")).unwrap().pending_handover, None);
+}
+
+#[test]
+fn offer_cleared_on_complete_and_expiry() {
+    let mut w = world();
+    active_permit(&mut w, "p1");
+    offer(&mut w, "p1", "carol", at(9, 0));
+    go(&mut w, &alice(), "p1", Transition::Complete, at(9, 30)).unwrap();
+    assert_eq!(w.book.get(&pid("p1")).unwrap().pending_handover, None);
+    let err = go(
+        &mut w,
+        &carol(),
+        "p1",
+        Transition::AcceptHandover,
+        at(9, 31),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, PermitError::InvalidTransition { .. }),
+        "{err:?}"
+    );
+
+    let mut w = world();
+    active_permit(&mut w, "p2");
+    offer(&mut w, "p2", "carol", at(9, 0));
+    w.book.tick(&mut w.site, at(13, 0)).unwrap();
+    let p = w.book.get(&pid("p2")).unwrap();
+    assert_eq!(p.state, PermitState::Expired);
+    assert_eq!(p.pending_handover, None);
+}
+
+#[test]
 fn withdraw_clears_offer() {
     let mut w = world();
     active_permit(&mut w, "p1");

@@ -637,8 +637,52 @@ async fn sr_srv_003_client_cannot_choose_actor_or_time(pool: PgPool) {
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{field}: {resp}");
         assert_eq!(resp["error"], "invalid_input", "{field}");
     }
-    // Nothing was recorded by the refused requests: the next event is seq 5
-    // (1 site created + 3 role grants).
+    // Nested extra keys are refused too (shapes and transitions do not deny
+    // unknown fields themselves; the server boundary does).
+    w.post(
+        "alice",
+        "/api/sites/demo/permits",
+        &json!({
+            "permit": "P1",
+            "permit_type": "facility-maintenance/hot-work",
+            "holder": w.actor("alice"),
+            "volume": boxed([55.0, 0.0, 4.0], [58.0, 5.0, 8.0]),
+            "window": window(8, 12),
+        }),
+    )
+    .await;
+    let mut volume_actor = hot_work_check();
+    volume_actor["volume"]["actor"] = json!(w.actor("root"));
+    let mut window_now = hot_work_check();
+    window_now["window"]["now"] = json!(at(23, 0));
+    let mut corner_now = hot_work_check();
+    corner_now["volume"]["min"]["now"] = json!(at(23, 0));
+    for (uri, body, path) in [
+        (
+            "/api/sites/demo/permits/P1/transitions",
+            json!({"transition": {"name": "issue", "now": at(23, 0)}}),
+            "transition.now",
+        ),
+        (
+            "/api/sites/demo/permits/P1/transitions",
+            json!({"transition": {"name": "request", "actor": w.actor("root")}}),
+            "transition.actor",
+        ),
+        ("/api/sites/demo/checks", volume_actor, "volume.actor"),
+        ("/api/sites/demo/checks", window_now, "window.now"),
+        ("/api/sites/demo/checks", corner_now, "volume.min.now"),
+    ] {
+        let (status, resp) = w.post("alice", uri, &body).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{path}: {resp}");
+        assert_eq!(resp["error"], "invalid_input", "{path}");
+        assert!(
+            resp["message"].as_str().unwrap().contains(path),
+            "{path}: {resp}"
+        );
+    }
+    // Only the permit P1 was recorded (seq 5): the next event is seq 6
+
+    // (1 site created + 3 role grants + P1).
     let mut sub_micro = at(7, 30);
     sub_micro += chrono::TimeDelta::nanoseconds(1_234_567);
     w.clock.set(sub_micro);
@@ -646,7 +690,7 @@ async fn sr_srv_003_client_cannot_choose_actor_or_time(pool: PgPool) {
         .post("alice", "/api/sites/demo/checks", &hot_work_check())
         .await;
     assert_eq!(status, StatusCode::CREATED, "{resp}");
-    assert_eq!(resp["seq"], 5);
+    assert_eq!(resp["seq"], 6);
     let event = &resp["event"];
     assert_eq!(event["kind"], "check_recorded");
     assert_eq!(event["by"], json!(w.actor("alice")));
@@ -739,17 +783,18 @@ async fn forbidden_actions_recorded(pool: PgPool) {
     let w = world(pool, ActorConfig::default()).await;
     w.site("demo").await;
 
+    // Alice is a member (requester) without the site-admin role.
     let (status, resp) = w
         .post(
-            "mallory",
+            "alice",
             "/api/sites/demo/roles",
-            &json!({"actor": w.actor("mallory"), "role": "site-admin"}),
+            &json!({"actor": w.actor("alice"), "role": "site-admin"}),
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{resp}");
     assert_eq!(resp["seq"], 5);
     assert_eq!(resp["event"]["kind"], "role_granted");
-    assert_eq!(resp["event"]["by"], json!(w.actor("mallory")));
+    assert_eq!(resp["event"]["by"], json!(w.actor("alice")));
     assert_eq!(
         resp["event"]["outcome"],
         json!({"result": "error", "error": "Forbidden"})
@@ -1224,4 +1269,69 @@ async fn site_list_only_my_sites(pool: PgPool) {
     assert_eq!(nobody, json!([]));
     let (status, _) = send(&w.app, get("/api/sites", None)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn non_member_commands_404(pool: PgPool) {
+    let w = world(pool, ActorConfig::default()).await;
+    w.site("demo").await;
+    let unknown = w
+        .post("mallory", "/api/sites/nowhere/checks", &hot_work_check())
+        .await;
+    assert_eq!(unknown.0, StatusCode::NOT_FOUND);
+
+    // Mallory holds no role at demo: every command looks like an unknown
+    // site, and nothing is appended.
+    let posts = [
+        ("/api/sites/demo/checks", hot_work_check()),
+        (
+            "/api/sites/demo/permits",
+            json!({
+                "permit": "P1",
+                "permit_type": "facility-maintenance/hot-work",
+                "holder": w.actor("mallory"),
+                "volume": boxed([55.0, 0.0, 4.0], [58.0, 5.0, 8.0]),
+                "window": window(8, 12),
+            }),
+        ),
+        (
+            "/api/sites/demo/permits/P1/transitions",
+            json!({"transition": {"name": "request"}}),
+        ),
+        (
+            "/api/sites/demo/permits/P1/controls",
+            json!({"control": "fire-watch"}),
+        ),
+        (
+            "/api/sites/demo/areas",
+            json!({
+                "area": "A1",
+                "label": "x",
+                "volume": boxed([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]),
+                "window": window(7, 9),
+            }),
+        ),
+        (
+            "/api/sites/demo/roles",
+            json!({"actor": w.actor("mallory"), "role": "site-admin"}),
+        ),
+        ("/api/sites/demo/packs/activate", json!({"packs": [w.pin]})),
+    ];
+    for (uri, body) in posts {
+        let resp = w.post("mallory", uri, &body).await;
+        assert_eq!(resp, unknown, "{uri}");
+    }
+    for uri in [
+        "/api/sites/demo/areas/A1".to_string(),
+        format!("/api/sites/demo/roles/{}/issuer", w.actor("ivan")),
+    ] {
+        let resp = w.delete("mallory", &uri).await;
+        assert_eq!(resp, unknown, "{uri}");
+    }
+    // Nothing was appended: alice's next check is seq 5.
+    let (status, resp) = w
+        .post("alice", "/api/sites/demo/checks", &hot_work_check())
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{resp}");
+    assert_eq!(resp["seq"], 5);
 }

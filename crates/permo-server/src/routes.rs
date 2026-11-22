@@ -14,8 +14,8 @@ use permo_core::{ActivityId, ActorId, Clock, PermitId, RoleId, SiteId, SystemClo
 use permo_events::dto::DecisionDto;
 use permo_events::{Command, SITE_ADMIN, decode};
 use permo_store::{Principal, Store};
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::timeout::TimeoutLayer;
@@ -54,6 +54,85 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for ApiJson<T> {
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
         let Json(value) = Json::<T>::from_request(req, state).await?;
         Ok(ApiJson(value))
+    }
+}
+
+/// A JSON body checked strictly at every depth: after deserializing `T`,
+/// `T` is serialized again and every key of the input must exist there
+/// (an absent input key is fine only where the re-serialized value is
+/// `null`), with the same shape and equal numbers (compared as `f64`;
+/// strings may be normalized). Nested domain
+/// types (shapes, transitions) do not all deny unknown fields and their
+/// serde must not change (canonical encodings), so the boundary does it:
+/// an extra `now` or `actor` anywhere in a body is `422 invalid_input`
+/// naming its JSON path.
+pub struct StrictJson<T>(pub T);
+
+impl<T: DeserializeOwned + Serialize, S: Send + Sync> FromRequest<S> for StrictJson<T> {
+    type Rejection = ApiError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let Json(input) = Json::<Value>::from_request(req, state).await?;
+        let value: T = serde_path_to_error::deserialize(&input)
+            .map_err(|e| ApiError::InvalidInput(format!("`{}`: {}", e.path(), e.inner())))?;
+        let echoed = serde_json::to_value(&value)
+            .map_err(|e| ApiError::Internal(format!("request re-serialization: {e}")))?;
+        if let Some(path) = strict_mismatch(&input, &echoed, "") {
+            return Err(ApiError::InvalidInput(format!(
+                "unknown or unexpected field `{path}`"
+            )));
+        }
+        Ok(StrictJson(value))
+    }
+}
+
+/// The first JSON path where `input` says something `echoed` (the parsed
+/// body serialized again) does not.
+fn strict_mismatch(input: &Value, echoed: &Value, path: &str) -> Option<String> {
+    let at = |key: &str| {
+        if path.is_empty() {
+            key.to_string()
+        } else {
+            format!("{path}.{key}")
+        }
+    };
+    let here = || {
+        if path.is_empty() {
+            "<body>".to_string()
+        } else {
+            path.to_string()
+        }
+    };
+    match (input, echoed) {
+        (Value::Object(i), Value::Object(e)) => {
+            for (key, iv) in i {
+                match e.get(key) {
+                    None => return Some(at(key)),
+                    Some(ev) => {
+                        if let Some(p) = strict_mismatch(iv, ev, &at(key)) {
+                            return Some(p);
+                        }
+                    }
+                }
+            }
+            e.iter()
+                .find(|(key, ev)| !i.contains_key(*key) && !ev.is_null())
+                .map(|(key, _)| at(key))
+        }
+        (Value::Array(i), Value::Array(e)) => {
+            if i.len() != e.len() {
+                return Some(here());
+            }
+            i.iter()
+                .zip(e)
+                .enumerate()
+                .find_map(|(n, (iv, ev))| strict_mismatch(iv, ev, &format!("{path}[{n}]")))
+        }
+        (Value::Number(i), Value::Number(e)) => (i.as_f64() != e.as_f64()).then(here),
+        // Strings may be normalized by the round trip (e.g. `+00:00` and
+        // `Z` timestamps) without losing anything the client said.
+        (Value::String(_), Value::String(_)) => None,
+        (i, e) => (i != e).then(here),
     }
 }
 
@@ -132,7 +211,7 @@ async fn not_found() -> ApiError {
     ApiError::NotFound
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct TokenRequest {
     username: String,
@@ -142,7 +221,7 @@ struct TokenRequest {
 
 async fn issue_token(
     State(state): State<AppState>,
-    ApiJson(req): ApiJson<TokenRequest>,
+    StrictJson(req): StrictJson<TokenRequest>,
 ) -> Result<Response, ApiError> {
     let principal = state
         .store
@@ -172,7 +251,7 @@ async fn whoami(Authenticated(principal): Authenticated) -> Json<Value> {
 async fn create_site(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
-    ApiJson(req): ApiJson<CreateSiteRequest>,
+    StrictJson(req): StrictJson<CreateSiteRequest>,
 ) -> Result<Response, ApiError> {
     if !req.admins.contains(&principal.actor) {
         return Err(ApiError::Forbidden);
@@ -199,6 +278,12 @@ async fn execute(
     principal: Principal,
     command: Command,
 ) -> Result<Response, ApiError> {
+    // Members only (any role, including site-admin): an outsider cannot
+    // tell the site exists, read decisions or append events. A member
+    // lacking the command's role still reaches it and is recorded
+    // `Forbidden`. A role revoked between this check and execution is
+    // still enforced by the site state itself.
+    readable(state, site, &principal).await?;
     let handle = state.registry.get(site).await?;
     let recorded = handle.execute(Some(principal.actor), command).await?;
     Ok((StatusCode::CREATED, Json(recorded_view(&recorded)?)).into_response())
@@ -208,7 +293,7 @@ async fn create_permit(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
     Path(site): Path<SiteId>,
-    ApiJson(req): ApiJson<CreatePermitRequest>,
+    StrictJson(req): StrictJson<CreatePermitRequest>,
 ) -> Result<Response, ApiError> {
     execute(&state, &site, principal, req.into_command()?).await
 }
@@ -217,7 +302,7 @@ async fn transition_permit(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
     Path((site, permit)): Path<(SiteId, PermitId)>,
-    ApiJson(req): ApiJson<TransitionRequest>,
+    StrictJson(req): StrictJson<TransitionRequest>,
 ) -> Result<Response, ApiError> {
     execute(&state, &site, principal, req.into_command(permit)).await
 }
@@ -226,7 +311,7 @@ async fn confirm_control(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
     Path((site, permit)): Path<(SiteId, PermitId)>,
-    ApiJson(req): ApiJson<ConfirmControlRequest>,
+    StrictJson(req): StrictJson<ConfirmControlRequest>,
 ) -> Result<Response, ApiError> {
     execute(&state, &site, principal, req.into_command(permit)).await
 }
@@ -235,7 +320,7 @@ async fn close_area(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
     Path(site): Path<SiteId>,
-    ApiJson(req): ApiJson<CloseAreaRequest>,
+    StrictJson(req): StrictJson<CloseAreaRequest>,
 ) -> Result<Response, ApiError> {
     execute(&state, &site, principal, req.into_command()?).await
 }
@@ -252,7 +337,7 @@ async fn grant_role(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
     Path(site): Path<SiteId>,
-    ApiJson(req): ApiJson<GrantRoleRequest>,
+    StrictJson(req): StrictJson<GrantRoleRequest>,
 ) -> Result<Response, ApiError> {
     execute(&state, &site, principal, req.into_command()).await
 }
@@ -275,7 +360,7 @@ async fn activate_packs(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
     Path(site): Path<SiteId>,
-    ApiJson(req): ApiJson<ActivatePacksRequest>,
+    StrictJson(req): StrictJson<ActivatePacksRequest>,
 ) -> Result<Response, ApiError> {
     execute(&state, &site, principal, req.into_command()).await
 }
@@ -284,7 +369,7 @@ async fn check(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
     Path(site): Path<SiteId>,
-    ApiJson(req): ApiJson<CheckRequest>,
+    StrictJson(req): StrictJson<CheckRequest>,
 ) -> Result<Response, ApiError> {
     execute(&state, &site, principal, req.into_command()?).await
 }
@@ -590,4 +675,59 @@ async fn shutdown_signal() {
         () = terminate => {}
     }
     tracing::info!("shutdown signal received");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strict_mismatch;
+    use serde_json::json;
+
+    #[test]
+    fn strict_mismatch_paths() {
+        let echoed = json!({"a": {"b": 0.0, "c": null}, "l": [{"x": 1}]});
+        // `0` and `0.0` are the same number; an absent key that echoes as
+        // `null` is fine.
+        assert_eq!(
+            strict_mismatch(&json!({"a": {"b": 0}, "l": [{"x": 1.0}]}), &echoed, ""),
+            None
+        );
+        assert_eq!(
+            strict_mismatch(
+                &json!({"a": {"b": 0, "now": 1}, "l": [{"x": 1}]}),
+                &echoed,
+                ""
+            ),
+            Some("a.now".into())
+        );
+        assert_eq!(
+            strict_mismatch(
+                &json!({"a": {"b": 0}, "l": [{"x": 1, "actor": "r"}]}),
+                &echoed,
+                ""
+            ),
+            Some("l[0].actor".into())
+        );
+        assert_eq!(
+            strict_mismatch(&json!({"a": {"b": 2}, "l": [{"x": 1}]}), &echoed, ""),
+            Some("a.b".into())
+        );
+        assert_eq!(
+            strict_mismatch(&json!({"a": {"b": 0}, "l": []}), &echoed, ""),
+            Some("l".into())
+        );
+        // Strings are not compared (normalization), but types are.
+        assert_eq!(
+            strict_mismatch(&json!({"s": "+00:00"}), &json!({"s": "Z"}), ""),
+            None
+        );
+        assert_eq!(
+            strict_mismatch(&json!({"s": "1"}), &json!({"s": 1}), ""),
+            Some("s".into())
+        );
+        // A non-null value the input never gave (a serde default) is refused.
+        assert_eq!(
+            strict_mismatch(&json!({"a": {}, "l": [{"x": 1}]}), &echoed, ""),
+            Some("a.b".into())
+        );
+    }
 }

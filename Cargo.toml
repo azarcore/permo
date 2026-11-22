@@ -19,6 +19,7 @@ clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 proptest = "1"
 serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_path_to_error = "0.1"
 sha2 = "0.10"
 hex = "0.4"
 sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls", "migrate", "macros", "chrono"] }

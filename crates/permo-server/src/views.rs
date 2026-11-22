@@ -21,7 +21,7 @@ use crate::actor::Recorded;
 use crate::error::ApiError;
 
 /// `POST /api/sites`. The caller must be one of `admins`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateSiteRequest {
     pub site: SiteId,
@@ -32,7 +32,7 @@ pub struct CreateSiteRequest {
 }
 
 /// `POST /api/sites/{site}/permits`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreatePermitRequest {
     pub permit: PermitId,
@@ -55,7 +55,7 @@ impl CreatePermitRequest {
 }
 
 /// `POST /api/sites/{site}/permits/{permit}/transitions`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct TransitionRequest {
     pub transition: TransitionDto,
@@ -71,7 +71,7 @@ impl TransitionRequest {
 }
 
 /// `POST /api/sites/{site}/permits/{permit}/controls`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfirmControlRequest {
     pub control: ControlKindId,
@@ -87,7 +87,7 @@ impl ConfirmControlRequest {
 }
 
 /// `POST /api/sites/{site}/areas`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CloseAreaRequest {
     pub area: ActivityId,
@@ -108,7 +108,7 @@ impl CloseAreaRequest {
 }
 
 /// `POST /api/sites/{site}/roles`. `actor` is the grantee, never the caller.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GrantRoleRequest {
     pub actor: ActorId,
@@ -125,7 +125,7 @@ impl GrantRoleRequest {
 }
 
 /// `POST /api/sites/{site}/packs/activate`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActivatePacksRequest {
     pub packs: Vec<PackPin>,
@@ -138,7 +138,7 @@ impl ActivatePacksRequest {
 }
 
 /// `POST /api/sites/{site}/checks`: an explicit, recorded check.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckRequest {
     pub work_type: WorkTypeId,

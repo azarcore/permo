@@ -24,6 +24,8 @@ export const keys = {
   statements: (site: string) => ["statements", site] as const,
   permits: (site: string) => ["permits", site] as const,
   permit: (site: string, permit: string) => ["permits", site, permit] as const,
+  /** Under `permit(site, permit)`, so whatever refreshes the permit refreshes it too. */
+  permitHistory: (site: string, permit: string) => ["permits", site, permit, "history"] as const,
   /** Without `params`: every verdict map of the site (for invalidation). */
   verdictMap: (site: string, params?: VerdictMapParams) =>
     params === undefined

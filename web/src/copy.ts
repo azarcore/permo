@@ -60,6 +60,71 @@ export function stateLabel(state: string): string {
   return STATE_LABELS[state] ?? state.replace(/[-_]+/g, " ");
 }
 
+/** Every permit state (`permo_events::state_name`), in lifecycle order. */
+export const PERMIT_STATES = [
+  "draft",
+  "requested",
+  "approved",
+  "approved_blocked",
+  "active",
+  "active_overridden",
+  "suspended",
+  "suspended_system",
+  "awaiting_close",
+  "expired",
+  "closed",
+  "rejected",
+  "cancelled",
+] as const;
+
+/** Permit states as a label on their own (lists, detail). */
+const STATE_NAMES: Record<string, string> = {
+  draft: "Draft",
+  requested: "Requested",
+  approved: "Approved",
+  approved_blocked: "Approved, blocked by the safety check",
+  active: "Active",
+  active_overridden: "Active under emergency override",
+  suspended: "Suspended",
+  suspended_system: "Suspended by the system",
+  awaiting_close: "Awaiting close",
+  expired: "Expired",
+  closed: "Closed",
+  rejected: "Rejected",
+  cancelled: "Cancelled",
+};
+
+/** "awaiting_close" → "Awaiting close"; an unknown state, spaced out. */
+export function stateName(state: string): string {
+  return STATE_NAMES[state] ?? state.replace(/[-_]+/g, " ");
+}
+
+/** Permit transitions as button labels. */
+const TRANSITION_BUTTONS: Record<string, string> = {
+  request: "Request",
+  approve: "Approve",
+  reject: "Reject",
+  issue: "Issue",
+  suspend: "Suspend",
+  resume: "Resume",
+  complete: "Complete work",
+  close: "Close permit",
+  cancel: "Cancel permit",
+  handover: "Hand over",
+  accept_handover: "Accept handover",
+  withdraw_handover: "Withdraw handover",
+};
+
+/** "accept_handover" → "Accept handover"; an unknown transition, spaced out. */
+export function transitionButton(name: string): string {
+  return TRANSITION_BUTTONS[name] ?? name.replace(/[-_]+/g, " ");
+}
+
+/** "core/hot-work" → "hot work" (the id part after the pack, spaced out). */
+export function localName(id: string): string {
+  return (id.split("/").pop() ?? id).replace(/[-_]+/g, " ");
+}
+
 export const copy = {
   appName: "Permo",
 
@@ -252,6 +317,127 @@ export const copy = {
       ReauthenticationStale: "Sign promptly after entering your password.",
       SignatureRequired: "Ask a site admin to check the packs.",
     } as Record<string, string>,
+  },
+
+  permits: {
+    title: "Permits",
+    intro: "Permits of this site, as the server holds them now.",
+    loading: "Loading permits…",
+    show: "Show",
+    open: "Open",
+    closed: "Closed",
+    all: "All",
+    none: "No permits here.",
+    listLabel: "Permits",
+    colId: "Permit",
+    colType: "Type",
+    colHolder: "Holder",
+    colState: "State",
+    newPermit: "New permit",
+    hideNew: "Hide the form",
+    back: "All permits",
+    loadingPermit: "Loading the permit…",
+    details: "Details",
+    permitType: "Permit type",
+    workType: "Work type",
+    holder: "Holder",
+    state: "State",
+    approved: "Approved",
+    yes: "Yes",
+    no: "No",
+    window: "Window",
+    windowRange: (start: string, end: string) => `${start} to ${end}`,
+    openEnded: "open-ended",
+    volume: "Volume",
+    controls: "Controls",
+    noControls: "No controls recorded.",
+    confirmedBy: "Confirmed by",
+    notConfirmed: "Not confirmed",
+    validUntil: (when: string) => `valid until ${when}`,
+    lastDecision: "Last decision",
+    noDecision: "The safety engine has not decided on this permit yet.",
+    overrideTitle: "Emergency override",
+    overrideBy: "By",
+    overrideCategory: "Category",
+    overrideReason: "Reason",
+    overrideExpires: "Expires",
+    overrideFrom: (state: string) => `When it ends, the permit returns to ${stateLabel(state)}.`,
+    handoverTitle: "Pending handover",
+    handoverText: "Offered to",
+    handoverBy: "by",
+    handoverAt: "at",
+    actions: "Actions",
+    noActions: "No actions are open to you on this permit now.",
+    actionsHint: "The server decides each action when it is signed; the recorded outcome is shown.",
+    confirmControl: (kind: string) => `Confirm ${kind}`,
+    suspendReason: "Reason for suspending",
+    reasonRequired: "Give a reason.",
+    handoverTo: "Hand over to",
+    chooseMember: "Choose a member",
+    memberRequired: "Choose who to hand the permit to.",
+    noOtherMembers: "There is no other member to hand this permit to.",
+    continueToSign: "Continue to sign",
+    cancel: "Cancel",
+    lastOutcome: "Last action",
+    history: "History",
+    historyLoading: "Loading the history…",
+    historyEmpty: "No events yet.",
+    historyBy: "by",
+    historyNote: "From the site log. For reading only: the permit above is the server's current view.",
+  },
+
+  history: {
+    created: "Created",
+    transition: (name: string) => actionLabel(name).replace(/^./, (c) => c.toUpperCase()),
+    handoverTo: "to",
+    reason: "Reason:",
+    control: (kind: string) => `Confirmed control ${kind}`,
+    overridden: (category: string, minutes: number) =>
+      `Emergency override (${category}, ${minutes} min)`,
+    ticked: "Changed by the site clock",
+    recheck: (kind: string) => `Re-checked by the safety engine after: ${kind.replace(/_/g, " ")}`,
+  },
+
+  create: {
+    title: "New permit",
+    intro: "Creating a permit is recorded in the site log. It is not signed.",
+    permitType: "Permit type",
+    noPermitTypes: "The site's rule packs define no permit types.",
+    permitId: "Permit id",
+    permitIdHint: "Suggested from the permit type. You can change it.",
+    holder: "Holder",
+    self: "(you)",
+    start: "Start",
+    end: "End",
+    maxDuration: (hours: number) => `At most ${hours} hours after the start.`,
+    tooLong: (hours: number) => `The window may be at most ${hours} hours long for this permit type.`,
+    endBeforeStart: "The end must be after the start.",
+    missingTime: "Enter a start and an end.",
+    missingId: "Enter a permit id.",
+    missingHolder: "Choose a holder.",
+    missingVolume: "Choose a space or enter a box.",
+    submit: "Create permit",
+    submitting: "Creating…",
+    openPermit: (id: string) => `Open ${id}`,
+  },
+
+  volume: {
+    legend: "Volume",
+    fromSpace: "A space",
+    numericBox: "Numeric box",
+    space: "Space",
+    chooseSpace: "Choose a space",
+    loading: "Loading spaces…",
+    min: (axis: string) => `Min ${axis}`,
+    max: (axis: string) => `Max ${axis}`,
+    boxHint: "Metres, z up. Each max must be greater than its min.",
+    boxInvalid: "Enter a number in every box field, each max greater than its min.",
+    describeBox: (min: string, max: string) => `Box from ${min} to ${max}`,
+    describeOther: (type: string) => `A ${type} shape`,
+  },
+
+  people: {
+    you: "you",
   },
 
   placeholder: {

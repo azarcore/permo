@@ -1,0 +1,511 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it } from "vitest";
+
+import { TOKEN_KEY } from "../api/auth";
+import { PERMIT_STATES, stateName } from "../copy";
+import { json, mockFetch, on, renderApp, type Route, type SeenRequest } from "../test/harness";
+
+const TICKET = "ticket-1";
+const PASSWORD = "test-only password";
+
+const box = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => ({
+  type: "box",
+  min: { x: x0, y: y0, z: z0 },
+  max: { x: x1, y: y1, z: z1 },
+});
+
+const PLANT_SHAPE = box(0, 0, 4, 10, 10, 8);
+
+const model = {
+  site: "s1",
+  name: "Demo building",
+  seq: 3,
+  spaces: [
+    { id: "L2", name: "Level 2", parent: null, level: true, tags: [], shape: box(0, 0, 4, 60, 30, 8) },
+    { id: "L2-plant", name: "Level 2 plant room", parent: "L2", level: false, tags: [], shape: PLANT_SHAPE },
+  ],
+};
+
+const catalog = {
+  seq: 3,
+  work_types: [{ id: "core/hot-work", name: "Hot work" }],
+  permit_types: [
+    {
+      id: "core/hot-work",
+      work_type: "core/hot-work",
+      max_duration_hours: 8,
+      approvals: { request: ["requester"], approve: ["area-authority"], issue: ["issuer"] },
+    },
+  ],
+  controls: [{ kind: "fire-watch", confirm_role: "fire-watch", valid_for_minutes: 60 }],
+  override: null,
+};
+
+const members = [
+  { actor: "u-alice", name: "Alice", roles: ["requester"] },
+  { actor: "u-bob", name: "Bob", roles: ["area-authority"] },
+  { actor: "0f3c9a7e-55aa-4b1e-9d1c-123456789abc", name: null, roles: ["issuer"] },
+];
+
+const statement = (action: string, hash: string) => ({
+  id: `${action}-stmt`,
+  action,
+  version: 1,
+  text: `Statement text for ${action}.`,
+  hash,
+  pack: "core",
+});
+const HASH = {
+  approve: "a".repeat(64),
+  suspend: "b".repeat(64),
+  handover: "c".repeat(64),
+  confirm_control: "d".repeat(64),
+};
+const statements = Object.entries(HASH).map(([action, hash]) => statement(action, hash));
+
+function permitView(extra: Record<string, unknown> = {}) {
+  return {
+    id: "HOT-1",
+    permit_type: "core/hot-work",
+    work_type: "core/hot-work",
+    holder: "u-alice",
+    state: "requested",
+    approved: false,
+    volume: PLANT_SHAPE,
+    window: { start: "2026-11-23T08:00:00Z", end: "2026-11-23T16:00:00Z" },
+    controls: [],
+    last_decision: null,
+    override: null,
+    pending_handover: null,
+    allowed_transitions: [],
+    can_override: false,
+    can_confirm: [],
+    ...extra,
+  };
+}
+
+/** The permit the fake server answers with (tests change it). */
+let current: ReturnType<typeof permitView>;
+
+function siteRoutes(): Route[] {
+  return [
+    on("GET", "/api/whoami", () => json(200, { actor: "u-alice", account: "acc-1" })),
+    on("GET", "/api/sites", () => json(200, [{ site: "s1", roles_of_caller: ["requester"] }])),
+    on("GET", "/api/sites/s1", () =>
+      json(200, { site: "s1", seq: 3, packs: [], roles_of_caller: ["requester"] }),
+    ),
+    on("GET", "/api/sites/s1/model", () => json(200, model)),
+    on("GET", "/api/sites/s1/catalog", () => json(200, catalog)),
+    on("GET", "/api/sites/s1/members", () => json(200, members)),
+    on("GET", "/api/sites/s1/statements", () => json(200, statements)),
+    on("GET", "/api/sites/s1/permits", () => json(200, [current])),
+    on("GET", "/api/sites/s1/permits/HOT-1", () => json(200, current)),
+    (req) => (req.url.startsWith("/api/sites/s1/events?") ? json(200, []) : undefined),
+    on("POST", "/api/auth/signing-ticket", () =>
+      json(201, { ticket: TICKET, expires_at: "2026-11-23T10:02:00Z" }),
+    ),
+  ];
+}
+
+function recorded(event: Record<string, unknown>) {
+  return { seq: 40, event: { now: "2026-11-23T10:00:00Z", by: "u-alice", ...event } };
+}
+
+function transitioned(transition: unknown, outcome: unknown) {
+  return recorded({
+    kind: "permit_transitioned",
+    permit: "HOT-1",
+    transition,
+    outcome,
+    decision: null,
+    rechecks: [],
+    signature: null,
+  });
+}
+
+async function signDialog(user: ReturnType<typeof userEvent.setup>) {
+  const dialog = await screen.findByRole("dialog");
+  await user.click(await within(dialog).findByRole("checkbox", { name: "I have read this statement" }));
+  await user.click(within(dialog).getByRole("button", { name: "Continue" }));
+  await user.type(await within(dialog).findByLabelText("Your password"), PASSWORD);
+  await user.click(within(dialog).getByRole("button", { name: "Sign" }));
+  return dialog;
+}
+
+const posts = (seen: SeenRequest[], url: string) =>
+  seen.filter((r) => r.method === "POST" && r.url === url);
+const permitGets = (seen: SeenRequest[]) =>
+  seen.filter((r) => r.method === "GET" && r.url === "/api/sites/s1/permits/HOT-1");
+
+async function openDetail() {
+  renderApp("/sites/s1/permits/HOT-1");
+  return screen.findByRole("heading", { level: 1, name: /HOT-1/ });
+}
+
+beforeEach(() => {
+  sessionStorage.setItem(TOKEN_KEY, "tok");
+  current = permitView();
+});
+
+describe("permits", () => {
+  it("permit_states_have_labels", () => {
+    // Every state of permo_events::state_name (dto.rs).
+    expect([...PERMIT_STATES].sort()).toEqual(
+      [
+        "draft",
+        "requested",
+        "approved",
+        "approved_blocked",
+        "active",
+        "active_overridden",
+        "suspended",
+        "suspended_system",
+        "awaiting_close",
+        "expired",
+        "closed",
+        "rejected",
+        "cancelled",
+      ].sort(),
+    );
+    const labels = PERMIT_STATES.map(stateName);
+    for (const [i, label] of labels.entries()) {
+      expect(label).not.toBe(PERMIT_STATES[i]);
+      expect(label).toMatch(/^[A-Z]/);
+    }
+    expect(new Set(labels).size).toBe(PERMIT_STATES.length);
+  });
+
+  it("list_shows_permits_with_state_and_holder_name", async () => {
+    current = permitView({ state: "approved_blocked" });
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/permits");
+    const row = (await screen.findByRole("link", { name: "HOT-1" })).closest("tr");
+    expect(row).not.toBeNull();
+    const cells = within(row as HTMLElement);
+    expect(await cells.findByText("Alice")).toBeInTheDocument();
+    expect(cells.getByText(stateName("approved_blocked"))).toBeInTheDocument();
+    // An open permit is not listed under "Closed".
+    await userEvent.setup().click(screen.getByRole("radio", { name: "Closed" }));
+    expect(screen.queryByRole("link", { name: "HOT-1" })).toBeNull();
+    expect(screen.getByText("No permits here.")).toBeInTheDocument();
+  });
+
+  it("actions_come_only_from_allowed_transitions", async () => {
+    current = permitView({ allowed_transitions: ["approve", "reject"] });
+    mockFetch(...siteRoutes());
+    await openDetail();
+    const actions = await screen.findByRole("region", { name: "Actions" });
+    const buttons = within(actions)
+      .getAllByRole("button")
+      .map((b) => b.textContent);
+    expect(buttons).toEqual(["Approve", "Reject"]);
+  });
+
+  it("no_actions_when_server_allows_none", async () => {
+    mockFetch(...siteRoutes());
+    await openDetail();
+    const actions = await screen.findByRole("region", { name: "Actions" });
+    expect(within(actions).queryAllByRole("button")).toHaveLength(0);
+    expect(within(actions).getByText(/No actions are open to you/)).toBeInTheDocument();
+  });
+
+  it("suspend_requires_reason", async () => {
+    current = permitView({ state: "active", allowed_transitions: ["suspend"] });
+    const { seen } = mockFetch(
+      on("POST", "/api/sites/s1/permits/HOT-1/transitions", (req) =>
+        json(201, transitioned(req.body && (req.body as { transition: unknown }).transition, { result: "state", state: "suspended" })),
+      ),
+      ...siteRoutes(),
+    );
+    const user = userEvent.setup();
+    await openDetail();
+    await user.click(await screen.findByRole("button", { name: "Suspend" }));
+    const reason = screen.getByLabelText("Reason for suspending");
+    await user.click(screen.getByRole("button", { name: "Continue to sign" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText("Give a reason.")).toBeInTheDocument();
+
+    await user.type(reason, "Gas alarm in the plant room");
+    await user.click(screen.getByRole("button", { name: "Continue to sign" }));
+    const dialog = await signDialog(user);
+    expect(dialog).toHaveAccessibleName("Sign: suspend permit");
+    await within(dialog).findByText(/The permit is now suspended/);
+    const sent = posts(seen, "/api/sites/s1/permits/HOT-1/transitions");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.body).toEqual({
+      transition: { name: "suspend", reason: "Gas alarm in the plant room" },
+      signing_ticket: TICKET,
+      statement_hash: HASH.suspend,
+    });
+  });
+
+  it("handover_lists_members_except_holder", async () => {
+    current = permitView({ state: "active", allowed_transitions: ["handover"] });
+    const { seen } = mockFetch(
+      on("POST", "/api/sites/s1/permits/HOT-1/transitions", () =>
+        json(201, transitioned({ name: "handover", to: "u-bob" }, { result: "ok" })),
+      ),
+      ...siteRoutes(),
+    );
+    const user = userEvent.setup();
+    await openDetail();
+    await user.click(await screen.findByRole("button", { name: "Hand over" }));
+    const select = await screen.findByLabelText("Hand over to");
+    await waitFor(() => expect(within(select).getAllByRole("option").length).toBeGreaterThan(1));
+    const options = within(select)
+      .getAllByRole("option")
+      .map((o) => o.textContent);
+    // The holder (Alice) is not offered; a member without a name shows a short id.
+    expect(options).toEqual(["Choose a member", "Bob", "0f3c9a7e…"]);
+
+    await user.selectOptions(select, "u-bob");
+    await user.click(screen.getByRole("button", { name: "Continue to sign" }));
+    const dialog = await signDialog(user);
+    expect(dialog).toHaveAccessibleName("Sign: hand over permit");
+    await within(dialog).findByRole("heading", { name: "Done" });
+    expect(posts(seen, "/api/sites/s1/permits/HOT-1/transitions")[0]?.body).toEqual({
+      transition: { name: "handover", to: "u-bob" },
+      signing_ticket: TICKET,
+      statement_hash: HASH.handover,
+    });
+  });
+
+  it("confirm_control_uses_confirm_control_statement", async () => {
+    current = permitView({ state: "approved", approved: true, can_confirm: ["fire-watch"] });
+    const { seen } = mockFetch(
+      on("POST", "/api/sites/s1/permits/HOT-1/controls", () =>
+        json(
+          201,
+          recorded({ kind: "control_confirmed", permit: "HOT-1", control: "fire-watch", outcome: { result: "ok" }, signature: null }),
+        ),
+      ),
+      ...siteRoutes(),
+    );
+    const user = userEvent.setup();
+    await openDetail();
+    await user.click(await screen.findByRole("button", { name: "Confirm fire-watch" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveAccessibleName("Sign: confirm control");
+    expect(await within(dialog).findByText("Statement text for confirm_control.")).toBeInTheDocument();
+    await signDialog(user);
+    await within(dialog).findByRole("heading", { name: "Done" });
+    const sent = posts(seen, "/api/sites/s1/permits/HOT-1/controls");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.body).toEqual({
+      control: "fire-watch",
+      signing_ticket: TICKET,
+      statement_hash: HASH.confirm_control,
+    });
+    expect(posts(seen, "/api/sites/s1/permits/HOT-1/transitions")).toHaveLength(0);
+  });
+
+  it("concurrent_transition_shows_refusal_and_refreshes", async () => {
+    current = permitView({ allowed_transitions: ["approve"] });
+    const { seen } = mockFetch(
+      on("POST", "/api/sites/s1/permits/HOT-1/transitions", () => {
+        // Someone else rejected it first.
+        current = permitView({ state: "rejected", allowed_transitions: [] });
+        return json(201, transitioned({ name: "approve" }, { result: "error", error: "InvalidTransition" }));
+      }),
+      ...siteRoutes(),
+    );
+    const user = userEvent.setup();
+    await openDetail();
+    await user.click(await screen.findByRole("button", { name: "Approve" }));
+    const before = permitGets(seen).length;
+    const dialog = await signDialog(user);
+    expect(
+      await within(dialog).findByText("This step is not allowed in the permit's current state."),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText("The permit is requested.")).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+
+    await waitFor(() => expect(permitGets(seen).length).toBeGreaterThan(before));
+    const facts = await screen.findByRole("region", { name: "Details" });
+    expect(await within(facts).findByText(stateName("rejected"))).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+  });
+
+  it("forbidden_refusal_names_roles_from_catalog", async () => {
+    current = permitView({ allowed_transitions: ["approve"] });
+    mockFetch(
+      on("POST", "/api/sites/s1/permits/HOT-1/transitions", () =>
+        json(201, transitioned({ name: "approve" }, { result: "error", error: "Forbidden" })),
+      ),
+      ...siteRoutes(),
+    );
+    const user = userEvent.setup();
+    await openDetail();
+    await user.click(await screen.findByRole("button", { name: "Approve" }));
+    const dialog = await signDialog(user);
+    expect(await within(dialog).findByText("Needed role: area authority.")).toBeInTheDocument();
+  });
+
+  it("create_permit_window_limited_by_permit_type", async () => {
+    const { seen } = mockFetch(
+      on("POST", "/api/sites/s1/permits", () =>
+        json(
+          201,
+          recorded({ kind: "permit_created", permit: "HOT-2", permit_type: "core/hot-work", holder: "u-alice", volume: PLANT_SHAPE, window: { start: "", end: null }, outcome: { result: "ok" } }),
+        ),
+      ),
+      ...siteRoutes(),
+    );
+    const user = userEvent.setup();
+    renderApp("/sites/s1/permits");
+    await user.click(await screen.findByRole("button", { name: "New permit" }));
+    const form = await screen.findByRole("form", { name: "New permit" });
+    await user.selectOptions(await within(form).findByLabelText("Space"), "L2-plant");
+
+    const start = within(form).getByLabelText("Start");
+    const end = within(form).getByLabelText("End");
+    fireEvent.change(start, { target: { value: "2026-11-24T08:00" } });
+    expect(end).toHaveAttribute("max", "2026-11-24T16:00");
+    fireEvent.change(end, { target: { value: "2026-11-24T17:00" } });
+    await user.click(within(form).getByRole("button", { name: "Create permit" }));
+    expect(await within(form).findByText(/at most 8 hours/)).toBeInTheDocument();
+    expect(posts(seen, "/api/sites/s1/permits")).toHaveLength(0);
+
+    fireEvent.change(end, { target: { value: "2026-11-24T16:00" } });
+    await user.click(within(form).getByRole("button", { name: "Create permit" }));
+    await waitFor(() => expect(posts(seen, "/api/sites/s1/permits")).toHaveLength(1));
+    const body = posts(seen, "/api/sites/s1/permits")[0]?.body as { window: { start: string; end: string } };
+    expect(Date.parse(body.window.end) - Date.parse(body.window.start)).toBe(8 * 3600_000);
+    expect(body.window.start).toBe(new Date(2026, 10, 24, 8, 0).toISOString().replace(/\.\d{3}Z$/, "Z"));
+  });
+
+  it("create_permit_from_space_sends_space_shape", async () => {
+    const { seen } = mockFetch(
+      on("POST", "/api/sites/s1/permits", () =>
+        json(
+          201,
+          recorded({ kind: "permit_created", permit: "HOT-2", permit_type: "core/hot-work", holder: "u-alice", volume: PLANT_SHAPE, window: { start: "", end: null }, outcome: { result: "ok" } }),
+        ),
+      ),
+      ...siteRoutes(),
+    );
+    const user = userEvent.setup();
+    renderApp("/sites/s1/permits");
+    await user.click(await screen.findByRole("button", { name: "New permit" }));
+    const form = await screen.findByRole("form", { name: "New permit" });
+    // Suggested from the type and the permits already there; holder defaults to self.
+    await waitFor(() => expect(within(form).getByLabelText("Permit id")).toHaveValue("HOT-2"));
+    await waitFor(() => expect(within(form).getByLabelText("Holder")).toHaveValue("u-alice"));
+    await user.selectOptions(within(form).getByLabelText("Space"), "L2-plant");
+    await user.click(within(form).getByRole("button", { name: "Create permit" }));
+
+    await waitFor(() => expect(posts(seen, "/api/sites/s1/permits")).toHaveLength(1));
+    const body = posts(seen, "/api/sites/s1/permits")[0]?.body as Record<string, unknown>;
+    expect(body.permit).toBe("HOT-2");
+    expect(body.permit_type).toBe("core/hot-work");
+    expect(body.holder).toBe("u-alice");
+    expect(body.volume).toEqual(PLANT_SHAPE);
+    expect(await screen.findByRole("heading", { name: "Done" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open HOT-2" })).toHaveAttribute(
+      "href",
+      "/sites/s1/permits/HOT-2",
+    );
+  });
+
+  it("create_permit_numeric_box", async () => {
+    const { seen } = mockFetch(
+      on("POST", "/api/sites/s1/permits", () =>
+        json(
+          201,
+          recorded({ kind: "permit_created", permit: "HOT-2", permit_type: "core/hot-work", holder: "u-alice", volume: PLANT_SHAPE, window: { start: "", end: null }, outcome: { result: "error", error: "Geometry" } }),
+        ),
+      ),
+      ...siteRoutes(),
+    );
+    const user = userEvent.setup();
+    renderApp("/sites/s1/permits");
+    await user.click(await screen.findByRole("button", { name: "New permit" }));
+    const form = await screen.findByRole("form", { name: "New permit" });
+    await user.click(within(form).getByRole("radio", { name: "Numeric box" }));
+    const values: Record<string, string> = {
+      "Min x": "1", "Min y": "2", "Min z": "0", "Max x": "3", "Max y": "4", "Max z": "2.5",
+    };
+    for (const [label, v] of Object.entries(values)) {
+      await user.type(within(form).getByLabelText(label), v);
+    }
+    await user.click(within(form).getByRole("button", { name: "Create permit" }));
+    await waitFor(() => expect(posts(seen, "/api/sites/s1/permits")).toHaveLength(1));
+    expect((posts(seen, "/api/sites/s1/permits")[0]?.body as { volume: unknown }).volume).toEqual(
+      box(1, 2, 0, 3, 4, 2.5),
+    );
+    // A recorded refusal is shown in plain words.
+    expect(await screen.findByText("The volume is not valid.")).toBeInTheDocument();
+  });
+
+  it("detail_shows_handover_override_and_controls", async () => {
+    current = permitView({
+      state: "active_overridden",
+      approved: true,
+      controls: [
+        { kind: "fire-watch", confirmed_by: "u-bob", valid_until: "2026-11-23T11:00:00Z" },
+        { kind: "gas-test", confirmed_by: null, valid_until: null },
+      ],
+      override: {
+        by: "u-bob",
+        reason: "Leak repair",
+        category: "emergency-repair",
+        signed_at: "2026-11-23T09:00:00Z",
+        expires_at: "2026-11-23T09:30:00Z",
+        from: "approved",
+      },
+      pending_handover: { to: "u-bob", offered_by: "u-alice", offered_at: "2026-11-23T09:10:00Z" },
+      last_decision: {
+        verdict: "red",
+        controls: [],
+        reasons: [{ code: "conflict", source: "core/gas-line", message: "Gas-line work is active.", related: [] }],
+        evaluated_at: "2026-11-23T09:00:00Z",
+        packs: [],
+      },
+    });
+    mockFetch(...siteRoutes());
+    await openDetail();
+    const overrideBox = await screen.findByRole("region", { name: "Emergency override" });
+    expect(within(overrideBox).getByText("Leak repair")).toBeInTheDocument();
+    const handover = screen.getByRole("region", { name: "Pending handover" });
+    expect(await within(handover).findByText("Bob")).toBeInTheDocument();
+    const controls = screen.getByRole("region", { name: "Controls" });
+    expect(within(controls).getByText("gas-test")).toBeInTheDocument();
+    expect(within(controls).getByText("Not confirmed")).toBeInTheDocument();
+    const decision = screen.getByRole("region", { name: "Last decision" });
+    expect(within(decision).getByText("Gas-line work is active.")).toBeInTheDocument();
+  });
+
+  it("history_lists_this_permits_events_from_the_log", async () => {
+    const row = (seq: number, event: Record<string, unknown>) => ({
+      seq,
+      kind: event.kind,
+      recorded_at: `2026-11-23T09:0${seq}:00Z`,
+      hash: "h",
+      event: { now: "2026-11-23T09:00:00Z", ...event },
+    });
+    const log = [
+      row(1, { kind: "permit_created", by: "u-alice", permit: "HOT-1", permit_type: "core/hot-work", holder: "u-alice", volume: PLANT_SHAPE, window: { start: "", end: null }, outcome: { result: "ok" } }),
+      row(2, { kind: "permit_created", by: "u-bob", permit: "GAS-1", permit_type: "core/gas-line", holder: "u-bob", volume: PLANT_SHAPE, window: { start: "", end: null }, outcome: { result: "ok" } }),
+      row(3, { kind: "permit_transitioned", by: "u-bob", permit: "HOT-1", transition: { name: "approve" }, outcome: { result: "error", error: "Forbidden" }, decision: null, rechecks: [], signature: null }),
+      row(4, { kind: "area_closed", by: "u-bob", area: "EVAC-1", label: "Evacuation", volume: PLANT_SHAPE, window: { start: "", end: null }, outcome: { result: "ok" }, rechecks: [{ activity: "HOT-1", decision: { verdict: "red", controls: [], reasons: [], evaluated_at: "", packs: [] } }] }),
+    ];
+    const { seen } = mockFetch(
+      (req) => (req.url.startsWith("/api/sites/s1/events?") ? json(200, log) : undefined),
+      ...siteRoutes(),
+    );
+    await openDetail();
+    const history = await screen.findByRole("region", { name: "History" });
+    const items = await within(history).findAllByRole("listitem");
+    // Newest first; GAS-1's event is not this permit's.
+    expect(items.map((i) => i.querySelector(".history__what")?.textContent)).toEqual([
+      "Re-checked by the safety engine after: area closed",
+      "Approve permit",
+      "Created",
+    ]);
+    expect(within(items[1] as HTMLElement).getByText(/Your roles do not allow this/)).toBeInTheDocument();
+    expect(await within(items[2] as HTMLElement).findByText("Alice")).toBeInTheDocument();
+    const reads = seen.filter((r) => r.url.startsWith("/api/sites/s1/events?"));
+    expect(reads[0]?.url).toBe("/api/sites/s1/events?from=0&limit=500");
+  });
+});

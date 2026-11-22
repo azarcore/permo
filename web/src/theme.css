@@ -768,3 +768,192 @@ a {
 .decision__verdict {
   margin: 0;
 }
+
+/* Forms (shared): selects and text areas match inputs. */
+.field select,
+.field textarea {
+  min-height: var(--tap);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-weight: 400;
+}
+.field textarea {
+  resize: vertical;
+}
+.field__hint {
+  margin: calc(-1 * var(--space-3)) 0 0;
+}
+/* Input problems: weight and a bar, not a safety colour. */
+.field__error {
+  margin: 0;
+  padding-left: var(--space-2);
+  border-left: 4px solid var(--text);
+  font-weight: 600;
+}
+
+/* Permits */
+.permits__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+.permits__header p {
+  margin: 0 0 var(--space-4);
+}
+.permits__filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4);
+  margin: var(--space-4) 0;
+  padding: 0;
+  border: 0;
+}
+.permits__filter legend {
+  float: left;
+  margin-right: var(--space-2);
+  font-weight: 600;
+}
+.table-wrap {
+  overflow-x: auto;
+}
+.permits__table {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--surface);
+}
+.permits__table th,
+.permits__table td {
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+.permits__table th {
+  font-size: 0.875rem;
+  color: var(--text-muted);
+}
+.permits__table a {
+  display: inline-block;
+  min-height: var(--tap);
+  line-height: var(--tap);
+}
+.permit__section {
+  margin: var(--space-4) 0;
+  padding: var(--space-4);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.permit__section h2 {
+  font-size: 1.125rem;
+  margin: 0 0 var(--space-3);
+}
+.facts {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+}
+.facts__row {
+  display: grid;
+  grid-template-columns: minmax(8rem, 12rem) minmax(0, 1fr);
+  gap: var(--space-3);
+}
+.facts dt {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+.facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+/* The emergency override is the one non-verdict use of a safety colour. */
+.permit__override {
+  border: 2px solid var(--emergency);
+  border-left-width: 8px;
+}
+.permit__override h2 {
+  color: var(--emergency);
+}
+.permit__controls {
+  margin: 0;
+  padding-left: var(--space-4);
+}
+.permit-actions__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.permit-actions__ask {
+  margin-top: var(--space-4);
+  max-width: 32rem;
+}
+.history {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.history__item {
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--border);
+}
+.history__item p {
+  margin: 0;
+}
+.history__what {
+  font-weight: 600;
+}
+.create-permit {
+  max-width: 40rem;
+}
+.create-permit h2 {
+  margin: 0;
+}
+.create-permit__window {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+.create-permit__errors {
+  margin: 0;
+  padding-left: var(--space-4);
+}
+.volume-picker {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.volume-picker legend {
+  font-weight: 600;
+}
+.volume-picker__modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+.volume-picker__box {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+.volume-picker__box input {
+  width: 100%;
+}
+.volume-picker p {
+  margin: 0;
+}
+@media (max-width: 36rem) {
+  .facts__row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+}

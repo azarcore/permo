@@ -1,0 +1,241 @@
+// Creates a permit (unsigned): permit type from the catalog, an id
+// suggested from the type (`HOT-2` after `HOT-1`), holder (defaults to the
+// caller), volume (a space's shape or a numeric box) and a window no longer
+// than the type's `max_duration_hours`. The server records the outcome,
+// which is shown as it was recorded (a refusal in plain words).
+
+import { useQueryClient } from "@tanstack/react-query";
+import { useId, useState, type FormEvent } from "react";
+import { Link } from "react-router";
+
+import { useAuth } from "../api/auth";
+import { api, apiPath, userMessage } from "../api/client";
+import type { EventBody, Shape } from "../api/events";
+import { keys } from "../api/keys";
+import { toRfc3339, useCatalog, useMembers, usePermits, type PermitView } from "../api/queries";
+import { paths } from "../app/paths";
+import { copy, localName } from "../copy";
+import { Outcome, isRefusal } from "../outcome/Outcome";
+import { actorLabel } from "../people/ActorName";
+import type { Recorded } from "../sign/useSignedAction";
+import { fromLocalInput, toLocalInput } from "./format";
+import { VolumePicker } from "./VolumePicker";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+/** "core/hot-work" → "HOT". */
+export function idPrefix(permitType: string): string {
+  const local = permitType.split("/").pop() ?? permitType;
+  const word = local.split(/[-_\s]+/).find((w) => w !== "") ?? "P";
+  return word.toUpperCase();
+}
+
+/** `<PREFIX>-<n>`, one past the highest `<PREFIX>-<number>` already used. */
+export function suggestId(permitType: string, permits: readonly PermitView[]): string {
+  const prefix = idPrefix(permitType);
+  let highest = 0;
+  for (const p of permits) {
+    if (!p.id.startsWith(`${prefix}-`)) continue;
+    const rest = p.id.slice(prefix.length + 1);
+    if (/^\d+$/.test(rest)) highest = Math.max(highest, Number(rest));
+  }
+  return `${prefix}-${highest + 1}`;
+}
+
+export function CreatePermit({ site }: { site: string }) {
+  const id = useId();
+  const queryClient = useQueryClient();
+  const { actor } = useAuth();
+  const catalog = useCatalog(site);
+  const members = useMembers(site);
+  const permits = usePermits(site);
+
+  const types = catalog.data?.permit_types ?? [];
+  const [typeId, setTypeId] = useState<string | null>(null);
+  const permitType = types.find((t) => t.id === typeId) ?? types[0];
+  const maxHours = permitType?.max_duration_hours;
+
+  const [permitId, setPermitId] = useState<string | null>(null);
+  const [holder, setHolder] = useState<string | null>(null);
+  const [volume, setVolume] = useState<Shape | null>(null);
+  const [start, setStart] = useState(() => toLocalInput(Math.ceil(Date.now() / MINUTE) * MINUTE));
+  const [end, setEnd] = useState<string | null>(null);
+  const [errors, setErrors] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [result, setResult] = useState<{ permit: string; event: EventBody } | null>(null);
+
+  const startAt = fromLocalInput(start);
+  const latestEnd =
+    maxHours === undefined || Number.isNaN(startAt) ? undefined : toLocalInput(startAt + maxHours * HOUR);
+  // Until the user picks an end, it follows the start at the type's maximum.
+  const endShown = end ?? latestEnd ?? "";
+  const suggested = permitType === undefined ? "" : suggestId(permitType.id, permits.data ?? []);
+  const idShown = permitId ?? suggested;
+  const holderShown = holder ?? actor ?? "";
+
+  function check(): string[] {
+    const out: string[] = [];
+    if (idShown.trim() === "") out.push(copy.create.missingId);
+    if (holderShown === "") out.push(copy.create.missingHolder);
+    if (volume === null) out.push(copy.create.missingVolume);
+    const endAt = fromLocalInput(endShown);
+    if (Number.isNaN(startAt) || Number.isNaN(endAt)) out.push(copy.create.missingTime);
+    else if (endAt <= startAt) out.push(copy.create.endBeforeStart);
+    else if (maxHours !== undefined && endAt - startAt > maxHours * HOUR) out.push(copy.create.tooLong(maxHours));
+    return out;
+  }
+
+  async function submit(e?: FormEvent<HTMLFormElement>) {
+    e?.preventDefault();
+    if (busy || permitType === undefined) return;
+    const problems = check();
+    setErrors(problems);
+    setFailure(null);
+    if (problems.length > 0 || volume === null) return;
+    const permit = idShown.trim();
+    setBusy(true);
+    setResult(null);
+    try {
+      const recorded = await api.post<Recorded>(apiPath`/api/sites/${site}/permits`, {
+        permit,
+        permit_type: permitType.id,
+        holder: holderShown,
+        volume,
+        window: { start: toRfc3339(startAt), end: toRfc3339(fromLocalInput(endShown)) },
+      });
+      setResult({ permit, event: recorded.event });
+      // A new permit: the next suggestion counts it.
+      if (!isRefusal(recorded.event)) setPermitId(null);
+    } catch (err) {
+      setFailure(userMessage(err));
+    } finally {
+      setBusy(false);
+      void queryClient.invalidateQueries({ queryKey: keys.permits(site) });
+    }
+  }
+
+  const titleId = `${id}-title`;
+  if (catalog.isSuccess && types.length === 0) {
+    return <p className="notice">{copy.create.noPermitTypes}</p>;
+  }
+
+  return (
+    <form className="form create-permit" aria-labelledby={titleId} onSubmit={(e) => void submit(e)} noValidate>
+      <h2 id={titleId}>{copy.create.title}</h2>
+      <p className="muted small">{copy.create.intro}</p>
+
+      <label className="field">
+        <span>{copy.create.permitType}</span>
+        <select value={permitType?.id ?? ""} onChange={(e) => setTypeId(e.target.value)}>
+          {types.map((t) => (
+            <option key={t.id} value={t.id}>
+              {localName(t.id)} ({t.id})
+            </option>
+          ))}
+        </select>
+      </label>
+
+      <label className="field">
+        <span>{copy.create.permitId}</span>
+        <input
+          value={idShown}
+          autoComplete="off"
+          aria-describedby={`${id}-id-hint`}
+          onChange={(e) => setPermitId(e.target.value)}
+        />
+      </label>
+      <p id={`${id}-id-hint`} className="muted small field__hint">
+        {copy.create.permitIdHint}
+      </p>
+
+      <label className="field">
+        <span>{copy.create.holder}</span>
+        <select value={holderShown} onChange={(e) => setHolder(e.target.value)}>
+          {holderShown === "" && <option value="">{copy.permits.chooseMember}</option>}
+          {(members.data ?? []).map((m) => (
+            <option key={m.actor} value={m.actor}>
+              {actorLabel(members.data, m.actor)}
+              {m.actor === actor ? ` ${copy.create.self}` : ""}
+            </option>
+          ))}
+          {actor !== null && members.data !== undefined && !members.data.some((m) => m.actor === actor) && (
+            <option value={actor}>
+              {actorLabel(undefined, actor)} {copy.create.self}
+            </option>
+          )}
+        </select>
+      </label>
+
+      <VolumePicker site={site} onChange={setVolume} />
+
+      <div className="create-permit__window">
+        <label className="field">
+          <span>{copy.create.start}</span>
+          <input type="datetime-local" value={start} onChange={(e) => setStart(e.target.value)} />
+        </label>
+        <label className="field">
+          <span>{copy.create.end}</span>
+          <input
+            type="datetime-local"
+            value={endShown}
+            min={start}
+            max={latestEnd}
+            aria-describedby={`${id}-end-hint`}
+            onChange={(e) => setEnd(e.target.value)}
+          />
+        </label>
+      </div>
+      {maxHours !== undefined && (
+        <p id={`${id}-end-hint`} className="muted small field__hint">
+          {copy.create.maxDuration(maxHours)}
+        </p>
+      )}
+
+      {errors.length > 0 && (
+        <div className="notice notice--error" role="alert">
+          <span className="notice__icon" aria-hidden="true">
+            !
+          </span>
+          <ul className="create-permit__errors">
+            {errors.map((m) => (
+              <li key={m}>{m}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <div>
+        <button type="submit" className="button button--primary" disabled={busy}>
+          {busy ? copy.create.submitting : copy.create.submit}
+        </button>
+      </div>
+
+      {failure !== null && (
+        <div className="notice notice--error" role="alert">
+          <span className="notice__icon" aria-hidden="true">
+            !
+          </span>
+          <div>
+            <p>{failure}</p>
+            <button type="button" className="button" onClick={() => void submit()}>
+              {copy.errors.retry}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {result !== null && (
+        <div aria-live="polite">
+          <Outcome event={result.event} />
+          {!isRefusal(result.event) && (
+            <p>
+              <Link to={paths.permit(site, result.permit)}>{copy.create.openPermit(result.permit)}</Link>
+            </p>
+          )}
+        </div>
+      )}
+    </form>
+  );
+}

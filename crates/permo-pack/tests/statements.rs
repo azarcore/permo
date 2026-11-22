@@ -409,3 +409,23 @@ fn statement_id_must_map_to_one_action_across_packs() {
         "{issues:#?}"
     );
 }
+
+/// Every pack needs an `activate_packs` statement, also one without permit
+/// types (ruling S22): otherwise a site whose active packs define none
+/// records every later activation as `StatementMismatch`.
+#[test]
+fn pack_without_activate_statement_rejected() {
+    let mut sources = mini_sources();
+    sources.insert("permit_types.toml".into(), String::new());
+    // Without permit types the pack is valid with its activate statement …
+    validate(&load_pack_from_sources(&sources).unwrap(), &vocab()).unwrap();
+    // … and invalid without it.
+    let text = without_statement(&sources["statements.toml"], "activate_packs");
+    sources.insert("statements.toml".into(), text);
+    let found = issues_of(&sources);
+    assert_eq!(
+        found,
+        vec!["statements.toml|action ActivatePacks has no statement".to_string()],
+        "{found:#?}"
+    );
+}

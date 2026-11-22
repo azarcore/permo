@@ -121,7 +121,8 @@ fn check_verdict_controls(
 }
 
 /// Statements: unique ids, sane versions and text, and exactly one statement
-/// for every signable action the pack's permit types can reach.
+/// for every signable action the pack can reach: always `activate_packs`,
+/// `override` with override rules, and the permit types' actions.
 fn check_statements(pack: &Pack, issues: &mut Vec<PackIssue>) {
     const FILE: &str = "statements.toml";
     check_unique(
@@ -156,7 +157,10 @@ fn check_statements(pack: &Pack, issues: &mut Vec<PackIssue>) {
             ));
         }
     }
-    let mut required: BTreeSet<SignableAction> = BTreeSet::new();
+    // Every pack can be activated, and activation is signed with the
+    // statement of the active packs (ruling S22): without one, every later
+    // activation of the site would be recorded as StatementMismatch.
+    let mut required: BTreeSet<SignableAction> = BTreeSet::from([SignableAction::ActivatePacks]);
     // Override rules (or the role) are a signable path even without permit types.
     if pack.overrides.is_some()
         || pack
@@ -171,7 +175,6 @@ fn check_statements(pack: &Pack, issues: &mut Vec<PackIssue>) {
             SignableAction::ConfirmControl,
             SignableAction::AcceptHandover,
             SignableAction::WithdrawHandover,
-            SignableAction::ActivatePacks,
         ]);
     }
     for p in &pack.permit_types {

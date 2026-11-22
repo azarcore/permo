@@ -7,11 +7,12 @@ import type { ReactNode } from "react";
 import { Link, useParams } from "react-router";
 
 import { userMessage } from "../api/client";
+import { keys } from "../api/keys";
 import { useCatalog, useMembers, useModel, usePermit, type PermitView } from "../api/queries";
 import { ErrorNotice } from "../app/ErrorNotice";
 import { paths } from "../app/paths";
 import { copy, localName, stateName } from "../copy";
-import { useLive } from "../live/LiveProvider";
+import { useShownCurrent } from "../live/LiveProvider";
 import { Countdown } from "../override/Countdown";
 import { OverrideAction } from "../override/OverrideDialog";
 import { ActorName } from "../people/ActorName";
@@ -41,8 +42,8 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
 
 export function PermitDetail() {
   const { site = "", permit: id = "" } = useParams();
-  const live = useLive();
   const permit = usePermit(site, id);
+  const permitCurrent = useShownCurrent(keys.permit(site, id));
   const catalog = useCatalog(site);
   const members = useMembers(site);
   const model = useModel(site);
@@ -66,8 +67,9 @@ export function PermitDetail() {
       {p !== undefined && (
         <PermitBody
           p={p}
-          // A failed refetch keeps old data: its decision is not current.
-          current={live.current && permit.status === "success"}
+          // Old data (a failed or retried refetch, a slow one after an
+          // invalidation): its decision is not current.
+          current={permitCurrent}
           workTypeName={catalog.data?.work_types.find((w) => w.id === p.work_type)?.name}
           volume={describeVolume(p.volume, model.data?.spaces ?? [])}
         />

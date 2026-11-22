@@ -100,11 +100,17 @@ function Reads({ name, queryKey }: { name: string; queryKey: readonly unknown[] 
   return null;
 }
 
+/** Added to the fake clock by the provider's wall clock (a device that slept). */
+let clockSkew = 0;
+const wallClock = () => Date.now() + clockSkew;
+
 /** The site from the route, one provider per site (as the Shell does). */
+const half = () => 0.5;
+
 function SiteLive({ children }: { children?: ReactNode }) {
   const { site = "" } = useParams();
   return (
-    <LiveProvider key={site} site={site} random={() => 0.5}>
+    <LiveProvider key={site} site={site} random={half} now={wallClock}>
       <Probe />
       <LiveIndicator />
       <NotLiveBanner />
@@ -154,6 +160,7 @@ function event(seq: number, kind: string): string {
 }
 
 beforeEach(() => {
+  clockSkew = 0;
   vi.useFakeTimers();
   // No jitter in the app-level tests (renderLive injects its own source).
   vi.spyOn(Math, "random").mockReturnValue(0.5);
@@ -236,6 +243,62 @@ describe("live site stream", () => {
     expect(live()).toBe("connecting|false|-");
     await advance(1000);
     expect(server.streams).toHaveLength(2);
+  });
+
+  it("stale_after_wall_clock_jump", async () => {
+    const server = streamServer();
+    stubFetch(whoami, data, server.route);
+    renderLive();
+    await settle();
+    expect(live()).toBe("live|true|-");
+
+    // The device slept 10 minutes: no timer ran, the wall clock moved on.
+    // Back on screen: not current at once, and the connection is reopened.
+    clockSkew = 10 * 60_000;
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(live()).toMatch(/^(stale|connecting)\|false\|/);
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    await settle();
+    expect(live()).toBe("connecting|false|-");
+    expect(server.streams[0]?.cancelled).toBe(true);
+    await advance(1000);
+    expect(server.streams).toHaveLength(2);
+  });
+
+  it.each([
+    ["pageshow", () => window.dispatchEvent(new Event("pageshow"))],
+    ["focus", () => window.dispatchEvent(new Event("focus"))],
+    ["resume", () => document.dispatchEvent(new Event("resume"))],
+  ])("wall_clock_rechecked_on_%s", async (_name, fire) => {
+    const server = streamServer();
+    stubFetch(whoami, data, server.route);
+    renderLive();
+    await settle();
+    expect(live()).toBe("live|true|-");
+
+    // 25 s passed unseen (a frozen page): stale, not yet dropped.
+    clockSkew = 25_000;
+    act(fire);
+    expect(live()).toBe("stale|false|-");
+    expect(server.streams[0]?.cancelled).toBe(false);
+    // A frame restores it.
+    server.streams[0]?.push(":\n\n");
+    await settle();
+    expect(live()).toBe("live|true|-");
+  });
+
+  it("wall_clock_checked_every_second", async () => {
+    const server = streamServer();
+    stubFetch(whoami, data, server.route);
+    renderLive();
+    await settle();
+    clockSkew = 25_000;
+    // No page event at all: the next once-a-second check notices.
+    await advance(1_000);
+    expect(live()).toBe("stale|false|-");
+    expect(server.streams).toHaveLength(1);
   });
 
   it("resync_refetches_and_is_not_current_until_done", async () => {

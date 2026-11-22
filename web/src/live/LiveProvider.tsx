@@ -3,7 +3,13 @@
 // views. `current` says whether what the screens show may be called current;
 // when it is false every verdict renders grey "not current" (SR-WEB-001).
 
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import {
+  hashKey,
+  useQueryClient,
+  type QueryCache,
+  type QueryClient,
+  type QueryKey,
+} from "@tanstack/react-query";
 import {
   createContext,
   useCallback,
@@ -29,7 +35,11 @@ export interface Live {
   status: LiveStatus;
   /** Seq of the last event received (null before the first). */
   lastSeq: number | null;
-  /** Live, a frame within the last 20 s, and every shown query re-fetched since connecting. */
+  /**
+   * Live, a frame within the last 20 s (by the wall clock), and every shown
+   * query re-fetched since connecting. A screen showing a verdict from a
+   * query uses `useShownCurrent`, which also checks that query.
+   */
   current: boolean;
   /**
    * Highest seq after which the site may have changed: of the last event
@@ -58,6 +68,13 @@ export interface Live {
 export const STALE_AFTER_MS = 20_000;
 /** No frame for this long: the connection is dropped and reopened. */
 export const STALL_RECONNECT_MS = 30_000;
+/**
+ * An invalidated query still not re-fetched this long after the
+ * invalidation: what it shows is known to be out of date (not current).
+ */
+export const REFETCH_GRACE_MS = 1_500;
+/** The live state is re-evaluated against the wall clock at least this often. */
+const CLOCK_CHECK_MS = 1_000;
 /** A stream up this long counts as healthy: the backoff starts over. */
 export const HEALTHY_AFTER_MS = 10_000;
 const BACKOFF_MIN_MS = 1_000;
@@ -71,6 +88,48 @@ export interface LeftSiteState {
 }
 
 const LiveContext = createContext<Live | null>(null);
+const TrackerContext = createContext<InvalidationTracker | null>(null);
+
+/**
+ * When each query of the cache was last invalidated (TanStack Query keeps
+ * only the flag). Listeners are told after the time is recorded.
+ */
+interface InvalidationTracker {
+  subscribe(onChange: () => void): () => void;
+  invalidatedAt(queryHash: string): number | undefined;
+}
+
+function invalidationTracker(cache: QueryCache): InvalidationTracker {
+  const at = new Map<string, number>();
+  const listeners = new Set<() => void>();
+  let unsubscribe: (() => void) | null = null;
+  return {
+    subscribe(onChange) {
+      listeners.add(onChange);
+      unsubscribe ??= cache.subscribe((e) => {
+        if (e.type === "updated") {
+          if (e.action.type === "invalidate") at.set(e.query.queryHash, Date.now());
+        } else if (e.type === "removed") {
+          at.delete(e.query.queryHash);
+        } else {
+          // Only a query's state matters here. Not told of other events: a
+          // query added while another component renders would update this
+          // one during that render.
+          return;
+        }
+        for (const l of listeners) l();
+      });
+      return () => {
+        listeners.delete(onChange);
+        if (listeners.size === 0) {
+          unsubscribe?.();
+          unsubscribe = null;
+        }
+      };
+    },
+    invalidatedAt: (queryHash) => at.get(queryHash),
+  };
+}
 
 /** Delay before reconnect attempt `attempt` (0-based); `random` in [0, 1). */
 export function backoffDelay(attempt: number, random: () => number): number {
@@ -154,17 +213,80 @@ function useFreshSince(client: QueryClient, site: string, connectedAt: number | 
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
+/**
+ * Whether a verdict shown from the query `queryKey` may be called current:
+ * the feed is current (`Live.current`) and the query's data is not known to
+ * be out of date. TanStack Query keeps the old data with status "success"
+ * while a refetch is retried and while an invalidated query re-fetches, so
+ * it is out of date when a fetch attempt has failed (`fetchFailureCount`),
+ * when the last fetch failed (status "error"), or when it was invalidated
+ * more than REFETCH_GRACE_MS ago and is still not re-fetched (a cached
+ * query shown again after an invalidation, a slow refetch). Every screen
+ * that shows a verdict from a query decides its colour with this.
+ */
+export function useShownCurrent(queryKey: QueryKey): boolean {
+  const live = useLive();
+  const tracker = useContext(TrackerContext);
+  if (tracker === null) throw new Error("useShownCurrent outside LiveProvider");
+  const client = useQueryClient();
+  const cache = client.getQueryCache();
+  // Queries here use the default key hash.
+  const queryHash = hashKey(queryKey);
+
+  const queryCurrent = useCallback((): boolean | number => {
+    const q = cache.get(queryHash);
+    if (q === undefined || q.state.status !== "success" || q.state.fetchFailureCount > 0) {
+      return false;
+    }
+    if (!q.state.isInvalidated) return true;
+    // Invalidated before it was tracked: when is unknown, so assume long ago.
+    const at = tracker.invalidatedAt(queryHash);
+    if (at === undefined) return false;
+    const left = at + REFETCH_GRACE_MS - Date.now();
+    // Still within the grace: current for `left` ms more.
+    return left > 0 ? left : false;
+  }, [cache, queryHash, tracker]);
+
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      // Re-evaluated when the grace runs out, not only on cache changes.
+      const arm = () => {
+        clearTimeout(timer);
+        const state = queryCurrent();
+        if (typeof state === "number") timer = setTimeout(onChange, state + 1);
+      };
+      arm();
+      const unsubscribe = tracker.subscribe(() => {
+        arm();
+        onChange();
+      });
+      return () => {
+        clearTimeout(timer);
+        unsubscribe();
+      };
+    },
+    [tracker, queryCurrent],
+  );
+  const snapshot = () => queryCurrent() !== false;
+  const current = useSyncExternalStore(subscribe, snapshot, snapshot);
+  return live.current && current;
+}
+
 type Link = "connecting" | "live" | "unavailable" | "revoked";
 
 export function LiveProvider({
   site,
   children,
   random = Math.random,
+  now = Date.now,
 }: {
   site: string;
   children: ReactNode;
   /** Source of the backoff jitter (tests pass a fixed one). */
   random?: () => number;
+  /** The wall clock the feed's staleness is measured against (tests pass one). */
+  now?: () => number;
 }) {
   const { token } = useAuth();
   const client = useQueryClient();
@@ -183,6 +305,10 @@ export function LiveProvider({
   const [heardSinceOpen, setHeardSinceOpen] = useState(false);
   const [connectedAt, setConnectedAt] = useState<number | null>(null);
   const fresh = useFreshSince(client, site, connectedAt);
+  const tracker = useMemo(() => invalidationTracker(client.getQueryCache()), [client]);
+  // Invalidation times are recorded while the site is open, whether or not
+  // a screen is reading one.
+  useEffect(() => tracker.subscribe(() => undefined), [tracker]);
 
   useEffect(() => {
     if (token === null) return;
@@ -210,12 +336,38 @@ export function LiveProvider({
         let staleTimer: ReturnType<typeof setTimeout> | undefined;
         let stallTimer: ReturnType<typeof setTimeout> | undefined;
         let healthyTimer: ReturnType<typeof setTimeout> | undefined;
+        let clockTimer: ReturnType<typeof setInterval> | undefined;
+        // Staleness is measured on the wall clock: timers pause while the
+        // device sleeps or the page is frozen, so it is also re-checked
+        // every second and whenever the page comes back.
+        let lastFrameAt: number | null = null;
+        const check = () => {
+          if (lastFrameAt === null) return;
+          const idle = now() - lastFrameAt;
+          if (idle >= STALL_RECONNECT_MS) {
+            setStale(true);
+            abortConn();
+          } else {
+            setStale(idle >= STALE_AFTER_MS);
+          }
+        };
+        const onPageBack = () => {
+          if (document.visibilityState !== "hidden") check();
+        };
         const watch = () => {
+          lastFrameAt = now();
           clearTimeout(staleTimer);
           clearTimeout(stallTimer);
           setStale(false);
-          staleTimer = setTimeout(() => setStale(true), STALE_AFTER_MS);
-          stallTimer = setTimeout(abortConn, STALL_RECONNECT_MS);
+          staleTimer = setTimeout(check, STALE_AFTER_MS);
+          stallTimer = setTimeout(check, STALL_RECONNECT_MS);
+          if (clockTimer === undefined) {
+            clockTimer = setInterval(check, CLOCK_CHECK_MS);
+            document.addEventListener("visibilitychange", onPageBack);
+            document.addEventListener("resume", check);
+            window.addEventListener("pageshow", check);
+            window.addEventListener("focus", check);
+          }
         };
         const end = { revoked: false, unauthorized: false };
 
@@ -286,6 +438,11 @@ export function LiveProvider({
           clearTimeout(staleTimer);
           clearTimeout(stallTimer);
           clearTimeout(healthyTimer);
+          clearInterval(clockTimer);
+          document.removeEventListener("visibilitychange", onPageBack);
+          document.removeEventListener("resume", check);
+          window.removeEventListener("pageshow", check);
+          window.removeEventListener("focus", check);
           stop.signal.removeEventListener("abort", abortConn);
         }
 
@@ -313,7 +470,7 @@ export function LiveProvider({
       setStale(false);
       setConnectedAt(null);
     };
-  }, [site, token, client, random]);
+  }, [site, token, client, random, now]);
 
   const status: LiveStatus = link === "live" && stale ? "stale" : link;
   const value = useMemo<Live>(
@@ -328,7 +485,11 @@ export function LiveProvider({
     }),
     [status, lastSeq, fresh, lastChangeSeq, logEpoch, openCount, heardSinceOpen],
   );
-  return <LiveContext.Provider value={value}>{children}</LiveContext.Provider>;
+  return (
+    <LiveContext.Provider value={value}>
+      <TrackerContext.Provider value={tracker}>{children}</TrackerContext.Provider>
+    </LiveContext.Provider>
+  );
 }
 
 export function useLive(): Live {

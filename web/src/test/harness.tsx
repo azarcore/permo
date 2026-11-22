@@ -63,9 +63,13 @@ export function on(method: string, path: string, res: (req: SeenRequest) => Resp
   return (req) => (req.method === method && req.url === path ? res(req) : undefined);
 }
 
-export function renderApp(path: string) {
+/**
+ * `retries: true` keeps the app's retry policy (2 retries on 5xx/network,
+ * with its backoff); by default a failed request is not retried.
+ */
+export function renderApp(path: string, { retries = false }: { retries?: boolean } = {}) {
   const client = makeQueryClient();
-  client.setDefaultOptions({ queries: { retry: false } });
+  if (!retries) client.setDefaultOptions({ queries: { retry: false } });
   return render(
     <MemoryRouter initialEntries={[path]}>
       <AppProviders client={client}>

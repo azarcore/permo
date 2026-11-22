@@ -7,6 +7,7 @@ import { Component, lazy, Suspense, useMemo, useState, type ReactNode } from "re
 import { useParams, useSearchParams } from "react-router";
 
 import { userMessage } from "../api/client";
+import { keys } from "../api/keys";
 import { AreaControls } from "../areas/AreaControls";
 import {
   NOW,
@@ -19,7 +20,7 @@ import {
   type Verdict as VerdictValue,
 } from "../api/queries";
 import { copy } from "../copy";
-import { useLive } from "../live/LiveProvider";
+import { useShownCurrent } from "../live/LiveProvider";
 import { DecisionPanel } from "./DecisionPanel";
 import { groupByLevel, levelOf, SpaceList } from "./SpaceList";
 import { WorkTimeBar } from "./WorkTimeBar";
@@ -73,7 +74,6 @@ function Failed({ error, retry }: { error: unknown; retry: () => void }) {
 export function MapScreen() {
   const { site = "" } = useParams();
   const [params, setParams] = useSearchParams();
-  const live = useLive();
   const model = useModel(site);
   const catalog = useCatalog(site);
   const areas = useAreas(site);
@@ -85,6 +85,9 @@ export function MapScreen() {
   const time = params.get("at") ?? NOW;
   const end = params.get("until") ?? undefined;
   const verdictMap = useVerdictMap(site, workType, time, end);
+  const verdictCurrent = useShownCurrent(
+    keys.verdictMap(site, { workType: workType ?? "", start: time, end }),
+  );
 
   const [level, setLevel] = useState(ALL_LEVELS);
   const [selected, setSelected] = useState<string | null>(null);
@@ -129,7 +132,8 @@ export function MapScreen() {
     for (const [space, d] of decisions) out.set(space, d.verdict);
     return out;
   }, [decisions]);
-  const current = live.current && verdictData !== undefined;
+  // Grey while retrying or re-fetching after an invalidation, too.
+  const current = verdictCurrent && verdictData !== undefined;
 
   const shownPermits = useMemo<PermitView[]>(
     () => (permits.data ?? []).filter((p) => !ENDED_STATES.has(p.state)),

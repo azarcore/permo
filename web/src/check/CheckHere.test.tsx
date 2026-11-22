@@ -467,6 +467,24 @@ describe("check here", () => {
     ).toBeInTheDocument();
   });
 
+  it("check_greys_after_wall_clock_jump", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mockFetch(...siteRoutes(answerWith({ ...redDecision, verdict: "green", reasons: [] })));
+    renderApp("/sites/s1/check");
+    const result = await checkSpace("Level 2 plant room", "Hot work");
+    await waitFor(() => expect(within(result).getByText(copy.verdict.green)).toBeInTheDocument());
+
+    // The device slept 10 minutes: the clock jumped, no timer ran. Grey as
+    // soon as the page is back, before any timer.
+    vi.setSystemTime(Date.now() + 10 * 60_000);
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(within(result).getByText(copy.verdict.unknown)).toBeInTheDocument();
+    expect(within(result).queryByText(copy.verdict.green)).toBeNull();
+    expect(result.querySelector(".verdict--green")).toBeNull();
+  });
+
   it("check_does_not_load_three", () => {
     // No module reached by static imports from CheckHere imports three, the
     // 3D view or the map screen (which lazily loads it).

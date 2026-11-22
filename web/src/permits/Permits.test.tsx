@@ -1,9 +1,9 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TOKEN_KEY } from "../api/auth";
-import { PERMIT_STATES, stateName } from "../copy";
+import { copy, PERMIT_STATES, stateName } from "../copy";
 import { json, mockFetch, on, renderApp, type Route, type SeenRequest } from "../test/harness";
 
 const TICKET = "ticket-1";
@@ -144,6 +144,18 @@ async function openDetail() {
   renderApp("/sites/s1/permits/HOT-1");
   return screen.findByRole("heading", { level: 1, name: /HOT-1/ });
 }
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const greenDecision = {
+  verdict: "green",
+  controls: [],
+  reasons: [],
+  evaluated_at: "2026-11-23T09:00:00Z",
+  packs: [],
+};
 
 beforeEach(() => {
   siteSeq = 3;
@@ -558,6 +570,75 @@ describe("permits", () => {
     stream.push(frame(41, "permit_transitioned"));
     expect(await screen.findByText(/This permit may be out of date/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
+  });
+
+  it("retrying_refetch_greys_permit_decision", async () => {
+    current = permitView({ state: "active", approved: true, last_decision: greenDecision });
+    const stream = pushableStream();
+    let failing = false;
+    mockFetch(
+      stream.route,
+      (req) =>
+        failing && req.url === "/api/sites/s1/permits/HOT-1"
+          ? json(503, { error: "busy", message: "busy" })
+          : undefined,
+      ...siteRoutes(),
+    );
+    // The app's own retry policy: 5xx is retried twice, with a backoff.
+    renderApp("/sites/s1/permits/HOT-1", { retries: true });
+    const decision = await screen.findByRole("region", { name: copy.permits.lastDecision });
+    await waitFor(() => expect(within(decision).getByText(copy.verdict.green)).toBeInTheDocument());
+
+    failing = true;
+    stream.push(frame(41, "permit_transitioned"));
+    // Retrying (no error yet): the last decision is out of date.
+    await waitFor(() => expect(within(decision).getByText(copy.verdict.unknown)).toBeInTheDocument());
+    expect(within(decision).queryByText(copy.verdict.green)).toBeNull();
+    expect(screen.queryByText(/This permit may be out of date/)).toBeNull();
+
+    failing = false;
+    await waitFor(() => expect(within(decision).getByText(copy.verdict.green)).toBeInTheDocument(), {
+      timeout: 5_000,
+    });
+  });
+
+  it("permit_reshown_after_invalidation_greys_until_fresh", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    current = permitView({ state: "active", approved: true, last_decision: greenDecision });
+    const stream = pushableStream();
+    let release: (() => void) | null = null;
+    let hold = false;
+    mockFetch(
+      stream.route,
+      (req) => {
+        if (!hold || req.url !== "/api/sites/s1/permits/HOT-1") return undefined;
+        return new Promise<Response>((resolve) => {
+          release = () => resolve(json(200, current));
+        });
+      },
+      ...siteRoutes(),
+    );
+    await openDetail();
+    const first = await screen.findByRole("region", { name: copy.permits.lastDecision });
+    await waitFor(() => expect(within(first).getByText(copy.verdict.green)).toBeInTheDocument());
+
+    // To the list: the permit stays cached, unobserved, and an event
+    // invalidates it there.
+    fireEvent.click(screen.getByRole("link", { name: copy.permits.back }));
+    const link = await screen.findByRole("link", { name: "HOT-1" });
+    stream.push(frame(42, "permit_transitioned"));
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+
+    // Back to the permit: the cached decision is known to be out of date.
+    hold = true;
+    fireEvent.click(link);
+    const decision = await screen.findByRole("region", { name: copy.permits.lastDecision });
+    expect(within(decision).getByText(copy.verdict.unknown)).toBeInTheDocument();
+    expect(within(decision).queryByText(copy.verdict.green)).toBeNull();
+    await waitFor(() => expect(release).not.toBeNull());
+
+    act(() => (release as (() => void) | null)?.());
+    await waitFor(() => expect(within(decision).getByText(copy.verdict.green)).toBeInTheDocument());
   });
 
   it("history_starts_from_recent_window", async () => {

@@ -284,6 +284,113 @@ describe("site map", () => {
     expect(screen.getByText(copy.live.bannerStale)).toBeInTheDocument();
   });
 
+  it("retrying_refetch_greys_map", async () => {
+    const stream = pushableStream();
+    let failing = false;
+    const { seen } = mockFetch(
+      stream.route,
+      (req) => (failing && isVerdictMap(req) ? json(503, { error: "busy", message: "busy" }) : undefined),
+      ...siteRoutes(),
+    );
+    // The app's own retry policy: 5xx is retried twice, with a backoff.
+    renderApp("/sites/s1/map", { retries: true });
+    const list = await mapReady();
+    const before = verdictRequests(seen).length;
+
+    failing = true;
+    stream.push(`id: 12\nevent: area_closed\ndata: ${JSON.stringify({ kind: "area_closed" })}\n\n`);
+    await waitFor(() => expect(verdictRequests(seen).length).toBe(before + 1));
+    // The refetch failed and is being retried: the old map is out of date.
+    await waitFor(() => expect(within(list).getAllByText(copy.verdict.unknown)).toHaveLength(6));
+    expect(within(list).queryByText(copy.verdict.red)).toBeNull();
+    expect(within(list).queryByText(copy.verdict.green)).toBeNull();
+    // Still retrying (no error shown yet): the grey is not the error path.
+    expect(screen.queryByText(copy.errors.retry)).toBeNull();
+
+    // The retry succeeds: current again.
+    failing = false;
+    await waitFor(() => expect(within(list).getAllByText(copy.verdict.red)).toHaveLength(1), {
+      timeout: 5_000,
+    });
+    expect(verdictRequests(seen).length).toBe(before + 2);
+  });
+
+  it("cached_query_reshown_after_invalidation_greys_until_fresh", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const stream = pushableStream();
+    let release: (() => void) | null = null;
+    let holdHot = false;
+    mockFetch(
+      stream.route,
+      (req) => {
+        if (!holdHot || !isVerdictMap(req) || !req.url.includes("hot-work")) return undefined;
+        return new Promise<Response>((resolve) => {
+          release = () => resolve(json(200, verdictMap("core/hot-work")));
+        });
+      },
+      ...siteRoutes(),
+    );
+    renderApp("/sites/s1/map");
+    const list = await mapReady();
+
+    // Away to electrical work: the hot-work map stays cached, unobserved.
+    fireEvent.change(screen.getByLabelText(copy.map.workType), {
+      target: { value: "core/electrical" },
+    });
+    await waitFor(() => expect(within(list).queryAllByText(copy.verdict.red)).toHaveLength(0));
+    await waitFor(() => expect(within(list).getAllByText(copy.verdict.green)).toHaveLength(5));
+
+    // An event invalidates every verdict map (the cached one is not refetched).
+    stream.push(ticked(20));
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    await waitFor(() => expect(within(list).getAllByText(copy.verdict.green)).toHaveLength(5));
+
+    // Back to hot work: the cached map is known to be out of date.
+    holdHot = true;
+    fireEvent.change(screen.getByLabelText(copy.map.workType), {
+      target: { value: "core/hot-work" },
+    });
+    await waitFor(() => expect(within(list).getAllByText(copy.verdict.unknown)).toHaveLength(6));
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(within(list).getAllByText(copy.verdict.unknown)).toHaveLength(6);
+    expect(within(list).queryByText(copy.verdict.red)).toBeNull();
+
+    // The refetch lands: current.
+    await waitFor(() => expect(release).not.toBeNull());
+    act(() => (release as (() => void) | null)?.());
+    await waitFor(() => expect(within(list).getAllByText(copy.verdict.red)).toHaveLength(1));
+  });
+
+  it("slow_refetch_after_event_greys_after_grace", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const stream = pushableStream();
+    let release: (() => void) | null = null;
+    let hold = false;
+    mockFetch(
+      stream.route,
+      (req) => {
+        if (!hold || !isVerdictMap(req)) return undefined;
+        return new Promise<Response>((resolve) => {
+          release = () => resolve(json(200, verdictMap("core/hot-work")));
+        });
+      },
+      ...siteRoutes(),
+    );
+    renderApp("/sites/s1/map");
+    const list = await mapReady();
+
+    hold = true;
+    stream.push(ticked(21));
+    await waitFor(() => expect(release).not.toBeNull());
+    // A refetch normally lands within the grace: no flicker.
+    expect(within(list).getAllByText(copy.verdict.red)).toHaveLength(1);
+    // Still not back 1.5 s after the event: grey.
+    await act(() => vi.advanceTimersByTimeAsync(1_600));
+    expect(within(list).getAllByText(copy.verdict.unknown)).toHaveLength(6);
+    act(() => (release as (() => void) | null)?.());
+    await waitFor(() => expect(within(list).getAllByText(copy.verdict.red)).toHaveLength(1));
+  });
+
   it("map_requeries_on_ticked_when_time_is_now", async () => {
     const stream = pushableStream();
     const { seen } = mockFetch(stream.route, ...siteRoutes());

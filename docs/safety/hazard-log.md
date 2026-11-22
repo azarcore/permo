@@ -9,9 +9,9 @@ where plan N is the implementation plan that delivers or will deliver the mitiga
 |----|--------|---------------------------|--------|
 | H1 | False green from geometry under-approximation (effect region smaller than the real one) | SR-GEO-001, SR-GEO-002, SR-GEO-003 | mitigated (plan 1) |
 | H2 | A module error, panic or absence yields green | SR-ENG-006, SR-ENG-007, SR-ENG-008 | mitigated (plan 1) |
-| H3 | Unknown or invalid input is treated as allowed | SR-ENG-004, SR-ENG-005, SR-CNF-005 | mitigated (plan 1) |
+| H3 | Unknown or invalid input is treated as allowed | SR-ENG-004, SR-ENG-005, SR-CNF-005 (plan-mandated mapping; unknown-input evidence is SR-ENG-004/005 plus the pack validation tests below, SR-CNF-005 covers the implicit closure case) | mitigated (plan 1) |
 | H4 | Conflicting approvals both succeed | SR-PMT-002, SR-PMT-003 | mitigated (plan 1) |
-| H5 | Stale or expired controls and permits are trusted | SR-PMT-004, Review Focus 5 (`control_expiring_exactly_now_is_expired`) | mitigated (plan 1) |
+| H5 | Stale or expired controls and permits are trusted | SR-PMT-004, Review Focus 5 (plan-mandated mapping). SR-PMT-004 covers only unconfirmed controls; staleness evidence rests on the unnumbered tests `control_expiring_exactly_now_is_expired`, `window_end_expires_permit_but_keeps_activity`, `issue_and_resume_refused_after_window_end` | mitigated (plan 1) |
 | H6 | A change after approval goes unnoticed | SR-PMT-005 | mitigated (plan 1) |
 | H7 | Clock skew across server instances | none yet | open (plan 3) |
 | H8 | Lost or tampered audit events | none yet | open (plan 2) |

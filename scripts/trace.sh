@@ -15,7 +15,7 @@ count=0
 for id in $ids; do
   count=$((count + 1))
   prefix=$(printf '%s' "$id" | tr 'A-Z' 'a-z' | tr '-' '_')_
-  if ! grep -rqE "fn ${prefix}" crates modules --include='*.rs'; then
+  if ! grep -rqE "^[[:space:]]*fn ${prefix}" crates modules --include='*.rs'; then
     missing="$missing $id"
   fi
 done

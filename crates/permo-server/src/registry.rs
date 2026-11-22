@@ -14,9 +14,13 @@
 //! restart is pending.
 //!
 //! The registry owns one live broadcast sender per site and hands a clone
-//! to every actor incarnation, so subscribers survive restarts.
+//! to every actor incarnation, so subscribers survive restarts. Live
+//! streams end when the server begins shutting down
+//! ([`SiteRegistry::close_streams`]), so they never hold up a graceful
+//! shutdown.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,7 +32,7 @@ use permo_core::{ActorId, Clock, SiteId, Timestamp};
 use permo_events::PackPin;
 use permo_service::{ServiceError, SiteService};
 use permo_store::{ChainError, Store, StoreError};
-use tokio::sync::{Mutex, Notify, broadcast, mpsc};
+use tokio::sync::{Mutex, Notify, broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::actor::{
@@ -71,6 +75,8 @@ struct Inner {
     slots: Mutex<BTreeMap<SiteId, Arc<Slot>>>,
     watchers: Mutex<Vec<JoinHandle<()>>>,
     closed: AtomicBool,
+    /// Becomes `true` when live streams must end.
+    streams_closing: watch::Sender<bool>,
 }
 
 struct Slot {
@@ -109,6 +115,7 @@ impl SiteRegistry {
                 slots: Mutex::new(BTreeMap::new()),
                 watchers: Mutex::new(Vec::new()),
                 closed: AtomicBool::new(false),
+                streams_closing: watch::Sender::new(false),
             }),
         }
     }
@@ -209,12 +216,28 @@ impl SiteRegistry {
         }
     }
 
+    /// Ends every live stream (now and from now on). Called when the server
+    /// begins shutting down; [`SiteRegistry::shutdown`] calls it too.
+    pub fn close_streams(&self) {
+        self.inner.streams_closing.send_replace(true);
+    }
+
+    /// Completes once [`SiteRegistry::close_streams`] has been called.
+    pub fn streams_closing(&self) -> impl Future<Output = ()> + Send + use<> {
+        let mut closing = self.inner.streams_closing.subscribe();
+        async move {
+            // An error means the registry is gone: end the stream too.
+            let _ = closing.wait_for(|closing| *closing).await;
+        }
+    }
+
     /// Stops every actor gracefully: each finishes the requests queued
     /// before the stop and exits; handles still held by callers then answer
     /// `Stopped`. No restarts happen after this is called; returns when
     /// every actor and watcher has ended.
     pub async fn shutdown(&self) {
         self.inner.closed.store(true, Ordering::SeqCst);
+        self.close_streams();
         let slots: Vec<Arc<Slot>> = self.inner.slots.lock().await.values().cloned().collect();
         for slot in slots {
             let running = {

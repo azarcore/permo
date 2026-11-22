@@ -16,6 +16,7 @@ pub mod config;
 pub mod error;
 pub mod registry;
 pub mod routes;
+pub mod stream;
 pub mod views;
 
 pub use actor::{

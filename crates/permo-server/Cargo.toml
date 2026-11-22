@@ -17,6 +17,7 @@ permo-service = { path = "../permo-service" }
 permo-spatial = { path = "../permo-spatial" }
 permo-store = { path = "../permo-store" }
 tokio = { workspace = true, features = ["time", "net", "signal"] }
+tokio-stream = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true }
 serde = { workspace = true }

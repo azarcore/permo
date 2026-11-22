@@ -165,6 +165,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sites/{site}", get(site_info))
         .route("/api/sites/{site}/permits/{permit}", get(permit_info))
         .route("/api/sites/{site}/events", get(events))
+        .route("/api/sites/{site}/stream", get(crate::stream::stream))
         .route("/api/sites/{site}/verify", get(verify))
         .route("/api/sites/{site}/verdict-map", get(verdict_map))
         .route(
@@ -384,7 +385,7 @@ const MAX_LISTED_SITES: usize = 200;
 /// A snapshot of `site` for a caller who holds at least one role there.
 /// A site that does not exist and a site where the caller has no role are
 /// the same `404`.
-async fn readable(
+pub(crate) async fn readable(
     state: &AppState,
     site: &SiteId,
     principal: &Principal,
@@ -632,6 +633,13 @@ pub async fn serve_on(
         config: cfg,
     });
     tracing::info!(addr = ?listener.local_addr().ok(), "permo server listening");
+    // Live streams never end on their own: close them when the shutdown
+    // begins, so draining the in-flight requests can finish.
+    let streams = registry.clone();
+    let shutdown = async move {
+        shutdown.await;
+        streams.close_streams();
+    };
     let served = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown)
         .await;

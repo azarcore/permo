@@ -28,10 +28,10 @@
 use std::sync::Arc;
 
 use chrono::TimeDelta;
-use permo_core::{ActorId, Clock, SiteId};
+use permo_core::{ActorId, Clock, SiteId, Timestamp};
 use permo_events::{
-    Command, CommandEnvelope, CommandRejected, ENGINE_VERSION, EventBody, MemoryResolver, PackPin,
-    ReplayError, SITE_ADMIN, SiteState, decode, replay, truncate_micros,
+    Command, CommandEnvelope, CommandRejected, ENGINE_VERSION, EventBody, MemoryResolver,
+    OutcomeDto, PackPin, ReplayError, SITE_ADMIN, SiteState, decode, replay, truncate_micros,
 };
 use permo_mod_permits::Transition;
 use permo_store::{ChainError, NewEvent, Store, StoreError};
@@ -243,14 +243,7 @@ impl SiteService {
     /// nothing. On a sequence conflict the site is reloaded and `Conflict`
     /// returned; on any error the state is unchanged (or reloaded).
     pub async fn execute(&mut self, env: CommandEnvelope) -> Result<EventBody, ServiceError> {
-        let server = self.clock.now();
-        if env.now > server + MAX_CLOCK_LEAD {
-            return Err(CommandRejected::FutureTime {
-                now: env.now,
-                server,
-            }
-            .into());
-        }
+        self.require_not_future(env.now)?;
         require_actors(&self.store, referenced_actors(&env)).await?;
         require_live_admin_left(&self.store, &self.state, &env).await?;
         let mut resolver = self.resolver.clone();
@@ -275,6 +268,62 @@ impl SiteService {
         }
         let mut next = self.state.clone();
         let body = next.execute(env, &resolver)?;
+        self.commit(next, resolver, body).await
+    }
+
+    /// Executes `Command::Tick` (not attributed) at `now`, like
+    /// [`SiteService::execute`], except that a tick which changed nothing —
+    /// no permit changed, no re-check ran and its outcome is `Ok` — is
+    /// discarded: nothing is appended and the state (including `seq` and
+    /// `last_now`) is unchanged, and `Ok(None)` is returned. Otherwise the
+    /// `Ticked` event is appended and returned.
+    pub async fn execute_tick(
+        &mut self,
+        now: Timestamp,
+    ) -> Result<Option<EventBody>, ServiceError> {
+        self.require_not_future(now)?;
+        let env = CommandEnvelope {
+            actor: None,
+            now,
+            command: Command::Tick,
+        };
+        let mut next = self.state.clone();
+        let body = next.execute(env, &self.resolver)?;
+        if let EventBody::Ticked {
+            changed,
+            outcome,
+            rechecks,
+            ..
+        } = &body
+            && changed.is_empty()
+            && rechecks.is_empty()
+            && *outcome == OutcomeDto::Ok
+        {
+            return Ok(None);
+        }
+        let resolver = self.resolver.clone();
+        self.commit(next, resolver, body).await.map(Some)
+    }
+
+    /// `FutureTime` when `now` is more than [`MAX_CLOCK_LEAD`] ahead of the
+    /// server clock.
+    fn require_not_future(&self, now: Timestamp) -> Result<(), ServiceError> {
+        let server = self.clock.now();
+        if now > server + MAX_CLOCK_LEAD {
+            return Err(CommandRejected::FutureTime { now, server }.into());
+        }
+        Ok(())
+    }
+
+    /// Appends `body` after the current head; on success `next` and
+    /// `resolver` replace the state. On a sequence conflict the site is
+    /// reloaded and `Conflict` returned.
+    async fn commit(
+        &mut self,
+        next: SiteState,
+        resolver: MemoryResolver,
+        body: EventBody,
+    ) -> Result<EventBody, ServiceError> {
         let event = NewEvent {
             body: body.clone(),
             recorded_at: truncate_micros(self.clock.now()),

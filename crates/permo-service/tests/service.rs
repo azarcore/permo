@@ -983,3 +983,57 @@ async fn invalid_finite_check_recorded_red(pool: PgPool) {
     let reopened = open(&store).await;
     assert_eq!(reopened.state().seq, 2);
 }
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn noop_tick_not_recorded(pool: PgPool) {
+    let store = store_of(pool).await;
+    let mut svc = created(&store).await;
+    let last_now = svc.state().last_now;
+    assert_eq!(svc.execute_tick(at(7, 0)).await.unwrap(), None);
+    assert_eq!(svc.state().seq, 1);
+    assert_eq!(svc.state().last_now, last_now);
+    assert_eq!(store.head(&site()).await.unwrap().0, 1);
+    // The clock check still applies.
+    let r = svc.execute_tick(at(23, 6)).await;
+    assert!(
+        matches!(
+            r,
+            Err(ServiceError::Rejected(
+                permo_events::CommandRejected::FutureTime { .. }
+            ))
+        ),
+        "{r:?}"
+    );
+    assert_eq!(open(&store).await.state().seq, 1);
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn effective_tick_recorded(pool: PgPool) {
+    let store = store_of(pool).await;
+    let mut svc = created(&store).await;
+    staff(&mut svc).await;
+    run(
+        &mut svc,
+        Some("alice"),
+        at(7, 5),
+        create_permit("gas", "gas-line-work", space("L2-plant-room")),
+    )
+    .await
+    .unwrap();
+    issue(&mut svc, "gas", 7).await;
+    let seq = svc.state().seq;
+    // The permit window [8, 12) ends inside the tick's window.
+    let body = svc.execute_tick(at(12, 0)).await.unwrap().unwrap();
+    let EventBody::Ticked { now, changed, .. } = body else {
+        panic!("{body:?}");
+    };
+    assert_eq!(now, at(12, 0));
+    assert_eq!(changed, vec!["gas".to_string()]);
+    assert_eq!(svc.state().seq, seq + 1);
+    assert_eq!(svc.state().last_now, Some(at(12, 0)));
+    assert_eq!(store.head(&site()).await.unwrap().0, seq + 1);
+    assert_eq!(permit_state(&svc, "gas"), "expired");
+    let reopened = open(&store).await;
+    assert_eq!(reopened.state().seq, seq + 1);
+    assert_eq!(permit_state(&reopened, "gas"), "expired");
+}

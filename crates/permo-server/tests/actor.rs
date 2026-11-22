@@ -1,0 +1,422 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use chrono::{TimeZone, Utc};
+use permo_core::{ActorId, ManualClock, PermitId, RoleId, SiteId, TimeWindow, Timestamp};
+use permo_events::{Command, EventBody, decode, truncate_micros};
+use permo_mod_permits::Transition;
+use permo_mod_zones::SiteModel;
+use permo_pack::read_pack_sources;
+use permo_server::{
+    ActorConfig, ActorError, ActorExit, HandleError, HookAction, LiveEvent, SiteHandle,
+    spawn_site_actor,
+};
+use permo_service::SiteService;
+use permo_spatial::Shape;
+use permo_store::Store;
+use sqlx::PgPool;
+use tokio::sync::{Notify, broadcast};
+use tokio::task::JoinHandle;
+
+const VOCAB: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../packs/_vocabulary/hazards.toml"
+);
+const FACILITY: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../packs/facility-maintenance"
+);
+const BUILDING: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../scenarios/sites/demo-building.toml"
+);
+
+fn at(h: u32, m: u32) -> Timestamp {
+    Utc.with_ymd_and_hms(2026, 11, 23, h, m, 0).unwrap()
+}
+
+fn site() -> SiteId {
+    SiteId::new("demo")
+}
+
+const ACTORS: [&str; 4] = ["root", "alice", "bob", "ivan"];
+
+async fn store_of(pool: PgPool) -> Store {
+    for id in ACTORS {
+        sqlx::query("INSERT INTO actors (actor_id, display_name, created_at) VALUES ($1, $1, $2)")
+            .bind(id)
+            .bind(at(6, 0))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    Store::from_pool(pool)
+}
+
+fn model_text() -> String {
+    std::fs::read_to_string(BUILDING).unwrap()
+}
+
+async fn created(store: &Store, clock: Arc<ManualClock>) -> SiteService {
+    let pin = store
+        .publish_pack(&read_pack_sources(Path::new(FACILITY)).unwrap(), at(6, 0))
+        .await
+        .unwrap();
+    SiteService::create(
+        store.clone(),
+        clock,
+        site(),
+        model_text(),
+        std::fs::read_to_string(VOCAB).unwrap(),
+        vec![pin],
+        vec![ActorId::new("root")],
+    )
+    .await
+    .unwrap()
+}
+
+fn cfg() -> ActorConfig {
+    ActorConfig {
+        channel_capacity: 256,
+        broadcast_capacity: 1024,
+        tick_interval: Duration::from_secs(30),
+        hook: None,
+    }
+}
+
+fn spawn(
+    svc: SiteService,
+    clock: Arc<ManualClock>,
+    cfg: ActorConfig,
+) -> (SiteHandle, JoinHandle<ActorExit>) {
+    let (live, _) = broadcast::channel::<LiveEvent>(cfg.broadcast_capacity);
+    spawn_site_actor(svc, clock, cfg, live)
+}
+
+fn grant(actor: &str, role: &str) -> Command {
+    Command::GrantRole {
+        actor: ActorId::new(actor),
+        role: RoleId::new(role),
+    }
+}
+
+fn space(id: &str) -> Shape {
+    SiteModel::from_toml_str("site_model.toml", &model_text())
+        .unwrap()
+        .space_shape(&permo_core::SpaceId::new(id))
+        .unwrap()
+        .clone()
+}
+
+fn check() -> Command {
+    Command::Check {
+        work_type: permo_core::WorkTypeId::new("facility-maintenance/hot-work"),
+        volume: space("L2-plant-room"),
+        window: TimeWindow::new(at(8, 0), Some(at(9, 0))).unwrap(),
+    }
+}
+
+async fn stored_bodies(store: &Store) -> Vec<(i64, EventBody)> {
+    store
+        .read_events(&site())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| (e.seq, decode(&e.payload).unwrap()))
+        .collect()
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn commands_are_serialized_and_timestamped(pool: PgPool) {
+    let store = store_of(pool).await;
+    // Sub-microsecond part: the actor must truncate it.
+    let start = at(7, 0) + chrono::Duration::nanoseconds(123_456_789);
+    let clock = Arc::new(ManualClock::new(start));
+    let svc = created(&store, clock.clone()).await;
+    // Every command moves the server clock one second before it executes.
+    let hook_clock = clock.clone();
+    let cfg = ActorConfig {
+        hook: Some(Arc::new(move |_: &Command| {
+            hook_clock.advance(chrono::Duration::seconds(1));
+            HookAction::Proceed
+        })),
+        ..cfg()
+    };
+    let (handle, _join) = spawn(svc, clock.clone(), cfg);
+
+    let calls = (0..20).map(|_| handle.execute(Some(ActorId::new("root")), check()));
+    let results: Vec<_> = futures::future::join_all(calls).await;
+    let mut recorded: Vec<_> = results.into_iter().map(|r| r.unwrap()).collect();
+    recorded.sort_by_key(|r| r.seq);
+    let seqs: Vec<i64> = recorded.iter().map(|r| r.seq).collect();
+    assert_eq!(seqs, (2..=21).collect::<Vec<_>>());
+    for (k, r) in recorded.iter().enumerate() {
+        let expected = truncate_micros(start + chrono::Duration::seconds(k as i64 + 1));
+        assert_eq!(r.body.now(), Some(expected), "seq {}", r.seq);
+    }
+    let stored = stored_bodies(&store).await;
+    assert_eq!(stored.len(), 21);
+    for r in &recorded {
+        assert_eq!(stored[(r.seq - 1) as usize], (r.seq, r.body.clone()));
+    }
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn snapshot_reflects_last_command(pool: PgPool) {
+    let store = store_of(pool).await;
+    let clock = Arc::new(ManualClock::new(at(7, 0)));
+    let svc = created(&store, clock.clone()).await;
+    let (handle, _join) = spawn(svc, clock, cfg());
+    assert_eq!(handle.snapshot().await.unwrap().seq, 1);
+    let r = handle
+        .execute(Some(ActorId::new("root")), grant("alice", "requester"))
+        .await
+        .unwrap();
+    assert_eq!(r.seq, 2);
+    let snap = handle.snapshot().await.unwrap();
+    assert_eq!(snap.seq, 2);
+    assert_eq!(snap.state.seq, 2);
+    assert!(snap.state.roles.has(&ActorId::new("alice"), "requester"));
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn successful_commands_are_broadcast(pool: PgPool) {
+    let store = store_of(pool).await;
+    let clock = Arc::new(ManualClock::new(at(7, 0)));
+    let svc = created(&store, clock.clone()).await;
+    let (handle, _join) = spawn(svc, clock, cfg());
+    let mut live = handle.subscribe();
+    let r = handle
+        .execute(Some(ActorId::new("root")), grant("alice", "requester"))
+        .await
+        .unwrap();
+    let event = live.recv().await.unwrap();
+    assert_eq!(event.site, site());
+    assert_eq!(event.seq, r.seq);
+    assert_eq!(event.body, r.body);
+    // A rejected command is not broadcast.
+    let rejected = handle
+        .execute(Some(ActorId::new("mallory")), grant("alice", "issuer"))
+        .await;
+    assert!(
+        matches!(rejected, Err(HandleError::Actor(ActorError::Service(_)))),
+        "{rejected:?}"
+    );
+    assert!(matches!(
+        live.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+}
+
+async fn run(svc: &mut SiteService, actor: &str, now: Timestamp, command: Command) {
+    svc.execute(permo_events::CommandEnvelope {
+        actor: Some(ActorId::new(actor)),
+        now,
+        command,
+    })
+    .await
+    .unwrap();
+}
+
+fn transition(id: &str, t: Transition) -> Command {
+    Command::Transition {
+        permit: PermitId::new(id),
+        transition: t,
+    }
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn ticks_fire_on_interval(pool: PgPool) {
+    let store = store_of(pool).await;
+    let clock = Arc::new(ManualClock::new(at(7, 0)));
+    let svc = created(&store, clock.clone()).await;
+
+    // Phase 1: nothing to do — a no-op tick is neither recorded nor
+    // broadcast.
+    tokio::time::pause();
+    let (handle, join) = spawn(svc, clock.clone(), cfg());
+    let mut live = handle.subscribe();
+    tokio::time::advance(Duration::from_secs(30)).await;
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    drop(handle);
+    assert!(matches!(join.await.unwrap(), ActorExit::Shutdown));
+    tokio::time::resume();
+    assert_eq!(store.head(&site()).await.unwrap().0, 1);
+    assert!(matches!(
+        live.try_recv(),
+        Err(broadcast::error::TryRecvError::Closed)
+    ));
+
+    // Phase 2: an active permit whose window [8, 12) ends inside the next
+    // tick's window.
+    let mut svc = SiteService::open(store.clone(), clock.clone(), site())
+        .await
+        .unwrap();
+    for (actor, role) in [
+        ("alice", "requester"),
+        ("bob", "area-authority"),
+        ("ivan", "issuer"),
+    ] {
+        run(&mut svc, "root", at(7, 0), grant(actor, role)).await;
+    }
+    clock.set(at(7, 30));
+    run(
+        &mut svc,
+        "alice",
+        at(7, 5),
+        Command::CreatePermit {
+            permit: PermitId::new("gas"),
+            permit_type: "facility-maintenance/gas-line-work".into(),
+            holder: ActorId::new("alice"),
+            volume: space("L2-plant-room"),
+            window: TimeWindow::new(at(8, 0), Some(at(12, 0))).unwrap(),
+        },
+    )
+    .await;
+    run(
+        &mut svc,
+        "alice",
+        at(7, 10),
+        transition("gas", Transition::Request),
+    )
+    .await;
+    run(
+        &mut svc,
+        "bob",
+        at(7, 20),
+        transition("gas", Transition::Approve),
+    )
+    .await;
+    run(
+        &mut svc,
+        "ivan",
+        at(7, 30),
+        transition("gas", Transition::Issue),
+    )
+    .await;
+    let before = svc.state().seq;
+    clock.set(at(12, 0));
+
+    tokio::time::pause();
+    let (handle, join) = spawn(svc, clock.clone(), cfg());
+    let mut live = handle.subscribe();
+    tokio::time::advance(Duration::from_secs(30)).await;
+    let event = live.recv().await.unwrap();
+    drop(handle);
+    assert!(matches!(join.await.unwrap(), ActorExit::Shutdown));
+    tokio::time::resume();
+
+    assert_eq!(event.seq, before + 1);
+    let EventBody::Ticked { now, changed, .. } = &event.body else {
+        panic!("{:?}", event.body);
+    };
+    assert_eq!(*now, at(12, 0));
+    assert_eq!(changed, &vec!["gas".to_string()]);
+    let stored = stored_bodies(&store).await;
+    assert_eq!(
+        stored[before as usize],
+        (event.seq, event.body.clone()),
+        "the broadcast tick is the recorded one"
+    );
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn busy_when_channel_full(pool: PgPool) {
+    let store = store_of(pool).await;
+    let clock = Arc::new(ManualClock::new(at(7, 0)));
+    let svc = created(&store, clock.clone()).await;
+    let started = Arc::new(Notify::new());
+    let hook_started = started.clone();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let cfg = ActorConfig {
+        channel_capacity: 1,
+        hook: Some(Arc::new(move |_: &Command| {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                hook_started.notify_one();
+                HookAction::Delay(Duration::from_millis(500))
+            } else {
+                HookAction::Proceed
+            }
+        })),
+        ..cfg()
+    };
+    let (handle, _join) = spawn(svc, clock, cfg);
+    // The first command occupies the actor ...
+    let slow = tokio::spawn({
+        let handle = handle.clone();
+        async move { handle.execute(Some(ActorId::new("root")), check()).await }
+    });
+    started.notified().await;
+    // ... the second fills the channel (capacity 1) ...
+    let queued = tokio::spawn({
+        let handle = handle.clone();
+        async move { handle.execute(Some(ActorId::new("root")), check()).await }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // ... and the third is refused at once, without waiting.
+    let busy = handle.execute(Some(ActorId::new("root")), check()).await;
+    assert!(matches!(busy, Err(HandleError::Busy)), "{busy:?}");
+    assert_eq!(slow.await.unwrap().unwrap().seq, 2);
+    assert_eq!(queued.await.unwrap().unwrap().seq, 3);
+    assert_eq!(store.head(&site()).await.unwrap().0, 3);
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn panic_in_command_fails_actor(pool: PgPool) {
+    let store = store_of(pool).await;
+    let clock = Arc::new(ManualClock::new(at(7, 0)));
+    let svc = created(&store, clock.clone()).await;
+    let cfg = ActorConfig {
+        hook: Some(Arc::new(|_: &Command| HookAction::Panic)),
+        ..cfg()
+    };
+    let (handle, join) = spawn(svc, clock, cfg);
+    let r = handle
+        .execute(Some(ActorId::new("root")), grant("alice", "requester"))
+        .await;
+    assert!(
+        matches!(r, Err(HandleError::Actor(ActorError::Stopped))),
+        "{r:?}"
+    );
+    assert!(matches!(join.await.unwrap(), ActorExit::Failed(_)));
+    let r = handle.snapshot().await.err();
+    assert!(matches!(r, Some(HandleError::Stopped)), "{r:?}");
+    assert_eq!(store.head(&site()).await.unwrap().0, 1);
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn cancelled_caller_still_recorded(pool: PgPool) {
+    let store = store_of(pool).await;
+    let clock = Arc::new(ManualClock::new(at(7, 0)));
+    let svc = created(&store, clock.clone()).await;
+    let cfg = ActorConfig {
+        hook: Some(Arc::new(|_: &Command| {
+            HookAction::Delay(Duration::from_millis(200))
+        })),
+        ..cfg()
+    };
+    let (handle, join) = spawn(svc, clock, cfg);
+    let cancelled = tokio::time::timeout(
+        Duration::from_millis(20),
+        handle.execute(Some(ActorId::new("root")), grant("alice", "requester")),
+    )
+    .await;
+    assert!(cancelled.is_err());
+    // Requests are served in order: the snapshot sees the cancelled command.
+    let snap = handle.snapshot().await.unwrap();
+    assert_eq!(snap.seq, 2);
+    drop(handle);
+    assert!(matches!(join.await.unwrap(), ActorExit::Shutdown));
+    assert_eq!(store.head(&site()).await.unwrap().0, 2);
+}

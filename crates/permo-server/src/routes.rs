@@ -324,6 +324,15 @@ pub fn router(state: AppState) -> Router {
         state.config.max_concurrent_requests,
     ));
     let streams = Arc::new(tokio::sync::Semaphore::new(state.config.max_streams));
+    // A renamed stream route would silently fall under the general limit
+    // (and lose its own); pinned by the `stream_path_is_the_stream_route`
+    // test as well.
+    debug_assert!(
+        ROUTES
+            .iter()
+            .any(|r| r.method == "GET" && r.path == STREAM_PATH),
+        "STREAM_PATH is not a route"
+    );
     let mut by_path: BTreeMap<&'static str, MethodRouter<AppState>> = BTreeMap::new();
     for route in ROUTES {
         let Some(mut handler) = handler_of(route) else {
@@ -1081,8 +1090,20 @@ async fn shutdown_signal() {
 
 #[cfg(test)]
 mod tests {
-    use super::{ROUTES, handler_of, strict_mismatch};
+    use super::{ROUTES, STREAM_PATH, handler_of, strict_mismatch};
     use serde_json::json;
+
+    /// The stream limit is attached by path: `STREAM_PATH` must name the
+    /// live stream route, or streams would fall under the general limit.
+    #[test]
+    fn stream_path_is_the_stream_route() {
+        let streams: Vec<_> = ROUTES
+            .iter()
+            .filter(|r| r.path.ends_with("/stream"))
+            .map(|r| (r.method, r.path))
+            .collect();
+        assert_eq!(streams, [("GET", STREAM_PATH)]);
+    }
 
     #[test]
     fn every_route_has_a_handler() {

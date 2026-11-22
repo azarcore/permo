@@ -21,7 +21,7 @@ where plan N is the implementation plan that delivers or will deliver the mitiga
 | H12 | Server process crash loses state (a panicking site actor drops or doubles commands) | SR-SRV-002; the restart reopens the site from the event log, and SR-SRV-001 shows a full server restart keeps a system suspension; SR-SRV-006: an ambiguous append (committed, but the connection was lost) reloads the site from the log instead of leaving it stale | mitigated (plan 3a) |
 | H13 | Impersonation via request body (a client names another actor, roles or a time) or via a stale credential | SR-SRV-003, SR-SRV-004 | mitigated (plan 3a) |
 | H14 | Silent missed live updates (a subscriber shows a stale, safe-looking picture) | SR-SRV-005; SR-SRV-001 shows a suspension reaching a live subscriber; SR-SRV-006: events recorded by an ambiguous append are published after the reload; a quarantined site ends open streams with an explicit `unavailable` event (`quarantine_ends_open_streams`) | mitigated (plan 3a) |
-| H15 | The server is made unavailable, or cannot be stopped, by stalled or numerous clients | SR-SRV-008 (shutdown grace deadline; 10 s header-read timeout, `stalled_header_is_disconnected`); a server-wide concurrency limit (`max_concurrent_requests`, `timeouts_and_concurrency_limit`) | mitigated (plan 3a) |
+| H15 | The server is made unavailable, or cannot be stopped, by stalled or numerous clients | SR-SRV-008 (shutdown grace deadline; 10 s header-read timeout, `stalled_header_is_disconnected`); a server-wide concurrency limit (`max_concurrent_requests`, `timeouts_and_concurrency_limit`); live streams capped separately so they cannot starve commands (`max_streams`, SR-SRV-012 `sr_srv_012_streams_cannot_starve_commands`) | mitigated (plan 3a; stream cap plan 3b) |
 | H16 | Secrets (the database password) printed in error messages or logs | SR-SRV-009; `ServerConfig`'s `Debug` redacts the database URL; API errors never carry store or SQL details | mitigated (plan 3a) |
 
 ## Residual risks (server)
@@ -44,8 +44,10 @@ where plan N is the implementation plan that delivers or will deliver the mitiga
   starts answering) only after every earlier site has been replayed.
 - Recorded inputs (labels, reasons, shapes) are bounded only by the request body limit
   (`max_body_bytes`, default 1 MiB); per-field caps are plan 3b.
-- The concurrency limit counts open live streams: `max_concurrent_requests` streams held
-  open starve every other request (each then times out with `503`).
+- Live streams have their own server-wide cap (`max_streams`, below
+  `max_concurrent_requests`): they cannot starve commands and reads, but one member can
+  still take every stream slot and lock other members out of live feeds (`503
+  too_many_streams`); per-principal stream caps are plan 3c.
 - Loss of the advisory lock's database session is not detected: if the connection holding
   the lock drops, the lock is released while the server keeps running, and a second
   instance could then start and run actors for the same sites (appends stay serialised by

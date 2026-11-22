@@ -151,8 +151,9 @@ pub struct ServerConfig {
     /// requests wait (bounded by the request timeout). Live streams do not
     /// count here (see `max_streams`).
     pub max_concurrent_requests: usize,
-    /// Live streams open at once, server-wide (default 256; must be less
-    /// than `max_concurrent_requests`). Each open stream holds one of these
+    /// Live streams open at once, server-wide (default
+    /// `min(256, max_concurrent_requests - 1)`; must be greater than zero
+    /// and less than `max_concurrent_requests`). Each open stream holds one of these
     /// slots until it ends; a stream beyond them is refused at once with
     /// `503 too_many_streams`.
     pub max_streams: usize,
@@ -268,7 +269,12 @@ impl ServerConfig {
             file.max_concurrent_requests.unwrap_or(512),
             "max_concurrent_requests",
         )?;
-        let max_streams = positive(file.max_streams.unwrap_or(256), "max_streams")?;
+        // Unset: 256, but always leaving room for commands and reads.
+        let max_streams = positive(
+            file.max_streams
+                .unwrap_or_else(|| max_concurrent_requests.saturating_sub(1).min(256)),
+            "max_streams",
+        )?;
         if max_streams >= max_concurrent_requests {
             return Err(ConfigError::Invalid {
                 field: "max_streams",

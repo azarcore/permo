@@ -175,6 +175,7 @@ export const copy = {
     signedInAs: (actor: string) => `Signed in as ${actor}`,
     signOut: "Sign out",
     loadingSite: "Loading site…",
+    siteRefreshFailed: (why: string) => `Could not refresh this site's details. ${why}`,
   },
 
   live: {

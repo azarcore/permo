@@ -9,6 +9,7 @@ import { isSafetyManager, useSite, useSites } from "../api/sites";
 import { copy } from "../copy";
 import { LiveIndicator, NotLiveBanner } from "../live/LiveIndicator";
 import { LiveProvider } from "../live/LiveProvider";
+import { ErrorNotice } from "./ErrorNotice";
 import { paths } from "./paths";
 
 function AccountMenu() {
@@ -75,7 +76,7 @@ function SiteFrame({ site }: { site: string }) {
       <main id="main" className="shell__main" tabIndex={-1}>
         <NotLiveBanner />
         {siteQuery.isPending && <p className="muted">{copy.shell.loadingSite}</p>}
-        {siteQuery.isError && (
+        {siteQuery.isError && siteQuery.data === undefined && (
           <div className="notice" role="alert">
             <p>{userMessage(siteQuery.error)}</p>
             <button type="button" className="button" onClick={() => void siteQuery.refetch()}>
@@ -83,7 +84,15 @@ function SiteFrame({ site }: { site: string }) {
             </button>
           </div>
         )}
-        {siteQuery.isSuccess && <Outlet />}
+        {/* A failed background refetch keeps the screen (and any open
+            dialog or form on it): the failure is a banner above it. */}
+        {siteQuery.isError && siteQuery.data !== undefined && (
+          <ErrorNotice
+            message={copy.shell.siteRefreshFailed(userMessage(siteQuery.error))}
+            onRetry={() => void siteQuery.refetch()}
+          />
+        )}
+        {siteQuery.data !== undefined && <Outlet />}
       </main>
     </div>
   );

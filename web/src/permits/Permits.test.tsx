@@ -641,6 +641,49 @@ describe("permits", () => {
     await waitFor(() => expect(within(decision).getByText(copy.verdict.green)).toBeInTheDocument());
   });
 
+  it("site_refetch_failure_keeps_open_dialog", async () => {
+    current = permitView({ allowed_transitions: ["approve"] });
+    const stream = pushableStream();
+    let siteFails = false;
+    mockFetch(
+      stream.route,
+      (req) =>
+        siteFails && req.method === "GET" && req.url === "/api/sites/s1"
+          ? json(500, { error: "internal", message: "boom" })
+          : undefined,
+      ...siteRoutes(),
+    );
+    const user = userEvent.setup();
+    await openDetail();
+    await user.click(await screen.findByRole("button", { name: "Approve" }));
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("Statement text for approve.");
+    await user.click(within(dialog).getByRole("checkbox", { name: "I have read this statement" }));
+
+    // A role change refetches everything of the site; the site read fails.
+    siteFails = true;
+    stream.push(frame(43, "role_granted"));
+    expect(
+      await screen.findByText(copy.shell.siteRefreshFailed(copy.errors.server)),
+    ).toBeInTheDocument();
+    // The dialog (and what was ticked in it) is still there.
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(within(dialog).getByRole("checkbox", { name: "I have read this statement" })).toBeChecked();
+    // The screen behind the modal dialog is still mounted.
+    expect(screen.getByRole("heading", { level: 1, name: /HOT-1/, hidden: true })).toBeInTheDocument();
+
+    // Retry from the banner (behind the modal, so after closing it): the
+    // banner goes once the site loads.
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    siteFails = false;
+    const banner = screen.getByText(copy.shell.siteRefreshFailed(copy.errors.server)).closest(".notice");
+    await user.click(within(banner as HTMLElement).getByRole("button", { name: copy.errors.retry }));
+    await waitFor(() =>
+      expect(screen.queryByText(copy.shell.siteRefreshFailed(copy.errors.server))).toBeNull(),
+    );
+  });
+
   it("history_starts_from_recent_window", async () => {
     siteSeq = 5000;
     const { seen } = mockFetch(...siteRoutes());

@@ -53,6 +53,8 @@ pub enum ApiError {
     ShuttingDown,
     #[error("the site changed concurrently; the command was not executed")]
     Conflict,
+    #[error("the site already exists")]
+    SiteExists,
     #[error("unknown or erased actor {0}")]
     UnknownActor(ActorId),
     /// Details are logged when the response is built, never sent.
@@ -85,7 +87,7 @@ impl ApiError {
             | ApiError::Timeout
             | ApiError::Quarantined
             | ApiError::ShuttingDown => StatusCode::SERVICE_UNAVAILABLE,
-            ApiError::Conflict => StatusCode::CONFLICT,
+            ApiError::Conflict | ApiError::SiteExists => StatusCode::CONFLICT,
             ApiError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
@@ -113,6 +115,7 @@ impl ApiError {
             ApiError::Quarantined => "quarantined",
             ApiError::ShuttingDown => "shutting_down",
             ApiError::Conflict => "conflict",
+            ApiError::SiteExists => "site_exists",
             ApiError::UnknownActor(_) => "unknown_actor",
             ApiError::Internal(_) => "internal",
         }
@@ -166,6 +169,7 @@ impl From<ServiceError> for ApiError {
             ServiceError::Rejected(r) => ApiError::Rejected(r),
             ServiceError::Conflict => ApiError::Conflict,
             ServiceError::UnknownActor(a) => ApiError::UnknownActor(a),
+            ServiceError::Store(StoreError::SiteExists) => ApiError::SiteExists,
             ServiceError::Store(e) => ApiError::Internal(format!("store: {e}")),
             ServiceError::Chain(e) => ApiError::Internal(format!("chain: {e}")),
             ServiceError::Replay(e) => ApiError::Internal(format!("replay: {e}")),

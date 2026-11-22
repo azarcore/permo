@@ -4,13 +4,14 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{DefaultBodyLimit, FromRequest, Request, State};
+use axum::extract::{DefaultBodyLimit, FromRequest, Path, Request, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use permo_core::{Clock, SystemClock};
-use permo_store::Store;
+use permo_core::{ActivityId, ActorId, Clock, PermitId, RoleId, SiteId, SystemClock};
+use permo_events::Command;
+use permo_store::{Principal, Store};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -23,6 +24,10 @@ use crate::auth::Authenticated;
 use crate::config::ServerConfig;
 use crate::error::{ApiError, error_body};
 use crate::registry::SiteRegistry;
+use crate::views::{
+    ActivatePacksRequest, CheckRequest, CloseAreaRequest, ConfirmControlRequest,
+    CreatePermitRequest, CreateSiteRequest, GrantRoleRequest, TransitionRequest, recorded_view,
+};
 
 /// Shared by every request handler. Cheap to clone.
 #[derive(Clone)]
@@ -58,6 +63,25 @@ pub fn router(state: AppState) -> Router {
         .route("/api/health", get(health))
         .route("/api/auth/token", post(issue_token))
         .route("/api/whoami", get(whoami))
+        .route("/api/sites", post(create_site))
+        .route("/api/sites/{site}/permits", post(create_permit))
+        .route(
+            "/api/sites/{site}/permits/{permit}/transitions",
+            post(transition_permit),
+        )
+        .route(
+            "/api/sites/{site}/permits/{permit}/controls",
+            post(confirm_control),
+        )
+        .route("/api/sites/{site}/areas", post(close_area))
+        .route("/api/sites/{site}/areas/{area}", delete(reopen_area))
+        .route("/api/sites/{site}/roles", post(grant_role))
+        .route(
+            "/api/sites/{site}/roles/{actor}/{role}",
+            delete(revoke_role),
+        )
+        .route("/api/sites/{site}/packs/activate", post(activate_packs))
+        .route("/api/sites/{site}/checks", post(check))
         .fallback(not_found)
         .with_state(state)
         .layer(RequestBodyLimitLayer::new(max_body))
@@ -114,6 +138,128 @@ async fn whoami(Authenticated(principal): Authenticated) -> Json<Value> {
         "actor": principal.actor.as_str(),
         "account": principal.account.as_str(),
     }))
+}
+
+/// `POST /api/sites`: the caller must be one of the new site's admins.
+/// Answers `201 {"seq": 1}` (the `SiteCreated` event).
+async fn create_site(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    ApiJson(req): ApiJson<CreateSiteRequest>,
+) -> Result<Response, ApiError> {
+    if !req.admins.contains(&principal.actor) {
+        return Err(ApiError::Forbidden);
+    }
+    state
+        .registry
+        .create_site(
+            req.site,
+            req.site_model_toml,
+            req.vocabulary_toml,
+            req.packs,
+            req.admins,
+        )
+        .await?;
+    Ok((StatusCode::CREATED, Json(json!({"seq": 1}))).into_response())
+}
+
+/// Runs `command` on `site`'s actor as the authenticated caller; the actor
+/// stamps the server time. Answers `201 {seq, event}` for every recorded
+/// command, whatever its outcome.
+async fn execute(
+    state: &AppState,
+    site: &SiteId,
+    principal: Principal,
+    command: Command,
+) -> Result<Response, ApiError> {
+    let handle = state.registry.get(site).await?;
+    let recorded = handle.execute(Some(principal.actor), command).await?;
+    Ok((StatusCode::CREATED, Json(recorded_view(&recorded)?)).into_response())
+}
+
+async fn create_permit(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path(site): Path<SiteId>,
+    ApiJson(req): ApiJson<CreatePermitRequest>,
+) -> Result<Response, ApiError> {
+    execute(&state, &site, principal, req.into_command()?).await
+}
+
+async fn transition_permit(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path((site, permit)): Path<(SiteId, PermitId)>,
+    ApiJson(req): ApiJson<TransitionRequest>,
+) -> Result<Response, ApiError> {
+    execute(&state, &site, principal, req.into_command(permit)).await
+}
+
+async fn confirm_control(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path((site, permit)): Path<(SiteId, PermitId)>,
+    ApiJson(req): ApiJson<ConfirmControlRequest>,
+) -> Result<Response, ApiError> {
+    execute(&state, &site, principal, req.into_command(permit)).await
+}
+
+async fn close_area(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path(site): Path<SiteId>,
+    ApiJson(req): ApiJson<CloseAreaRequest>,
+) -> Result<Response, ApiError> {
+    execute(&state, &site, principal, req.into_command()?).await
+}
+
+async fn reopen_area(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path((site, area)): Path<(SiteId, ActivityId)>,
+) -> Result<Response, ApiError> {
+    execute(&state, &site, principal, Command::ReopenArea { area }).await
+}
+
+async fn grant_role(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path(site): Path<SiteId>,
+    ApiJson(req): ApiJson<GrantRoleRequest>,
+) -> Result<Response, ApiError> {
+    execute(&state, &site, principal, req.into_command()).await
+}
+
+async fn revoke_role(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path((site, actor, role)): Path<(SiteId, ActorId, RoleId)>,
+) -> Result<Response, ApiError> {
+    execute(
+        &state,
+        &site,
+        principal,
+        Command::RevokeRole { actor, role },
+    )
+    .await
+}
+
+async fn activate_packs(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path(site): Path<SiteId>,
+    ApiJson(req): ApiJson<ActivatePacksRequest>,
+) -> Result<Response, ApiError> {
+    execute(&state, &site, principal, req.into_command()).await
+}
+
+async fn check(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path(site): Path<SiteId>,
+    ApiJson(req): ApiJson<CheckRequest>,
+) -> Result<Response, ApiError> {
+    execute(&state, &site, principal, req.into_command()?).await
 }
 
 /// Gives error responses made outside the handlers (timeout, body limit,

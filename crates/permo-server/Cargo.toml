@@ -12,7 +12,9 @@ workspace = true
 chrono = { workspace = true }
 permo-core = { path = "../permo-core" }
 permo-events = { path = "../permo-events" }
+permo-mod-permits = { path = "../../modules/permo-mod-permits" }
 permo-service = { path = "../permo-service" }
+permo-spatial = { path = "../permo-spatial" }
 permo-store = { path = "../permo-store" }
 tokio = { workspace = true, features = ["time", "net", "signal"] }
 anyhow = { workspace = true }
@@ -32,7 +34,5 @@ tower = { workspace = true, features = ["util"] }
 chrono = { workspace = true }
 sqlx = { workspace = true }
 tokio = { workspace = true, features = ["time", "test-util"] }
-permo-mod-permits = { path = "../../modules/permo-mod-permits" }
 permo-mod-zones = { path = "../../modules/permo-mod-zones" }
 permo-pack = { path = "../permo-pack" }
-permo-spatial = { path = "../permo-spatial" }

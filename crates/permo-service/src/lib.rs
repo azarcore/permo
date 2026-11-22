@@ -189,7 +189,10 @@ impl SiteService {
         packs: Vec<PackPin>,
         admins: Vec<ActorId>,
     ) -> Result<SiteService, ServiceError> {
-        require_actors(&store, admins.iter().map(|a| (a, Need::Live))).await?;
+        // Collected first: a closure-carrying iterator held across the
+        // awaits would keep this future from being provably `Send`.
+        let needs: Vec<(&ActorId, Need)> = admins.iter().map(|a| (a, Need::Live)).collect();
+        require_actors(&store, needs).await?;
         let body = EventBody::SiteCreated {
             site: site.as_str().to_string(),
             engine_version: ENGINE_VERSION.to_string(),

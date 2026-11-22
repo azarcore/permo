@@ -16,6 +16,7 @@ pub mod config;
 pub mod error;
 pub mod registry;
 pub mod routes;
+pub mod views;
 
 pub use actor::{
     ActorConfig, ActorError, ActorExit, HandleError, Hook, HookAction, LiveEvent, Recorded,

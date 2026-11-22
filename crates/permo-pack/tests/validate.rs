@@ -269,3 +269,23 @@ fn lookups_work_type_control_permit_refs() {
     let ids: Vec<_> = set.refs().into_iter().map(|r| r.id).collect();
     assert_eq!(ids, ["mini", "other"]);
 }
+
+#[test]
+fn cross_rule_with_undefined_control_kind_is_error() {
+    let ghost = Control {
+        kind: ControlKindId::new("ghost-control"),
+        params: Default::default(),
+    };
+    let rule = MatrixRule {
+        a: wt("mini", "a"),
+        b: wt("other", "c"),
+        verdict: MatrixVerdict::Conditional {
+            controls: [ghost].into(),
+        },
+    };
+    let errs = PackSet::new(vec![mini(), other()], &vocab(), vec![rule]).unwrap_err();
+    assert!(errs.iter().any(|i| i.file == "cross-matrix"
+        && i.message.contains("ghost-control")
+        && i.message.contains("mini/a")
+        && i.message.contains("other/c")));
+}

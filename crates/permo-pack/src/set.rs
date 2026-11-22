@@ -83,6 +83,11 @@ impl PackSet {
         }
 
         let mut cross = BTreeMap::new();
+        let known_controls: BTreeSet<&str> = packs
+            .iter()
+            .flat_map(|p| p.controls.iter())
+            .map(|c| c.kind.as_str())
+            .collect();
         for r in cross_matrix {
             let ctx = format!("cross rule ({}, {})", r.a.as_str(), r.b.as_str());
             let pa = work_types.get(&r.a).map(|(pi, _)| *pi);
@@ -91,22 +96,35 @@ impl PackSet {
                 (Some(x), Some(y)) if x != y => {}
                 (Some(_), Some(_)) => {
                     issues.push(PackIssue::new(
-                        "cross_matrix",
+                        "cross-matrix",
                         format!("{ctx}: work types must belong to different packs"),
                     ));
                     continue;
                 }
                 _ => {
                     issues.push(PackIssue::new(
-                        "cross_matrix",
+                        "cross-matrix",
                         format!("{ctx}: unknown work type"),
                     ));
                     continue;
                 }
             }
+            if let MatrixVerdict::Conditional { controls } = &r.verdict {
+                for c in controls {
+                    if !known_controls.contains(c.kind.as_str()) {
+                        issues.push(PackIssue::new(
+                            "cross-matrix",
+                            format!(
+                                "{ctx}: control kind {:?} is not defined by any pack",
+                                c.kind.as_str()
+                            ),
+                        ));
+                    }
+                }
+            }
             if cross.insert(pair_key(&r.a, &r.b), r.verdict).is_some() {
                 issues.push(PackIssue::new(
-                    "cross_matrix",
+                    "cross-matrix",
                     format!("{ctx}: duplicate rule for this pair"),
                 ));
             }

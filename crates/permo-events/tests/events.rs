@@ -284,3 +284,31 @@ fn decision_dto_short_codes() {
     let codes: Vec<&str> = dto.reasons.iter().map(|r| r.code.as_str()).collect();
     assert_eq!(codes, ["hazard:sparks", "matrix:forbidden"]);
 }
+
+#[test]
+fn decode_rejects_non_canonical_payloads() {
+    let now = "2026-11-23T09:00:00Z";
+    let vol = r#"{"type":"box","min":{"x":0.0,"y":0.0,"z":0.0},"max":{"x":1.5,"y":2.0,"z":3.0}}"#;
+    let good_transition = format!(
+        r#"{{"kind":"permit_transitioned","by":"a","permit":"p","transition":{{"name":"approve"}},"now":"{now}","outcome":{{"result":"ok"}},"decision":null,"rechecks":[]}}"#
+    );
+    assert!(decode(&good_transition).is_ok());
+    let good_area = format!(
+        r#"{{"kind":"area_closed","by":"a","area":"c","label":"l","volume":{vol},"window":{{"start":"{now}","end":null}},"now":"{now}","outcome":{{"result":"ok"}},"rechecks":[]}}"#
+    );
+    assert!(decode(&good_area).is_ok());
+
+    let bad = [
+        good_transition.replace(r#"{"result":"ok"}"#, r#"{"result":"ok","x":1}"#),
+        good_transition.replace(r#"{"name":"approve"}"#, r#"{"name":"approve","x":1}"#),
+        good_area.replace(r#""type":"box","#, r#""type":"box","x":1,"#),
+        good_transition.replace(r#""decision":null,"#, ""),
+        good_transition.replace(r#""by":"a","permit":"p","#, r#""permit":"p","by":"a","#),
+    ];
+    for payload in bad {
+        assert!(decode(&payload).is_err(), "{payload}");
+    }
+    for b in all_bodies() {
+        assert!(decode(&encode(&b).unwrap()).is_ok());
+    }
+}

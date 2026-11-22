@@ -52,6 +52,14 @@ pub struct TokenResponse {
     pub token: String,
 }
 
+/// `POST /api/auth/signing-ticket`: the ticket is shown once.
+#[derive(Serialize, ToSchema)]
+pub struct SigningTicketResponse {
+    pub ticket: String,
+    #[schema(value_type = String, format = DateTime)]
+    pub expires_at: String,
+}
+
 /// `GET /api/whoami`.
 #[derive(Serialize, ToSchema)]
 pub struct WhoamiResponse {
@@ -245,11 +253,11 @@ impl Modify for BearerAuth {
 #[openapi(
     info(title = "Permo server", version = "0.1.0",
         description = "Permit-to-work safety interlock: real-time server core."),
-    paths(health, openapi_doc, auth_token, whoami, list_sites, create_site, site_info, list_permits, create_permit, permit_info, transition_permit, confirm_control, events, stream, verify, verdict_map, close_area, reopen_area, grant_role, revoke_role, activate_packs, check, release_site),
+    paths(health, openapi_doc, auth_token, auth_signing_ticket, whoami, list_sites, create_site, site_info, list_permits, create_permit, permit_info, transition_permit, confirm_control, events, stream, verify, verdict_map, close_area, reopen_area, grant_role, revoke_role, activate_packs, check, release_site),
     components(schemas(
-        PackPinSchema, WindowSchema, HealthResponse, TokenResponse, WhoamiResponse,
+        PackPinSchema, WindowSchema, HealthResponse, TokenResponse, SigningTicketResponse, WhoamiResponse,
         SeqResponse, RecordedResponse, ErrorBody, ChainBrokenBody, ControlView,
-        crate::routes::TokenRequest, CreateSiteRequest, CreatePermitRequest,
+        crate::routes::TokenRequest, crate::views::SigningTicketRequest, CreateSiteRequest, CreatePermitRequest,
         TransitionRequest, ConfirmControlRequest, CloseAreaRequest, GrantRoleRequest,
         ActivatePacksRequest, CheckRequest, PermitView, SiteView, SiteListItem,
         EventView, SpaceVerdict, VerifyView,
@@ -276,6 +284,13 @@ fn openapi_doc() {}
     security(()))]
 #[allow(dead_code)]
 fn auth_token() {}
+
+#[utoipa::path(post, path = "/api/auth/signing-ticket", tag = "auth", summary = "Re-enter your password for a single-use signing ticket (valid 120 s)",
+    request_body = crate::views::SigningTicketRequest,
+    responses((status = 201, body = SigningTicketResponse), (status = 400, description = "bad_request", body = ErrorBody), (status = 401, description = "unauthorized (bad token) or invalid_credentials (wrong password)", body = ErrorBody), (status = 405, description = "method_not_allowed", body = ErrorBody), (status = 415, description = "invalid_input (unsupported media type)", body = ErrorBody), (status = 422, description = "invalid_input", body = ErrorBody), (status = 503, description = "timeout", body = ErrorBody)),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn auth_signing_ticket() {}
 
 #[utoipa::path(get, path = "/api/whoami", tag = "auth", summary = "The authenticated principal",
     responses((status = 200, body = WhoamiResponse), (status = 401, body = ErrorBody)),

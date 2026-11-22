@@ -119,7 +119,7 @@ pub struct Principal {
     pub actor: ActorId,
 }
 
-fn random_bytes<const N: usize>() -> Result<[u8; N], StoreError> {
+pub(crate) fn random_bytes<const N: usize>() -> Result<[u8; N], StoreError> {
     let mut buf = [0u8; N];
     OsRng
         .try_fill_bytes(&mut buf)
@@ -156,7 +156,7 @@ fn unique_constraint(e: &sqlx::Error) -> Option<&str> {
     }
 }
 
-fn token_digest(plaintext: &str) -> String {
+pub(crate) fn token_digest(plaintext: &str) -> String {
     hex::encode(Sha256::digest(plaintext.as_bytes()))
 }
 
@@ -235,6 +235,51 @@ impl Store {
              WHERE a.username = $1",
         )
         .bind(username)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            let owned = password.to_string();
+            let miss = self
+                .hashing
+                .run(move || password_matches(&owned, DUMMY_PHC))
+                .await?;
+            std::hint::black_box(miss);
+            return Ok(None);
+        };
+        let phc: String = row.try_get("password_hash")?;
+        let owned = password.to_string();
+        let ok = self
+            .hashing
+            .run(move || password_matches(&owned, &phc))
+            .await?;
+        let disabled: Option<Timestamp> = row.try_get("disabled_at")?;
+        let erased: Option<Timestamp> = row.try_get("erased_at")?;
+        if !ok || disabled.is_some() || erased.is_some() {
+            return Ok(None);
+        }
+        Ok(Some(Principal {
+            account: AccountId::new(row.try_get::<String, _>("account_id")?),
+            actor: ActorId::new(row.try_get::<String, _>("actor_id")?),
+        }))
+    }
+
+    /// Re-verifies the password of an existing account (looked up by id, never
+    /// by a caller-chosen username) through the bounded argon2 path. Wrong
+    /// password, disabled account and erased actor answer `None`.
+    pub(crate) async fn verify_account_password(
+        &self,
+        account: &AccountId,
+        password: &str,
+    ) -> Result<Option<Principal>, StoreError> {
+        if password.len() > MAX_PASSWORD_BYTES {
+            return Ok(None);
+        }
+        let row = sqlx::query(
+            "SELECT a.account_id, a.actor_id, a.password_hash, a.disabled_at, p.erased_at \
+             FROM accounts a JOIN actors p ON p.actor_id = a.actor_id \
+             WHERE a.account_id = $1",
+        )
+        .bind(account.as_str())
         .fetch_optional(&self.pool)
         .await?;
         let Some(row) = row else {

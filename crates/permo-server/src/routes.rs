@@ -34,6 +34,7 @@ use crate::auth::Authenticated;
 use crate::config::ServerConfig;
 use crate::error::{ApiError, error_body};
 use crate::registry::{SiteRegistry, is_unknown_site};
+use crate::views::SigningTicketRequest;
 use crate::views::{
     ActivatePacksRequest, CheckRequest, CloseAreaRequest, ConfirmControlRequest,
     CreatePermitRequest, CreateSiteRequest, EventView, EventsQuery, GrantRoleRequest, PermitView,
@@ -177,6 +178,10 @@ pub const ROUTES: &[Route] = &[
         path: "/api/auth/token",
     },
     Route {
+        method: "POST",
+        path: "/api/auth/signing-ticket",
+    },
+    Route {
         method: "GET",
         path: "/api/whoami",
     },
@@ -267,7 +272,10 @@ pub const ROUTES: &[Route] = &[
 /// route a timeout is just a timeout.
 pub fn records_command(route: &Route) -> bool {
     matches!(route.method, "POST" | "DELETE")
-        && !matches!(route.path, "/api/auth/token" | "/api/sites/{site}/release")
+        && !matches!(
+            route.path,
+            "/api/auth/token" | "/api/auth/signing-ticket" | "/api/sites/{site}/release"
+        )
 }
 
 /// The handler of a [`ROUTES`] entry; `None` only for a table entry without
@@ -276,6 +284,7 @@ pub fn handler_of(route: &Route) -> Option<MethodRouter<AppState>> {
     Some(match (route.method, route.path) {
         ("GET", "/api/health") => get(health),
         ("POST", "/api/auth/token") => post(issue_token),
+        ("POST", "/api/auth/signing-ticket") => post(issue_signing_ticket),
         ("GET", "/api/whoami") => get(whoami),
         ("GET", "/api/openapi.json") => get(openapi_json),
         ("GET", "/api/sites") => get(list_sites),
@@ -471,6 +480,26 @@ async fn issue_token(
     Ok((
         StatusCode::CREATED,
         Json(json!({"token_id": token_id.as_str(), "token": token})),
+    )
+        .into_response())
+}
+
+/// `POST /api/auth/signing-ticket`: re-verifies the token's own account
+/// password; a wrong one answers the same `401 invalid_credentials` as a
+/// failed login.
+async fn issue_signing_ticket(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    StrictJson(req): StrictJson<SigningTicketRequest>,
+) -> Result<Response, ApiError> {
+    let (ticket, expires_at) = state
+        .store
+        .issue_signing_ticket(&principal, &req.password, state.clock.now())
+        .await?
+        .ok_or(ApiError::InvalidCredentials)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({"ticket": ticket, "expires_at": expires_at})),
     )
         .into_response())
 }

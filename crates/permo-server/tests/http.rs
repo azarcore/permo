@@ -2071,3 +2071,81 @@ async fn release_role_check_uses_snapshot(pool: PgPool) {
         StatusCode::NOT_FOUND
     );
 }
+
+fn post_json_auth(uri: &str, body: &Value, token: &str) -> Request<Body> {
+    Request::post(uri)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn signing_ticket_endpoint_requires_own_password(pool: PgPool) {
+    let app = app(pool).await;
+    let (_, body) = login(&app, "alice", PASSWORD).await;
+    let token = body["token"].as_str().unwrap().to_string();
+
+    // Unauthenticated: 401 unauthorized.
+    let (status, _) = send(
+        &app,
+        post_json("/api/auth/signing-ticket", &json!({"password": PASSWORD})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Right password: 201 with a pst_ ticket and an expiry 120 s ahead.
+    let (status, ok) = send(
+        &app,
+        post_json_auth(
+            "/api/auth/signing-ticket",
+            &json!({"password": PASSWORD}),
+            &token,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{ok}");
+    assert!(ok["ticket"].as_str().unwrap().starts_with("pst_"));
+    let expires = chrono::DateTime::parse_from_rfc3339(ok["expires_at"].as_str().unwrap()).unwrap();
+    assert_eq!(expires.with_timezone(&Utc), at(7, 2));
+
+    // Wrong password, an over-long one: 401 invalid_credentials, the same
+    // body as a failed login.
+    let (status, wrong) = send(
+        &app,
+        post_json_auth(
+            "/api/auth/signing-ticket",
+            &json!({"password": "not the password at all"}),
+            &token,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(wrong["error"], "invalid_credentials");
+    let (login_status, login_body) = login(&app, "alice", "not the password at all").await;
+    assert_eq!(login_status, StatusCode::UNAUTHORIZED);
+    assert_eq!(wrong, login_body);
+    let (status, long) = send(
+        &app,
+        post_json_auth(
+            "/api/auth/signing-ticket",
+            &json!({"password": "x".repeat(1025)}),
+            &token,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(long, login_body);
+
+    // Unknown fields are rejected.
+    let (status, _) = send(
+        &app,
+        post_json_auth(
+            "/api/auth/signing-ticket",
+            &json!({"password": PASSWORD, "actor": "bob"}),
+            &token,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}

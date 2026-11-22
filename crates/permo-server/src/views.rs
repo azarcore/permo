@@ -21,6 +21,13 @@ use utoipa::ToSchema;
 use crate::actor::Recorded;
 use crate::error::ApiError;
 
+/// `POST /api/auth/signing-ticket`: the caller's own password again.
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SigningTicketRequest {
+    pub password: String,
+}
+
 /// `POST /api/sites`. The caller must be one of `admins`.
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]

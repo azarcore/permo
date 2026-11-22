@@ -17,12 +17,14 @@ pub mod accounts;
 pub mod actors;
 pub mod events;
 pub mod packs;
+pub mod signing;
 pub mod verify;
 pub mod views;
 
 pub use accounts::{AccountId, Principal, TokenId};
 pub use actors::ActorRecord;
 pub use events::{NewEvent, StoredEvent};
+pub use signing::Reauth;
 pub use verify::{ChainError, VerifyReport};
 
 use sqlx::postgres::PgPoolOptions;

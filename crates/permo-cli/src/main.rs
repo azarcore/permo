@@ -1,4 +1,5 @@
-//! `permo` command line: pack validation and scenario runner.
+//! `permo` command line: pack validation, scenario runner, store tools and
+//! the server.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -63,6 +64,14 @@ enum Command {
     Token {
         #[command(subcommand)]
         command: TokenCommand,
+    },
+    /// Runs the HTTP server until SIGINT/SIGTERM. Every config value can be
+    /// overridden by env `PERMO_<FIELD_UPPER>`; `--database-url` overrides
+    /// both.
+    Serve {
+        /// TOML configuration file.
+        #[arg(long)]
+        config: PathBuf,
     },
 }
 
@@ -336,9 +345,28 @@ fn run_store(cli: Cli) -> Result<Done> {
     }
 }
 
+/// Loads the configuration and runs the server on a fresh tokio runtime.
+fn serve(config: &Path, database_url: Option<String>) -> Result<Done> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+    let mut cfg = permo_server::ServerConfig::load(config)
+        .with_context(|| format!("loading configuration {}", config.display()))?;
+    if let Some(url) = database_url {
+        cfg.database_url = url;
+    }
+    let rt = tokio::runtime::Runtime::new()?;
+    rt.block_on(permo_server::serve(cfg))?;
+    Ok(Done::Ok)
+}
+
 fn run(cli: Cli) -> Result<Done> {
     let ok = |b: bool| if b { Done::Ok } else { Done::Failed };
     match cli.command {
+        Command::Serve { config } => serve(&config, cli.database_url),
         Command::Pack {
             command: PackCommand::Validate { dirs, vocabulary },
         } => pack_validate(&dirs, &vocabulary).map(ok),

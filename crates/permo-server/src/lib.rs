@@ -11,10 +11,18 @@
 //! Permo real-time server core.
 
 pub mod actor;
+pub mod auth;
+pub mod config;
+pub mod error;
 pub mod registry;
+pub mod routes;
 
 pub use actor::{
     ActorConfig, ActorError, ActorExit, HandleError, Hook, HookAction, LiveEvent, Recorded,
     SiteHandle, SiteRequest, SiteSnapshot, spawn_site_actor,
 };
+pub use auth::Authenticated;
+pub use config::{ConfigError, ServerConfig};
+pub use error::ApiError;
 pub use registry::{RegistryError, SiteRegistry};
+pub use routes::{ApiJson, AppState, router, serve, serve_on};

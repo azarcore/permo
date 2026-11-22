@@ -1,0 +1,200 @@
+//! API errors: JSON `{"error": "<snake_case code>", "message": "<text>"}`.
+//!
+//! Messages never carry secrets or SQL: store, chain and replay failures
+//! answer a generic 500 and their details go to the log only.
+
+use axum::Json;
+use axum::extract::rejection::JsonRejection;
+use axum::http::{HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use permo_core::ActorId;
+use permo_events::CommandRejected;
+use permo_service::ServiceError;
+use permo_store::StoreError;
+use serde_json::json;
+
+use crate::actor::{ActorError, HandleError};
+use crate::registry::RegistryError;
+
+/// Said whenever the server cannot tell whether a command was recorded.
+const OUTCOME_UNKNOWN: &str = "the site did not confirm the command; it may or may not have \
+     been recorded — read the site's events before retrying";
+
+#[derive(Debug, thiserror::Error)]
+pub enum ApiError {
+    /// Missing, malformed, unknown or revoked token.
+    #[error("missing or invalid API token")]
+    Unauthorized,
+    /// Login failed. Identical for an unknown user and a wrong password.
+    #[error("invalid username or password")]
+    InvalidCredentials,
+    #[error("forbidden")]
+    Forbidden,
+    #[error("not found")]
+    NotFound,
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
+    #[error("request body too large")]
+    PayloadTooLarge,
+    #[error("command rejected: {0}")]
+    Rejected(CommandRejected),
+    /// The site's command channel is full (`503`, `Retry-After: 1`).
+    #[error("the site is busy; retry shortly")]
+    Busy,
+    /// The site actor stopped before replying: outcome unknown.
+    #[error("{OUTCOME_UNKNOWN}")]
+    Stopped,
+    /// The site actor did not reply in time: outcome unknown.
+    #[error("{OUTCOME_UNKNOWN}")]
+    Timeout,
+    #[error("the site is out of service after repeated failures")]
+    Quarantined,
+    #[error("the site changed concurrently; the command was not executed")]
+    Conflict,
+    #[error("unknown or erased actor {0}")]
+    UnknownActor(ActorId),
+    /// Details are logged when the response is built, never sent.
+    #[error("internal server error")]
+    Internal(String),
+}
+
+impl ApiError {
+    pub fn status(&self) -> StatusCode {
+        match self {
+            ApiError::Unauthorized | ApiError::InvalidCredentials => StatusCode::UNAUTHORIZED,
+            ApiError::Forbidden => StatusCode::FORBIDDEN,
+            ApiError::NotFound => StatusCode::NOT_FOUND,
+            ApiError::InvalidInput(_) | ApiError::UnknownActor(_) => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
+            ApiError::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            ApiError::Rejected(r) => match r {
+                CommandRejected::InvalidInput { .. }
+                | CommandRejected::Unrecordable { .. }
+                | CommandRejected::FutureTime { .. }
+                | CommandRejected::TimeWentBackwards { .. }
+                | CommandRejected::PackUnavailable { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+                CommandRejected::LastLiveAdmin => StatusCode::CONFLICT,
+                // The server always supplies the actor; a missing one is a bug.
+                CommandRejected::MissingActor => StatusCode::INTERNAL_SERVER_ERROR,
+            },
+            ApiError::Busy | ApiError::Stopped | ApiError::Timeout | ApiError::Quarantined => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
+            ApiError::Conflict => StatusCode::CONFLICT,
+            ApiError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    pub fn code(&self) -> &'static str {
+        match self {
+            ApiError::Unauthorized => "unauthorized",
+            ApiError::InvalidCredentials => "invalid_credentials",
+            ApiError::Forbidden => "forbidden",
+            ApiError::NotFound => "not_found",
+            ApiError::InvalidInput(_) => "invalid_input",
+            ApiError::PayloadTooLarge => "payload_too_large",
+            ApiError::Rejected(r) => match r {
+                CommandRejected::InvalidInput { .. } => "invalid_input",
+                CommandRejected::Unrecordable { .. } => "unrecordable",
+                CommandRejected::FutureTime { .. } => "future_time",
+                CommandRejected::TimeWentBackwards { .. } => "time_went_backwards",
+                CommandRejected::PackUnavailable { .. } => "pack_unavailable",
+                CommandRejected::LastLiveAdmin => "last_live_admin",
+                CommandRejected::MissingActor => "internal",
+            },
+            ApiError::Busy => "busy",
+            ApiError::Stopped => "site_stopped",
+            ApiError::Timeout => "timeout",
+            ApiError::Quarantined => "quarantined",
+            ApiError::Conflict => "conflict",
+            ApiError::UnknownActor(_) => "unknown_actor",
+            ApiError::Internal(_) => "internal",
+        }
+    }
+}
+
+/// The JSON error body.
+pub(crate) fn error_body(status: StatusCode, code: &str, message: &str) -> Response {
+    (status, Json(json!({"error": code, "message": message}))).into_response()
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let status = self.status();
+        let message = match &self {
+            ApiError::Internal(detail) => {
+                tracing::error!(%detail, "internal error");
+                "internal server error".to_string()
+            }
+            ApiError::Rejected(CommandRejected::MissingActor) => {
+                tracing::error!("command reached the service without an actor");
+                "internal server error".to_string()
+            }
+            other => other.to_string(),
+        };
+        let mut resp = error_body(status, self.code(), &message);
+        match self {
+            ApiError::Busy => {
+                resp.headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+            }
+            ApiError::Unauthorized => {
+                resp.headers_mut()
+                    .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+            }
+            _ => {}
+        }
+        resp
+    }
+}
+
+impl From<StoreError> for ApiError {
+    fn from(e: StoreError) -> Self {
+        ApiError::Internal(format!("store: {e}"))
+    }
+}
+
+impl From<ServiceError> for ApiError {
+    fn from(e: ServiceError) -> Self {
+        match e {
+            ServiceError::Rejected(r) => ApiError::Rejected(r),
+            ServiceError::Conflict => ApiError::Conflict,
+            ServiceError::UnknownActor(a) => ApiError::UnknownActor(a),
+            ServiceError::Store(e) => ApiError::Internal(format!("store: {e}")),
+            ServiceError::Chain(e) => ApiError::Internal(format!("chain: {e}")),
+            ServiceError::Replay(e) => ApiError::Internal(format!("replay: {e}")),
+        }
+    }
+}
+
+impl From<HandleError> for ApiError {
+    fn from(e: HandleError) -> Self {
+        match e {
+            HandleError::Busy => ApiError::Busy,
+            HandleError::Stopped | HandleError::Actor(ActorError::Stopped) => ApiError::Stopped,
+            HandleError::Timeout => ApiError::Timeout,
+            HandleError::Actor(ActorError::Service(e)) => ApiError::from(e),
+        }
+    }
+}
+
+impl From<RegistryError> for ApiError {
+    fn from(e: RegistryError) -> Self {
+        match e {
+            RegistryError::UnknownSite => ApiError::NotFound,
+            RegistryError::Quarantined => ApiError::Quarantined,
+            RegistryError::Open(e) => ApiError::from(e),
+        }
+    }
+}
+
+impl From<JsonRejection> for ApiError {
+    fn from(rejection: JsonRejection) -> Self {
+        if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            ApiError::PayloadTooLarge
+        } else {
+            ApiError::InvalidInput(rejection.body_text())
+        }
+    }
+}

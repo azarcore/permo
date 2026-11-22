@@ -30,6 +30,7 @@ permo-runtime = { path = "../permo-runtime" }
 permo-events = { path = "../permo-events" }
 permo-store = { path = "../permo-store" }
 permo-service = { path = "../permo-service" }
+permo-server = { path = "../permo-server" }
 permo-mod-zones = { path = "../../modules/permo-mod-zones" }
 permo-mod-permits = { path = "../../modules/permo-mod-permits" }
 chrono = { workspace = true }
@@ -39,6 +40,7 @@ thiserror = { workspace = true }
 clap = { workspace = true }
 anyhow = { workspace = true }
 tokio = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
 sqlx = { workspace = true }

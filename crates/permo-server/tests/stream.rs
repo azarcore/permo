@@ -170,7 +170,8 @@ async fn world_with(pool: PgPool, cfg: ActorConfig) -> World {
     };
     let registry = SiteRegistry::new(store.clone(), clock.clone(), cfg);
     let config = ServerConfig::from_toml(
-        "database_url = \"postgres://unused\"\nrequest_timeout_secs = 30",
+        "database_url = \"postgres://unused\"\nrequest_timeout_secs = 30\n\
+         stream_reauth_secs = 1",
         &BTreeMap::new(),
     )
     .unwrap();
@@ -658,4 +659,140 @@ async fn sr_srv_012_streams_cannot_starve_commands(pool: PgPool) {
     let again = open().await.unwrap();
     assert_eq!(again.status(), StatusCode::OK);
     drop((second, again));
+}
+
+/// SR-SRV-010: a live stream closes when its subscriber loses access.
+/// Revoking the subscriber's last role at the site delivers the revocation,
+/// then `event: revoked` naming the last seq sent, then the end. Disabling
+/// the account closes the stream within one re-authentication interval
+/// (1 s here).
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn sr_srv_010_stream_closes_on_access_loss(pool: PgPool) {
+    let w = world(pool, 1024).await;
+    let mut bob = w.stream("bob", "").await;
+    let status = w
+        .delete(
+            "root",
+            &format!("/api/sites/demo/roles/{}/area-authority", w.actors["bob"]),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let frame = bob.next().await;
+    assert_eq!(
+        (frame.id, frame.event.as_deref()),
+        (Some(4), Some("role_revoked"))
+    );
+    let frame = bob.next().await;
+    assert_eq!(frame.event.as_deref(), Some("revoked"), "{frame:?}");
+    assert_eq!(frame.id, None);
+    assert_eq!(frame.data, json!({"last_seq": 4}));
+    let end = bob.next_within(Duration::from_secs(5)).await;
+    assert!(matches!(end, Ok(None)), "the stream must close: {end:?}");
+
+    // The account is disabled: the token no longer authenticates.
+    let mut alice = w.stream("alice", "").await;
+    alice.assert_quiet().await;
+    let principal = w
+        .store
+        .authenticate_token(&w.tokens["alice"])
+        .await
+        .unwrap()
+        .unwrap();
+    w.store
+        .disable_account(&principal.account, at(7, 0))
+        .await
+        .unwrap();
+    let frame = alice
+        .next_within(Duration::from_millis(2500))
+        .await
+        .expect("not closed within one interval")
+        .expect("closed without a revoked frame");
+    assert_eq!(frame.event.as_deref(), Some("revoked"), "{frame:?}");
+    assert_eq!(frame.data, json!({"last_seq": 4}));
+    let end = alice.next_within(Duration::from_secs(5)).await;
+    assert!(matches!(end, Ok(None)), "the stream must close: {end:?}");
+}
+
+/// Revoking one of two roles leaves read access: the stream stays open
+/// (across re-authentication) and keeps delivering.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn partial_revocation_keeps_stream(pool: PgPool) {
+    let w = world(pool, 1024).await;
+    let (status, body) = w
+        .post(
+            "root",
+            "/api/sites/demo/roles",
+            &json!({"actor": w.actors["bob"], "role": "requester"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let mut bob = w.stream("bob", "").await;
+    let status = w
+        .delete(
+            "root",
+            &format!("/api/sites/demo/roles/{}/requester", w.actors["bob"]),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let frame = bob.next().await;
+    assert_eq!(
+        (frame.id, frame.event.as_deref()),
+        (Some(5), Some("role_revoked"))
+    );
+    // Longer than one re-authentication interval: still open, nothing sent.
+    let next = bob.next_within(Duration::from_millis(1500)).await;
+    assert!(next.is_err(), "unexpected frame or end: {next:?}");
+    w.append("A1").await;
+    assert_eq!(bob.seqs(1).await, [6]);
+    bob.assert_quiet().await;
+}
+
+/// A revocation recorded before a resumed stream reaches it (the stream
+/// was admitted, then the role was revoked before the replay delivered
+/// it) still closes the stream once the revocation is delivered.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn revocation_during_disconnect_closes_on_resume(pool: PgPool) {
+    let w = world(pool, 1024).await;
+    // Admitted (bob holds a role); nothing polls the body yet.
+    let mut bob = w.stream("bob", "?from=2").await;
+    let status = w
+        .delete(
+            "root",
+            &format!("/api/sites/demo/roles/{}/area-authority", w.actors["bob"]),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(bob.seqs(1).await, [3]);
+    let frame = bob.next().await;
+    assert_eq!(
+        (frame.id, frame.event.as_deref()),
+        (Some(4), Some("role_revoked"))
+    );
+    let frame = bob.next().await;
+    assert_eq!(frame.event.as_deref(), Some("revoked"), "{frame:?}");
+    assert_eq!(frame.data, json!({"last_seq": 4}));
+    let end = bob.next_within(Duration::from_secs(5)).await;
+    assert!(matches!(end, Ok(None)), "the stream must close: {end:?}");
+}
+
+/// Re-authentication fails closed: when the store cannot answer, the
+/// stream gets `event: unavailable` (`auth_check_failed`) and closes.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn reauth_store_failure_closes_stream(pool: PgPool) {
+    let w = world(pool.clone(), 1024).await;
+    let mut alice = w.stream("alice", "").await;
+    alice.assert_quiet().await;
+    pool.close().await;
+    let frame = alice
+        .next_within(Duration::from_millis(2500))
+        .await
+        .expect("not closed within one interval")
+        .expect("closed without an unavailable frame");
+    assert_eq!(frame.event.as_deref(), Some("unavailable"), "{frame:?}");
+    assert_eq!(
+        frame.data,
+        json!({"reason": "auth_check_failed", "last_seq": 3})
+    );
+    let end = alice.next_within(Duration::from_secs(5)).await;
+    assert!(matches!(end, Ok(None)), "the stream must close: {end:?}");
 }

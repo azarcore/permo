@@ -6,6 +6,7 @@ use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::str::FromStr;
+use std::time::Duration;
 
 use serde::Deserialize;
 
@@ -62,6 +63,7 @@ const KEYS: &[&str] = &[
     "shutdown_grace_secs",
     "max_concurrent_requests",
     "max_streams",
+    "stream_reauth_secs",
 ];
 
 impl TomlError {
@@ -157,6 +159,11 @@ pub struct ServerConfig {
     /// slots until it ends; a stream beyond them is refused at once with
     /// `503 too_many_streams`.
     pub max_streams: usize,
+    /// How often an open live stream re-authenticates its token (file key
+    /// `stream_reauth_secs`, env `PERMO_STREAM_REAUTH_SECS`; default 15 s,
+    /// must be greater than zero). A stream whose token no longer
+    /// authenticates (revoked token, disabled account, erased actor) closes.
+    pub stream_reauth_interval: Duration,
 }
 
 impl fmt::Debug for ServerConfig {
@@ -171,6 +178,7 @@ impl fmt::Debug for ServerConfig {
             .field("shutdown_grace_secs", &self.shutdown_grace_secs)
             .field("max_concurrent_requests", &self.max_concurrent_requests)
             .field("max_streams", &self.max_streams)
+            .field("stream_reauth_interval", &self.stream_reauth_interval)
             .finish()
     }
 }
@@ -188,6 +196,7 @@ struct FileConfig {
     shutdown_grace_secs: Option<u64>,
     max_concurrent_requests: Option<usize>,
     max_streams: Option<usize>,
+    stream_reauth_secs: Option<u64>,
 }
 
 /// Replaces `slot` with the parsed value of `env[var]`, if set.
@@ -261,6 +270,12 @@ impl ServerConfig {
             "count",
         )?;
         env_override(&mut file.max_streams, env, "PERMO_MAX_STREAMS", "count")?;
+        env_override(
+            &mut file.stream_reauth_secs,
+            env,
+            "PERMO_STREAM_REAUTH_SECS",
+            "number of seconds",
+        )?;
         let database_url = file
             .database_url
             .filter(|u| !u.trim().is_empty())
@@ -305,6 +320,10 @@ impl ServerConfig {
             )?,
             max_concurrent_requests,
             max_streams,
+            stream_reauth_interval: Duration::from_secs(positive(
+                file.stream_reauth_secs.unwrap_or(15),
+                "stream_reauth_secs",
+            )?),
         })
     }
 

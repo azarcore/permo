@@ -30,9 +30,21 @@
 //!
 //! Authentication is the `Authorization` header only (a token in the URL
 //! would end up in logs). Read access (at least one role at the site) is
-//! checked when the stream is opened, i.e. on every reconnect; a role
-//! revoked while a stream is open does not end that stream (Plan 3b).
-//! Streams end when the server begins shutting down.
+//! checked when the stream is opened, i.e. on every reconnect, and the
+//! stream closes when access is lost (SR-SRV-010):
+//! - after delivering a `role_revoked` event naming the subscriber (live,
+//!   replayed or gap-filled), a fresh snapshot is checked; holding no role
+//!   at the site any more → `event: revoked` with
+//!   `data: {"last_seq": <last sent>}`, then the end;
+//! - every `stream_reauth_interval` (default 15 s) the stream's token is
+//!   authenticated again; when it no longer authenticates (revoked token,
+//!   disabled account, erased actor) → `event: revoked`, then the end.
+//!
+//! Both checks fail closed: when the snapshot or the store cannot answer,
+//! the stream gets `event: unavailable` with
+//! `data: {"reason": "auth_check_failed", "last_seq": <last sent>}` and
+//! closes. The plaintext token is kept only in memory for these checks and
+//! never logged. Streams end when the server begins shutting down.
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -41,19 +53,20 @@ use std::time::Duration;
 use axum::extract::{Path, State};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use futures::stream::{self, Stream, StreamExt};
-use permo_core::SiteId;
+use permo_core::{ActorId, SiteId};
 use permo_events::{EventBody, decode};
 use permo_store::Store;
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::watch;
+use tokio::time::{Interval, MissedTickBehavior};
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 
 use crate::actor::LiveEvent;
-use crate::auth::Authenticated;
+use crate::auth::AuthenticatedToken;
 use crate::error::ApiError;
-use crate::registry::SlotStatus;
+use crate::registry::{SiteRegistry, SlotStatus};
 use crate::routes::{ApiQuery, AppState, readable};
 
 /// Interval of the keep-alive comment.
@@ -72,7 +85,7 @@ pub struct StreamQuery {
 /// `GET /api/sites/{site}/stream`.
 pub async fn stream(
     State(state): State<AppState>,
-    Authenticated(principal): Authenticated,
+    AuthenticatedToken { principal, token }: AuthenticatedToken,
     Path(site): Path<SiteId>,
     ApiQuery(query): ApiQuery<StreamQuery>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
@@ -93,9 +106,17 @@ pub async fn stream(
         }
         Some(from) => (from, true),
     };
+    let period = state.config.stream_reauth_interval;
+    let mut reauth = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+    reauth.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let feed = Feed {
         store: state.store.clone(),
+        registry: state.registry.clone(),
         site,
+        actor: principal.actor,
+        token,
+        reauth,
+        check_roles: false,
         live: BroadcastStream::new(live),
         status,
         last_sent,
@@ -112,10 +133,29 @@ pub async fn stream(
     Ok(Sse::new(events).keep_alive(KeepAlive::new().interval(KEEP_ALIVE)))
 }
 
-/// The state of one stream.
+/// What woke a live feed.
+enum Wake {
+    Quarantined,
+    Reauth,
+    /// Boxed: a live event is much larger than the other variants.
+    Live(Box<Option<Result<LiveEvent, BroadcastStreamRecvError>>>),
+}
+
+/// The state of one stream. Not `Debug`: it holds the plaintext token.
 struct Feed {
     store: Store,
+    registry: SiteRegistry,
     site: SiteId,
+    /// The subscriber.
+    actor: ActorId,
+    /// The subscriber's plaintext token, re-authenticated on `reauth`.
+    /// Never logged.
+    token: String,
+    /// Ticks every `stream_reauth_interval`.
+    reauth: Interval,
+    /// A `role_revoked` naming the subscriber was queued: check its roles
+    /// before anything further is queued.
+    check_roles: bool,
     live: BroadcastStream<LiveEvent>,
     /// The site's availability: the stream ends when it is quarantined.
     status: watch::Receiver<SlotStatus>,
@@ -150,6 +190,26 @@ impl Feed {
 
     /// Queues the next events, or marks the feed done.
     async fn step(&mut self) -> Result<(), String> {
+        if self.check_roles {
+            self.check_roles = false;
+            let member = match self.registry.get(&self.site).await {
+                Ok(handle) => handle
+                    .snapshot()
+                    .await
+                    .map(|s| !s.state.roles.roles_of(&self.actor).is_empty())
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
+            match member {
+                Ok(true) => {}
+                Ok(false) => self.revoked(),
+                Err(error) => {
+                    tracing::warn!(site = %self.site, %error, "live stream role check failed");
+                    self.auth_check_failed();
+                }
+            }
+            return Ok(());
+        }
         if self.replaying {
             if self.fill(i64::MAX).await? == 0 {
                 self.replaying = false;
@@ -181,16 +241,32 @@ impl Feed {
                 std::future::pending::<()>().await;
             }
         };
-        let next = tokio::select! {
+        let wake = tokio::select! {
             biased;
-            () = quarantined => {
+            () = quarantined => Wake::Quarantined,
+            _ = self.reauth.tick() => Wake::Reauth,
+            next = self.live.next() => Wake::Live(Box::new(next)),
+        };
+        let next = match wake {
+            Wake::Quarantined => {
                 let data = json!({"reason": "quarantined", "last_seq": self.last_sent});
                 self.queue
                     .push_back(Event::default().event("unavailable").data(data.to_string()));
                 self.done = true;
                 return Ok(());
             }
-            next = self.live.next() => next,
+            Wake::Reauth => {
+                match self.store.authenticate_token(&self.token).await {
+                    Ok(Some(principal)) if principal.actor == self.actor => {}
+                    Ok(_) => self.revoked(),
+                    Err(error) => {
+                        tracing::warn!(site = %self.site, %error, "live stream re-authentication failed");
+                        self.auth_check_failed();
+                    }
+                }
+                return Ok(());
+            }
+            Wake::Live(next) => *next,
         };
         match next {
             // The site's broadcast sender is gone: nothing more will come.
@@ -217,7 +293,7 @@ impl Feed {
             .read_events_page(&self.site, self.last_sent.saturating_add(1), limit)
             .await
             .map_err(|e| format!("reading events: {e}"))?;
-        let count = page.len();
+        let mut count = 0;
         for stored in page {
             if stored.seq != self.last_sent.saturating_add(1) {
                 return Err(format!("stored event {} out of sequence", stored.seq));
@@ -225,6 +301,12 @@ impl Feed {
             let body = decode(&stored.payload)
                 .map_err(|e| format!("event {} undecodable: {e}", stored.seq))?;
             self.push(stored.seq, &body)?;
+            count += 1;
+            if self.check_roles {
+                // Nothing after the revocation is queued before the check;
+                // the rest of the page is read again if access remains.
+                break;
+            }
         }
         Ok(count)
     }
@@ -237,7 +319,29 @@ impl Feed {
             .map_err(|e| format!("event {seq} serialization: {e}"))?;
         self.queue.push_back(event);
         self.last_sent = seq;
+        if let EventBody::RoleRevoked { actor, .. } = body
+            && actor.as_str() == self.actor.as_str()
+        {
+            self.check_roles = true;
+        }
         Ok(())
+    }
+
+    /// Queues the `revoked` event and ends the feed.
+    fn revoked(&mut self) {
+        let data = json!({"last_seq": self.last_sent});
+        self.queue
+            .push_back(Event::default().event("revoked").data(data.to_string()));
+        self.done = true;
+    }
+
+    /// Queues `unavailable` (`auth_check_failed`) and ends the feed: an
+    /// access check that cannot be answered fails closed.
+    fn auth_check_failed(&mut self) {
+        let data = json!({"reason": "auth_check_failed", "last_seq": self.last_sent});
+        self.queue
+            .push_back(Event::default().event("unavailable").data(data.to_string()));
+        self.done = true;
     }
 
     /// Queues the `resync` event and ends the feed.

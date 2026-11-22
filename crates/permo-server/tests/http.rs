@@ -340,6 +340,7 @@ fn config_env_overrides_file() {
     assert_eq!(cfg.request_timeout_secs, 10);
     assert_eq!(cfg.site_channel_capacity, 256);
     assert_eq!(cfg.max_body_bytes, 1024 * 1024);
+    assert_eq!(cfg.stream_reauth_interval, Duration::from_secs(15));
 
     let env: BTreeMap<String, String> = [
         ("PERMO_BIND", "127.0.0.1:1234"),
@@ -348,6 +349,7 @@ fn config_env_overrides_file() {
         ("PERMO_REQUEST_TIMEOUT_SECS", "3"),
         ("PERMO_SITE_CHANNEL_CAPACITY", "8"),
         ("PERMO_MAX_BODY_BYTES", "4096"),
+        ("PERMO_STREAM_REAUTH_SECS", "2"),
         ("UNRELATED", "x"),
     ]
     .into_iter()
@@ -360,6 +362,7 @@ fn config_env_overrides_file() {
     assert_eq!(cfg.request_timeout_secs, 3);
     assert_eq!(cfg.site_channel_capacity, 8);
     assert_eq!(cfg.max_body_bytes, 4096);
+    assert_eq!(cfg.stream_reauth_interval, Duration::from_secs(2));
 
     // Defaults: bind 127.0.0.1:8480; the database URL may come from env alone.
     let only_env: BTreeMap<String, String> = [(
@@ -388,6 +391,16 @@ fn config_env_overrides_file() {
             &BTreeMap::new()
         ),
         Err(ConfigError::Invalid { .. })
+    ));
+    assert!(matches!(
+        ServerConfig::from_toml(
+            "database_url = \"x\"\nstream_reauth_secs = 0",
+            &BTreeMap::new()
+        ),
+        Err(ConfigError::Invalid {
+            field: "stream_reauth_secs",
+            ..
+        })
     ));
     // The database URL (it may hold a password) is not printed.
     assert!(!format!("{cfg:?}").contains("postgres://env"));

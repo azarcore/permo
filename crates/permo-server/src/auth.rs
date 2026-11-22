@@ -26,6 +26,43 @@ fn bearer_token(value: &str) -> Option<&str> {
     well_formed.then_some(token)
 }
 
+/// The caller and the plaintext token it authenticated with, for a live
+/// stream that re-authenticates periodically. `Debug` never prints the
+/// token.
+pub struct AuthenticatedToken {
+    pub principal: Principal,
+    pub token: String,
+}
+
+impl std::fmt::Debug for AuthenticatedToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthenticatedToken")
+            .field("principal", &self.principal)
+            .field("token", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Authenticates the request's single `Authorization` header.
+async fn authenticate(parts: &Parts, state: &AppState) -> Result<AuthenticatedToken, ApiError> {
+    let mut values = parts.headers.get_all(header::AUTHORIZATION).iter();
+    let (Some(value), None) = (values.next(), values.next()) else {
+        return Err(ApiError::Unauthorized);
+    };
+    let token = value
+        .to_str()
+        .ok()
+        .and_then(bearer_token)
+        .ok_or(ApiError::Unauthorized)?;
+    match state.store.authenticate_token(token).await? {
+        Some(principal) => Ok(AuthenticatedToken {
+            principal,
+            token: token.to_string(),
+        }),
+        None => Err(ApiError::Unauthorized),
+    }
+}
+
 impl FromRequestParts<AppState> for Authenticated {
     type Rejection = ApiError;
 
@@ -33,19 +70,18 @@ impl FromRequestParts<AppState> for Authenticated {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let mut values = parts.headers.get_all(header::AUTHORIZATION).iter();
-        let (Some(value), None) = (values.next(), values.next()) else {
-            return Err(ApiError::Unauthorized);
-        };
-        let token = value
-            .to_str()
-            .ok()
-            .and_then(bearer_token)
-            .ok_or(ApiError::Unauthorized)?;
-        match state.store.authenticate_token(token).await? {
-            Some(principal) => Ok(Authenticated(principal)),
-            None => Err(ApiError::Unauthorized),
-        }
+        Ok(Authenticated(authenticate(parts, state).await?.principal))
+    }
+}
+
+impl FromRequestParts<AppState> for AuthenticatedToken {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        authenticate(parts, state).await
     }
 }
 

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { TOKEN_KEY } from "../api/auth";
 import { api } from "../api/client";
 import type { EventBody } from "../api/events";
+import { keys } from "../api/keys";
 import { AppProviders, makeQueryClient } from "../app/App";
 import { json, mockFetch, on, type Route, type SeenRequest } from "../test/harness";
 import { useSignedAction, type SignedResult } from "./useSignedAction";
@@ -88,7 +89,7 @@ function setup(action = "approve") {
       </AppProviders>
     </MemoryRouter>,
   );
-  return { user: userEvent.setup(), onResult };
+  return { user: userEvent.setup(), onResult, client };
 }
 
 async function open(user: ReturnType<typeof userEvent.setup>) {
@@ -159,6 +160,41 @@ describe("signing dialog", () => {
     await waitFor(() => expect(onResult).toHaveBeenCalledTimes(1));
     expect(onResult.mock.calls[0]?.[0].kind).toBe("ok");
     expect(onResult.mock.calls[0]?.[0].event?.kind).toBe("permit_transitioned");
+  });
+
+  it("statement_frozen_while_reading", async () => {
+    let stmts = statements;
+    const newText = "Revised: I confirm the area is isolated and tested.";
+    const { seen } = mockFetch(
+      on("GET", "/api/whoami", () => json(200, { actor: "actor-1", account: "acc-1" })),
+      on("GET", "/api/sites/s1/statements", () => json(200, stmts)),
+      ticketOk,
+      on("POST", TRANSITIONS, () => json(201, transitioned({ result: "ok" }))),
+    );
+    const { user, client } = setup();
+    await open(user);
+    await screen.findByText(APPROVE_TEXT);
+    const reads = () => seen.filter((r) => r.url === "/api/sites/s1/statements").length;
+    const before = reads();
+
+    // The packs change while the signer is reading: the query is refetched
+    // with a new statement, but the one on screen stays.
+    stmts = [{ ...approveStatement, version: 4, text: newText, hash: "c".repeat(64) }];
+    await act(() => client.invalidateQueries({ queryKey: keys.statements("s1") }));
+    await waitFor(() => expect(reads()).toBe(before + 1));
+    await waitFor(() =>
+      expect(client.getQueryData(keys.statements("s1"))).toEqual(stmts),
+    );
+    expect(screen.getByText(APPROVE_TEXT)).toBeInTheDocument();
+    expect(screen.queryByText(newText)).toBeNull();
+    expect(screen.getByText(/approve-stmt, version 3, from core/)).toBeInTheDocument();
+
+    // Signed: the hash is the one of the text that was read.
+    await readAndContinue(user);
+    await signWith(user);
+    expect(await screen.findByRole("heading", { name: "Done" })).toBeInTheDocument();
+    const cmd = seen.find((r) => r.url === TRANSITIONS);
+    expect((cmd?.body as { statement_hash: string }).statement_hash).toBe(HASH_APPROVE);
   });
 
   it("password_cleared_after_ticket_request", async () => {

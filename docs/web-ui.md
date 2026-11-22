@@ -115,7 +115,10 @@ The tests (`web/e2e/workflow.spec.ts`) run in order against one site: the map
 shows the plant room red with the server's reasons (SR-WEB-002), a full permit
 life with signing, a second window updating live, check here on a phone
 viewport (no horizontal scroll, 44 px targets), a concurrent transition shown
-as a recorded refusal, closing an area, a cut live feed greying the map, an
+as a recorded refusal, closing an area, a refused live feed greying the map
+(the stream is refused and the page reloaded, so it never connects; a live
+connection cut mid-session, a stale feed and a resync are covered by the
+Vitest tests in `web/src/live/LiveProvider.test.tsx`, SR-WEB-001), an
 emergency override with its countdown and report, every streamed event body
 matching its type, and an axe scan (no serious or critical WCAG 2.1 AA
 violations) of sign-in, map, permits, permit detail and check here.

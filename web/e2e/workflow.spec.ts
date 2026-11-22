@@ -265,7 +265,7 @@ test("override_with_countdown_and_report", async ({ browser }) => {
   await form.getByLabel("Category").selectOption("life-safety");
   await form.getByLabel("Duration (minutes)").fill("30");
   await form.getByRole("button", { name: "Continue to sign" }).click();
-  const dialog = await signInDialog(page, "");
+  const dialog = await signInDialog(page, "I override a blocking safety rule for the stated reason");
   await expect(dialog).toContainText("Done. The permit is now active under an emergency override.");
   await dialog.getByRole("button", { name: "Close" }).click();
 

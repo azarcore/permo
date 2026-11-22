@@ -77,10 +77,12 @@ pub enum CommandRejected {
     /// input of the site, so it is never recorded as an outcome.
     #[error("pack {}@{} unavailable: {reason}", pin.id, pin.version)]
     PackUnavailable { pin: PackPin, reason: String },
-    /// An input the log cannot record faithfully: a command volume that
-    /// fails `Shape::validate` (e.g. a non-finite coordinate) or nests unions
-    /// deeper than [`MAX_UNION_DEPTH`], or a timestamp (`now`, window bound)
-    /// outside the years 1970..=9999.
+    /// An input the log cannot record faithfully or the site cannot hold: a
+    /// volume with a non-finite number or unions nested deeper than
+    /// [`MAX_UNION_DEPTH`]; a `CreatePermit`/`CloseArea` volume that fails
+    /// `Shape::validate` (other invalid `Check` volumes are recorded with a
+    /// Red `invalid-input` decision); a timestamp (`now`, window bound)
+    /// outside the years 1970..=9999; or an `ActivatePacks` with no packs.
     #[error("invalid input: {reason}")]
     InvalidInput { reason: String },
     /// The produced event would not decode back to itself, so it could not
@@ -92,6 +94,11 @@ pub enum CommandRejected {
     /// command `TimeWentBackwards`.
     #[error("command time {now} is ahead of the server clock {server}")]
     FutureTime { now: Timestamp, server: Timestamp },
+    /// Revoking `SITE_ADMIN` would leave no holder whose personal data is
+    /// not erased (checked by the service, which sees the actors table;
+    /// `SiteState` only knows the "only holder" rule, `LastAdmin`).
+    #[error("revoking would leave the site without a live admin")]
+    LastLiveAdmin,
 }
 
 /// Deepest `Shape::Union` nesting a command volume may have.

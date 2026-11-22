@@ -418,3 +418,56 @@ async fn unsupported_schema_detected(pool: PgPool) {
         store.verify_chain(&site()).await
     );
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn kind_column_mismatch_detected(pool: PgPool) {
+    let store = Store::from_pool(pool.clone());
+    chain(&store).await;
+    // Relabel event 2 (a tick) and recompute the hash chain from it on, so
+    // every link and the head are consistent again.
+    let events = store.read_events(&site()).await.unwrap();
+    sqlx::query("ALTER TABLE events DISABLE TRIGGER ALL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut prev = events[0].hash.clone();
+    for e in &events[1..] {
+        let kind = if e.seq == 2 {
+            "check_recorded".to_string()
+        } else {
+            e.kind.clone()
+        };
+        let hash = chain_hash(
+            &prev,
+            "demo",
+            e.seq,
+            &kind,
+            e.schema_version,
+            e.recorded_at,
+            &e.payload,
+        );
+        sqlx::query("UPDATE events SET kind = $1, prev_hash = $2, hash = $3 WHERE seq = $4")
+            .bind(&kind)
+            .bind(&prev)
+            .bind(&hash)
+            .bind(e.seq)
+            .execute(&pool)
+            .await
+            .unwrap();
+        prev = hash;
+    }
+    sqlx::query("ALTER TABLE events ENABLE TRIGGER ALL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sites SET head_hash = $1")
+        .bind(&prev)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let r = store.verify_chain(&site()).await;
+    assert!(
+        matches!(r, Err(ChainError::KindMismatch { seq: 2 })),
+        "{r:?}"
+    );
+}

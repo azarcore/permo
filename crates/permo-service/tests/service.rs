@@ -864,3 +864,122 @@ async fn sr_aud_009_erased_actor_rejected_as_holder_and_grantee(pool: PgPool) {
     assert!(r.is_ok(), "{r:?}");
     assert_eq!(store.head(&site()).await.unwrap().0, 2);
 }
+
+fn revoke_admin(actor: &str) -> Command {
+    Command::RevokeRole {
+        actor: ActorId::new(actor),
+        role: RoleId::new(permo_events::SITE_ADMIN),
+    }
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn erased_admin_can_be_revoked(pool: PgPool) {
+    let store = store_of(pool).await;
+    let mut svc = created(&store).await;
+    run(
+        &mut svc,
+        Some("root"),
+        at(7, 0),
+        grant("carol", permo_events::SITE_ADMIN),
+    )
+    .await
+    .unwrap();
+    store
+        .erase_actor(&ActorId::new("carol"), at(7, 1))
+        .await
+        .unwrap();
+    let body = run(&mut svc, Some("root"), at(7, 5), revoke_admin("carol"))
+        .await
+        .unwrap();
+    assert!(matches!(&body, EventBody::RoleRevoked { outcome, .. } if *outcome == OutcomeDto::Ok));
+    assert!(
+        !svc.state()
+            .roles
+            .has(&ActorId::new("carol"), permo_events::SITE_ADMIN)
+    );
+    // An unregistered target is still refused.
+    let r = run(&mut svc, Some("root"), at(7, 6), revoke_admin("mallory")).await;
+    assert!(
+        matches!(&r, Err(ServiceError::UnknownActor(a)) if a.as_str() == "mallory"),
+        "{r:?}"
+    );
+    let reopened = open(&store).await;
+    assert_eq!(reopened.state().seq, 3);
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn last_live_admin_protected(pool: PgPool) {
+    let store = store_of(pool).await;
+    let mut svc = created(&store).await;
+    run(
+        &mut svc,
+        Some("root"),
+        at(7, 0),
+        grant("carol", permo_events::SITE_ADMIN),
+    )
+    .await
+    .unwrap();
+    store
+        .erase_actor(&ActorId::new("carol"), at(7, 1))
+        .await
+        .unwrap();
+    let r = run(&mut svc, Some("root"), at(7, 5), revoke_admin("root")).await;
+    assert!(
+        matches!(
+            r,
+            Err(ServiceError::Rejected(
+                permo_events::CommandRejected::LastLiveAdmin
+            ))
+        ),
+        "{r:?}"
+    );
+    assert_eq!(store.head(&site()).await.unwrap().0, 2);
+    assert_eq!(svc.state().seq, 2);
+    assert!(
+        svc.state()
+            .roles
+            .has(&ActorId::new("root"), permo_events::SITE_ADMIN)
+    );
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn invalid_finite_check_recorded_red(pool: PgPool) {
+    let store = store_of(pool).await;
+    let mut svc = created(&store).await;
+    // Finite but inverted (min > max): recordable, answered Red by the engine.
+    let inverted = Shape::Box(Aabb {
+        min: Vec3 {
+            x: 16.0,
+            y: 10.0,
+            z: 8.0,
+        },
+        max: Vec3 {
+            x: 15.0,
+            y: 0.0,
+            z: 4.0,
+        },
+    });
+    let body = run(
+        &mut svc,
+        Some("root"),
+        at(7, 0),
+        Command::Check {
+            work_type: permo_core::WorkTypeId::new("facility-maintenance/hot-work"),
+            volume: inverted,
+            window: win(9, 10),
+        },
+    )
+    .await
+    .unwrap();
+    let EventBody::CheckRecorded { decision, .. } = &body else {
+        panic!("{body:?}");
+    };
+    assert_eq!(decision.verdict, "red");
+    assert!(
+        decision.reasons.iter().any(|r| r.code == "invalid-input"),
+        "{decision:?}"
+    );
+    assert_eq!(store.head(&site()).await.unwrap().0, 2);
+    let reopened = open(&store).await;
+    assert_eq!(reopened.state().seq, 2);
+}

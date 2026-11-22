@@ -18,8 +18,12 @@
 //!
 //! Before executing, the service checks what only it can know: the command
 //! time is at most [`MAX_CLOCK_LEAD`] ahead of the server clock
-//! (`FutureTime`), and every actor the command references is registered and
-//! not erased (`UnknownActor`), so events only ever carry opaque actor ids.
+//! (`FutureTime`); every actor the command references is registered and
+//! not erased — except a `RevokeRole` target, which only needs to be
+//! registered, so an erased actor's roles can still be removed
+//! (`UnknownActor`) — so events only ever carry opaque actor ids; and
+//! revoking `SITE_ADMIN` never leaves the site without a live (non-erased)
+//! admin (`LastLiveAdmin`).
 
 use std::sync::Arc;
 
@@ -27,7 +31,7 @@ use chrono::TimeDelta;
 use permo_core::{ActorId, Clock, SiteId};
 use permo_events::{
     Command, CommandEnvelope, CommandRejected, ENGINE_VERSION, EventBody, MemoryResolver, PackPin,
-    ReplayError, SiteState, decode, replay, truncate_micros,
+    ReplayError, SITE_ADMIN, SiteState, decode, replay, truncate_micros,
 };
 use permo_mod_permits::Transition;
 use permo_store::{ChainError, NewEvent, Store, StoreError};
@@ -46,8 +50,8 @@ pub enum ServiceError {
     /// the command was not executed. The caller decides whether to retry.
     #[error("the site changed concurrently; reloaded, command not executed")]
     Conflict,
-    /// The command references an actor that is not registered or whose
-    /// personal data has been erased.
+    /// The command references an actor that is not registered or (except
+    /// as a `RevokeRole` target) whose personal data has been erased.
     #[error("unknown or erased actor {0}")]
     UnknownActor(ActorId),
 }
@@ -55,38 +59,93 @@ pub enum ServiceError {
 /// How far a command time may be ahead of the server clock.
 pub const MAX_CLOCK_LEAD: TimeDelta = TimeDelta::minutes(5);
 
-/// Every actor id `env` references: the acting actor (except for `Tick`,
-/// which is not attributed), grantees, permit holders and handover targets.
-fn referenced_actors(env: &CommandEnvelope) -> Vec<&ActorId> {
+/// What a referenced actor must be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Need {
+    /// Registered and not erased.
+    Live,
+    /// Registered (possibly erased).
+    Registered,
+}
+
+/// Every actor id `env` references, with what it must be: the acting actor
+/// (except for `Tick`, which is not attributed), grantees, permit holders
+/// and handover targets must be live; a `RevokeRole` target only needs to be
+/// registered.
+fn referenced_actors(env: &CommandEnvelope) -> Vec<(&ActorId, Need)> {
     let mut ids = Vec::new();
     if matches!(env.command, Command::Tick) {
         return ids;
     }
-    ids.extend(env.actor.as_ref());
+    ids.extend(env.actor.as_ref().map(|a| (a, Need::Live)));
     match &env.command {
-        Command::GrantRole { actor, .. } | Command::RevokeRole { actor, .. } => ids.push(actor),
-        Command::CreatePermit { holder, .. } => ids.push(holder),
+        Command::GrantRole { actor, .. } => ids.push((actor, Need::Live)),
+        Command::RevokeRole { actor, .. } => ids.push((actor, Need::Registered)),
+        Command::CreatePermit { holder, .. } => ids.push((holder, Need::Live)),
         Command::Transition {
             transition: Transition::Handover { to },
             ..
-        } => ids.push(to),
+        } => ids.push((to, Need::Live)),
         _ => {}
     }
     ids
 }
 
-/// Every id must be a registered, non-erased actor.
+/// Whether `id` is a registered, non-erased actor.
+async fn is_live(store: &Store, id: &ActorId) -> Result<bool, ServiceError> {
+    Ok(store
+        .actor(id)
+        .await?
+        .is_some_and(|record| record.erased_at.is_none()))
+}
+
+/// Every id must be registered, and not erased where `Need::Live`.
 async fn require_actors<'a>(
     store: &Store,
-    ids: impl IntoIterator<Item = &'a ActorId>,
+    ids: impl IntoIterator<Item = (&'a ActorId, Need)>,
 ) -> Result<(), ServiceError> {
-    for id in ids {
-        match store.actor(id).await? {
-            Some(record) if record.erased_at.is_none() => {}
-            _ => return Err(ServiceError::UnknownActor(id.clone())),
+    for (id, need) in ids {
+        let ok = match need {
+            Need::Live => is_live(store, id).await?,
+            Need::Registered => store.actor(id).await?.is_some(),
+        };
+        if !ok {
+            return Err(ServiceError::UnknownActor(id.clone()));
         }
     }
     Ok(())
+}
+
+/// Revoking `SITE_ADMIN` from a holder, by an admin, when every *other*
+/// holder is erased would leave no admin able to act → `LastLiveAdmin`.
+/// With no other holder at all, `SiteState` records `LastAdmin` instead; a
+/// non-admin's attempt is recorded as `Forbidden`.
+async fn require_live_admin_left(
+    store: &Store,
+    state: &SiteState,
+    env: &CommandEnvelope,
+) -> Result<(), ServiceError> {
+    let (Some(by), Command::RevokeRole { actor, role }) = (&env.actor, &env.command) else {
+        return Ok(());
+    };
+    let roles = &state.roles;
+    if role.as_str() != SITE_ADMIN || !roles.has(actor, SITE_ADMIN) || !roles.has(by, SITE_ADMIN) {
+        return Ok(());
+    }
+    let others: Vec<&ActorId> = roles
+        .holders_of(SITE_ADMIN)
+        .into_iter()
+        .filter(|holder| *holder != actor)
+        .collect();
+    if others.is_empty() {
+        return Ok(());
+    }
+    for holder in others {
+        if is_live(store, holder).await? {
+            return Ok(());
+        }
+    }
+    Err(CommandRejected::LastLiveAdmin.into())
 }
 
 /// One open site.
@@ -111,7 +170,7 @@ impl SiteService {
         packs: Vec<PackPin>,
         admins: Vec<ActorId>,
     ) -> Result<SiteService, ServiceError> {
-        require_actors(&store, &admins).await?;
+        require_actors(&store, admins.iter().map(|a| (a, Need::Live))).await?;
         let body = EventBody::SiteCreated {
             site: site.as_str().to_string(),
             engine_version: ENGINE_VERSION.to_string(),
@@ -193,6 +252,7 @@ impl SiteService {
             .into());
         }
         require_actors(&self.store, referenced_actors(&env)).await?;
+        require_live_admin_left(&self.store, &self.state, &env).await?;
         let mut resolver = self.resolver.clone();
         if let Command::ActivatePacks { packs } = &env.command {
             for pin in packs {
@@ -203,7 +263,8 @@ impl SiteService {
                     Ok(sources) => {
                         resolver.0.insert(pin.clone(), sources);
                     }
-                    // Not published: `execute` rejects it with
+                    // Not published (or a pin whose hash is not the
+                    // published one): `execute` rejects it with
                     // `PackUnavailable`, without an event. A hash mismatch
                     // (stored files altered) is a tamper signal and is
                     // reported as a store error, never as "not found".

@@ -315,17 +315,20 @@ async fn altered_pack_files_refused(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn pack_pin_with_wrong_hash_refused(pool: PgPool) {
+async fn wrong_pin_hash_is_not_tamper(pool: PgPool) {
     let store = Store::from_pool(pool);
     let pin = store.publish_pack(&facility(), at(8, 0)).await.unwrap();
     let forged = PackPin {
         content_hash: "f".repeat(64),
-        ..pin
+        ..pin.clone()
     };
+    // A pin naming content that was never published under this id@version
+    // is a wrong pin, not altered storage.
     assert!(matches!(
         store.pack_sources(&forged).await,
-        Err(StoreError::PackHashMismatch { .. })
+        Err(StoreError::PackNotFound { .. })
     ));
+    assert_eq!(store.pack_sources(&pin).await.unwrap(), facility());
 }
 
 #[sqlx::test(migrations = "./migrations")]

@@ -849,3 +849,84 @@ fn replay_refuses_other_engine_version() {
         Ok(_) => panic!("replayed with another engine version"),
     }
 }
+
+#[test]
+fn empty_activation_rejected() {
+    let mut log = Log::new();
+    let env = CommandEnvelope {
+        actor: Some(ActorId::new("root")),
+        now: at(7, 0),
+        command: Command::ActivatePacks { packs: vec![] },
+    };
+    match log.state.execute(env, &log.resolver) {
+        Err(CommandRejected::InvalidInput { reason }) => assert_eq!(reason, "no packs"),
+        other => panic!("expected InvalidInput, got {other:?}"),
+    }
+    assert_eq!(log.state.seq, 1);
+    assert_eq!(log.state.last_now, None);
+    assert_eq!(log.state.packs, vec![pin()]);
+}
+
+/// A resolver that logs every pin it is asked for.
+struct LoggingResolver {
+    inner: MemoryResolver,
+    calls: std::cell::RefCell<Vec<PackPin>>,
+}
+
+impl SourceResolver for LoggingResolver {
+    fn pack_sources(&self, pin: &PackPin) -> Result<PackSources, ResolveError> {
+        self.calls.borrow_mut().push(pin.clone());
+        self.inner.pack_sources(pin)
+    }
+}
+
+#[test]
+fn load_all_resolves_every_pin() {
+    let mut log = Log::new();
+    // Sources that hash-match their pin but do not load: a deterministic
+    // failure (InvalidPack), not an unavailable pack.
+    let mut broken = sources();
+    broken.insert("matrix.toml".into(), "[[[ not toml".into());
+    let broken_pin = PackPin {
+        content_hash: content_hash(&broken),
+        ..pin()
+    };
+    let mut inner = resolver();
+    inner.0.insert(broken_pin.clone(), broken);
+    let logging = LoggingResolver {
+        inner,
+        calls: std::cell::RefCell::new(Vec::new()),
+    };
+    let activate = |packs: Vec<PackPin>| CommandEnvelope {
+        actor: Some(ActorId::new("root")),
+        now: at(7, 0),
+        command: Command::ActivatePacks { packs },
+    };
+
+    // Every pin is resolved even though the first pack is invalid.
+    let body = log
+        .state
+        .execute(activate(vec![broken_pin.clone(), pin()]), &logging)
+        .unwrap();
+    assert_eq!(outcome(&body), err("InvalidPack"));
+    assert_eq!(*logging.calls.borrow(), vec![broken_pin.clone(), pin()]);
+    let seq = log.state.seq;
+
+    // An invalid first pack must not hide an unavailable later one: the
+    // command is rejected without an event (a recorded activation only
+    // names pins the store can resolve on reopen).
+    let unknown = PackPin {
+        content_hash: "00".repeat(32),
+        ..pin()
+    };
+    logging.calls.borrow_mut().clear();
+    match log.state.execute(
+        activate(vec![broken_pin.clone(), unknown.clone()]),
+        &logging,
+    ) {
+        Err(CommandRejected::PackUnavailable { pin: p, .. }) => assert_eq!(p, unknown),
+        other => panic!("expected PackUnavailable, got {other:?}"),
+    }
+    assert_eq!(*logging.calls.borrow(), vec![broken_pin, unknown]);
+    assert_eq!(log.state.seq, seq);
+}

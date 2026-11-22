@@ -35,6 +35,15 @@ impl RoleBook {
             .is_some_and(|set| set.iter().any(|r| r.as_str() == role))
     }
 
+    /// Every actor holding `role`, in id order.
+    pub fn holders_of(&self, role: &str) -> Vec<&ActorId> {
+        self.roles
+            .iter()
+            .filter(|(_, set)| set.iter().any(|r| r.as_str() == role))
+            .map(|(actor, _)| actor)
+            .collect()
+    }
+
     /// Number of actors holding `role`.
     pub(crate) fn holders(&self, role: &str) -> usize {
         self.roles

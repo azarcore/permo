@@ -33,6 +33,8 @@ pub enum ChainError {
     UnsupportedSchema { seq: i64 },
     #[error("event {seq}: payload does not decode canonically")]
     Undecodable { seq: i64 },
+    #[error("event {seq}: kind column does not match the payload's kind")]
+    KindMismatch { seq: i64 },
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -61,8 +63,9 @@ impl Store {
 /// Verifies `site`'s chain through `tx`: seq contiguous from 1, `prev_hash`
 /// links (genesis for seq 1), every `hash` recomputed from the stored
 /// columns, `sites` head equal to the last event; then every event has
-/// schema version [`SCHEMA_VERSION`] and a canonically decoding payload, and
-/// event 1 is `SiteCreated` for this site. `tx` should be a
+/// schema version [`SCHEMA_VERSION`], a canonically decoding payload and a
+/// `kind` column equal to the payload's kind, and event 1 is `SiteCreated`
+/// for this site. `tx` should be a
 /// `REPEATABLE READ` transaction, so both reads see one snapshot.
 pub async fn verify_chain_in(
     tx: &mut Transaction<'_, Postgres>,
@@ -111,6 +114,9 @@ pub async fn verify_chain_in(
             return Err(ChainError::UnsupportedSchema { seq: e.seq });
         }
         let body = decode(&e.payload).map_err(|_| ChainError::Undecodable { seq: e.seq })?;
+        if e.kind != body.kind() {
+            return Err(ChainError::KindMismatch { seq: e.seq });
+        }
         if e.seq == 1
             && !matches!(&body, EventBody::SiteCreated { site: s, .. } if s == site.as_str())
         {

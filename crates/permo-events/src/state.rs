@@ -177,25 +177,43 @@ fn is_unavailable(e: &ReplayError) -> bool {
 
 /// Loads every pin. `Err(Unavailable)` for resolver/pin failures (never
 /// recorded); `Ok(Err(_))` for failures deterministic in the sources.
+///
+/// Every pin is resolved before any outcome is decided: an invalid pack must
+/// not hide a later unavailable one, so a recorded activation only ever
+/// names pins that were all resolvable (the store's `resolver_for` loads
+/// every one of them on reopen). An unavailable pin takes precedence over a
+/// deterministic failure; otherwise the first deterministic failure wins.
 fn load_all(
     pins: &[PackPin],
     resolver: &dyn SourceResolver,
     seq: i64,
 ) -> Result<Result<Vec<Pack>, ReplayError>, Box<Unavailable>> {
     let mut packs = Vec::new();
+    let mut failed = None;
+    let mut unavailable = None;
     for pin in pins {
         match load_pinned(pin, resolver, seq) {
             Ok(pack) => packs.push(pack),
             Err(error) if is_unavailable(&error) => {
-                return Err(Box::new(Unavailable {
-                    pin: pin.clone(),
-                    error,
-                }));
+                unavailable.get_or_insert_with(|| {
+                    Box::new(Unavailable {
+                        pin: pin.clone(),
+                        error,
+                    })
+                });
             }
-            Err(error) => return Ok(Err(error)),
+            Err(error) => {
+                failed.get_or_insert(error);
+            }
         }
     }
-    Ok(Ok(packs))
+    if let Some(u) = unavailable {
+        return Err(u);
+    }
+    Ok(match failed {
+        Some(error) => Err(error),
+        None => Ok(packs),
+    })
 }
 
 /// A pinned pack that could not be obtained as pinned.
@@ -259,41 +277,79 @@ fn check_time(what: &str, t: Timestamp) -> Result<(), CommandRejected> {
     }
 }
 
-/// Union nesting is bounded first (iteratively, so an absurdly deep input
-/// cannot exhaust the stack), then the shape must validate (finite
-/// coordinates, positive radii, ...).
-fn check_volume(volume: &Shape) -> Result<(), CommandRejected> {
+/// What the log must be able to record faithfully: union nesting bounded
+/// (checked iteratively, so an absurdly deep input cannot exhaust the stack)
+/// and every number finite (JSON has no NaN or infinity).
+fn check_recordable_volume(volume: &Shape) -> Result<(), CommandRejected> {
     let mut stack = vec![(volume, 0_usize)];
     while let Some((shape, depth)) = stack.pop() {
-        if let Shape::Union { parts } = shape {
-            let inner = depth + 1;
-            if inner > MAX_UNION_DEPTH {
-                return Err(invalid(format!(
-                    "volume nests unions deeper than {MAX_UNION_DEPTH}"
-                )));
+        let finite = |vals: &[f64]| vals.iter().all(|v| v.is_finite());
+        let ok = match shape {
+            Shape::Union { parts } => {
+                let inner = depth + 1;
+                if inner > MAX_UNION_DEPTH {
+                    return Err(invalid(format!(
+                        "volume nests unions deeper than {MAX_UNION_DEPTH}"
+                    )));
+                }
+                stack.extend(parts.iter().map(|p| (p, inner)));
+                true
             }
-            stack.extend(parts.iter().map(|p| (p, inner)));
+            Shape::Box(b) => finite(&[b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z]),
+            Shape::Prism {
+                polygon,
+                z_min,
+                z_max,
+            } => polygon.iter().all(|p| finite(p)) && finite(&[*z_min, *z_max]),
+            Shape::Cylinder {
+                center,
+                radius,
+                z_min,
+                z_max,
+            } => finite(center) && finite(&[*radius, *z_min, *z_max]),
+            Shape::Sphere { center, radius } => finite(&[center.x, center.y, center.z, *radius]),
+        };
+        if !ok {
+            return Err(invalid("invalid volume: non-finite number"));
         }
     }
+    Ok(())
+}
+
+/// A recordable volume that also validates (positive radii, non-inverted
+/// boxes, ...): required of volumes that become site state.
+fn check_volume(volume: &Shape) -> Result<(), CommandRejected> {
+    check_recordable_volume(volume)?;
     volume
         .validate()
         .map_err(|e| invalid(format!("invalid volume: {e}")))
 }
 
+fn check_window(window: &TimeWindow) -> Result<(), CommandRejected> {
+    check_time("window start", window.start)?;
+    if let Some(end) = window.end {
+        check_time("window end", end)?;
+    }
+    Ok(())
+}
+
 /// Input validation: every value the event will record must be recordable.
+/// A `Check` volume only needs to be recordable: any other invalid geometry
+/// is answered Red `invalid-input` by the engine and recorded (spec §7.2,
+/// §15.8). `CreatePermit` and `CloseArea` volumes must fully validate.
 fn validate_input(env: &CommandEnvelope) -> Result<(), CommandRejected> {
     check_time("command time", env.now)?;
     match &env.command {
-        Command::Check { volume, window, .. }
-        | Command::CreatePermit { volume, window, .. }
+        Command::Check { volume, window, .. } => {
+            check_recordable_volume(volume)?;
+            check_window(window)
+        }
+        Command::CreatePermit { volume, window, .. }
         | Command::CloseArea { volume, window, .. } => {
             check_volume(volume)?;
-            check_time("window start", window.start)?;
-            if let Some(end) = window.end {
-                check_time("window end", end)?;
-            }
-            Ok(())
+            check_window(window)
         }
+        Command::ActivatePacks { packs } if packs.is_empty() => Err(invalid("no packs")),
         _ => Ok(()),
     }
 }

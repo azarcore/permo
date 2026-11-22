@@ -90,9 +90,11 @@ impl Store {
         })
     }
 
-    /// The stored sources of `pin`. Their recomputed `content_hash` must
-    /// equal both `pin.content_hash` and the stored hash, otherwise
-    /// `PackHashMismatch` (altered rows are never handed out).
+    /// The stored sources of `pin`. A pin whose `content_hash` differs from
+    /// the stored hash names content never published under that id@version:
+    /// `PackNotFound` (a wrong pin, not tampering). Stored files whose
+    /// recomputed hash no longer matches the stored hash → `PackHashMismatch`
+    /// (altered rows are never handed out).
     pub async fn pack_sources(&self, pin: &PackPin) -> Result<PackSources, StoreError> {
         let not_found = || StoreError::PackNotFound {
             id: pin.id.clone(),
@@ -107,6 +109,9 @@ impl Store {
         .await?
         .ok_or_else(not_found)?
         .try_get("content_hash")?;
+        if stored != pin.content_hash {
+            return Err(not_found());
+        }
         let rows = sqlx::query(
             "SELECT file_name, content FROM pack_files WHERE pack_id = $1 AND version = $2",
         )
@@ -119,7 +124,7 @@ impl Store {
             sources.insert(r.try_get("file_name")?, r.try_get("content")?);
         }
         let actual = content_hash(&sources);
-        if actual != pin.content_hash || actual != stored {
+        if actual != stored {
             return Err(StoreError::PackHashMismatch {
                 id: pin.id.clone(),
                 version: pin.version.clone(),

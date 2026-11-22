@@ -186,10 +186,50 @@ fn sr_cnf_002_hot_work_beyond_reach_is_green() {
 #[test]
 fn sr_cnf_003_sparks_reach_floor_below() {
     let p = facility();
-    let gas = work(&p, "gas", GAS, bx(0.0, 2.0, L1.0, L1.1));
+    // Gas-line-work inside L1, not touching the slab at z 4: only a
+    // floors_down reach from L2 can get there.
+    let gas = work(&p, "gas", GAS, bx(0.0, 2.0, 0.5, 3.0));
     let d = check(p, vec![gas], &request(HOT, bx(0.0, 2.0, L2.0, L2.1)));
     assert!(d.verdict.is_red(), "{d:?}");
-    assert!(codes(&d).contains(&hazard("sparks")), "{d:?}");
+    let c = codes(&d);
+    assert!(c.contains(&hazard("sparks")), "{c:?}");
+    assert!(!c.contains(&hazard("ignition")), "{c:?}");
+}
+
+#[test]
+fn work_typed_candidate_is_implicitly_sensitive_to_area_closed() {
+    let p = facility();
+    let vol = bx(0.0, 2.0, L1.0, L1.1);
+    // A hand-built work-typed activity whose sensitive_to omits area-closed.
+    let mut a = work(&p, "gm", GENERAL, vol.clone());
+    a.sensitive_to = BTreeSet::new();
+    let candidate = IndexedActivity {
+        activity: a,
+        effects: vec![],
+        reach_bounds: vol.aabb(),
+    };
+    // A closure-like request work type creating area-closed.
+    let closure = permo_pack::WorkTypeDef {
+        id: WorkTypeId::new("facility-maintenance/closure"),
+        name: "Closure".into(),
+        creates: BTreeSet::from([HazardTag::new("area-closed")]),
+        sensitive_to: BTreeSet::new(),
+    };
+    let req = request(closure.id.as_str(), vol.clone());
+    let effects = [(HazardTag::new("area-closed"), vol.clone())];
+    let ctx = EvalContext {
+        request: &req,
+        work_type: &closure,
+        request_effects: &effects,
+        candidates: vec![&candidate],
+        packs: &p,
+        now: ts(1),
+    };
+    let out = HazardConstraint.evaluate(&ctx).unwrap();
+    assert!(out.verdict.is_red(), "{out:?}");
+    assert_eq!(out.reasons.len(), 1, "{out:?}");
+    assert_eq!(out.reasons[0].code, ReasonCode::AreaClosed);
+    assert_eq!(out.reasons[0].related, vec![ActivityId::new("gm")]);
 }
 
 #[test]

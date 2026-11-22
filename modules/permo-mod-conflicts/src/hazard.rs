@@ -19,8 +19,14 @@ impl Constraint for HazardConstraint {
         for c in &ctx.candidates {
             let a = &c.activity;
             // The request's hazards reaching the candidate.
+            // Every work type is sensitive to area-closed (spec §15.1), even
+            // when a hand-built activity's `sensitive_to` omits it.
+            let sensitive = |tag: &HazardTag| {
+                a.sensitive_to.contains(tag)
+                    || (a.work_type.is_some() && tag.as_str() == AREA_CLOSED)
+            };
             for (tag, eff) in ctx.request_effects {
-                if a.sensitive_to.contains(tag) && intersects(eff, &a.volume) {
+                if sensitive(tag) && intersects(eff, &a.volume) {
                     let msg = format!("{tag} from the requested work reaches {}", a.id);
                     conflict(ctx, c, tag, msg, &mut verdict, &mut reasons);
                 }

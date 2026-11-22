@@ -143,6 +143,29 @@ impl PackSet {
             }
         }
 
+        // One statement id names exactly one action across packs.
+        let mut id_action: BTreeMap<&str, (&str, SignableAction)> = BTreeMap::new();
+        for p in &packs {
+            for s in &p.statements {
+                let pack_id = p.manifest.id.as_str();
+                match id_action.get(s.id.as_str()) {
+                    None => {
+                        id_action.insert(s.id.as_str(), (pack_id, s.action));
+                    }
+                    Some((other_id, action)) if *action != s.action => {
+                        issues.push(PackIssue::new(
+                            "statements.toml",
+                            format!(
+                                "statement id {:?} is used for different actions by packs {:?} and {:?}",
+                                s.id, other_id, pack_id
+                            ),
+                        ));
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+
         let mut work_types = BTreeMap::new();
         let mut same_pack = BTreeMap::new();
         for (pi, p) in packs.iter().enumerate() {

@@ -153,7 +153,12 @@ fn override_role_requires_rules() {
         "{found:#?}"
     );
 
-    // Both present: valid.
+    // Both present: valid once an override statement exists.
+    let st = format!(
+        "{}\n[[statement]]\nid = \"override\"\naction = \"override\"\nversion = 1\ntext = \"I override.\"\n",
+        sources["statements.toml"]
+    );
+    sources.insert("statements.toml".into(), st);
     sources.insert(
         "overrides.toml".into(),
         "max_override_minutes = 30\ncategories = [\"life-safety\"]\n".into(),
@@ -315,6 +320,11 @@ fn override_rules_merge_minimum_and_union() {
             s["roles.toml"]
         );
         s.insert("roles.toml".into(), roles);
+        let st = format!(
+            "{}\n[[statement]]\nid = \"override\"\naction = \"override\"\nversion = 1\ntext = \"I override.\"\n",
+            s["statements.toml"]
+        );
+        s.insert("statements.toml".into(), st);
         s.insert(
             "overrides.toml".into(),
             format!("max_override_minutes = {minutes}\ncategories = [{cats}]\n"),
@@ -330,4 +340,72 @@ fn override_rules_merge_minimum_and_union() {
 
     let none = PackSet::new(vec![load_pack(&fixture("mini")).unwrap()], &vocab, vec![]).unwrap();
     assert!(none.override_rules().is_none());
+}
+
+#[test]
+fn override_statement_required_with_rules() {
+    let mut sources = mini_sources();
+    sources.insert(
+        "overrides.toml".into(),
+        "max_override_minutes = 30\ncategories = [\"life-safety\"]\n".into(),
+    );
+    let found = issues_of(&sources);
+    assert!(
+        found
+            .iter()
+            .any(|m| m.starts_with("statements.toml|") && m.contains("Override")),
+        "{found:#?}"
+    );
+
+    // Also without permit types: the role alone requires it.
+    let mut sources = mini_sources();
+    sources.insert("permit_types.toml".into(), String::new());
+    sources.insert(
+        "roles.toml".into(),
+        format!(
+            "{}\n[[role]]\nid = \"override-authority\"\nname = \"O\"\n",
+            sources["roles.toml"]
+        ),
+    );
+    sources.insert("statements.toml".into(), String::new());
+    sources.insert(
+        "overrides.toml".into(),
+        "max_override_minutes = 30\ncategories = [\"life-safety\"]\n".into(),
+    );
+    let found = issues_of(&sources);
+    assert!(found.iter().any(|m| m.contains("Override")), "{found:#?}");
+}
+
+#[test]
+fn blank_statement_text_rejected() {
+    let base = mini_sources()["statements.toml"].clone();
+    let mut sources = mini_sources();
+    let blank = base.replace(
+        "text = \"I approve this permit for the stated work.\"",
+        "text = \"  \\n\\t \"",
+    );
+    assert_ne!(blank, base);
+    sources.insert("statements.toml".into(), blank);
+    assert!(issues_of(&sources).iter().any(|m| m.contains("not blank")));
+}
+
+#[test]
+fn statement_id_must_map_to_one_action_across_packs() {
+    let vocab = vocab();
+    let mini = load_pack(&fixture("mini")).unwrap();
+    let mut sources = read_pack_sources(&fixture("other")).unwrap();
+    // Same id "approve" now names the request action in the other pack.
+    let t = sources["statements.toml"]
+        .replace("id = \"request\"", "id = \"tmp\"")
+        .replace("id = \"approve\"", "id = \"request\"")
+        .replace("id = \"tmp\"", "id = \"approve\"");
+    sources.insert("statements.toml".into(), t);
+    let other = load_pack_from_sources(&sources).unwrap();
+    let issues = PackSet::new(vec![mini, other], &vocab, vec![]).unwrap_err();
+    assert!(
+        issues
+            .iter()
+            .any(|i| i.message.contains("different actions")),
+        "{issues:#?}"
+    );
 }

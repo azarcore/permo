@@ -136,10 +136,10 @@ fn check_statements(pack: &Pack, issues: &mut Vec<PackIssue>) {
             issues.push(PackIssue::new(FILE, format!("{ctx}: version must be >= 1")));
         }
         let len = s.text.chars().count();
-        if !(1..=2000).contains(&len) {
+        if s.text.trim().is_empty() || !(1..=2000).contains(&len) {
             issues.push(PackIssue::new(
                 FILE,
-                format!("{ctx}: text must be 1..=2000 characters (is {len})"),
+                format!("{ctx}: text must be 1..=2000 characters and not blank (is {len})"),
             ));
         }
     }
@@ -156,15 +156,24 @@ fn check_statements(pack: &Pack, issues: &mut Vec<PackIssue>) {
             ));
         }
     }
-    if pack.permit_types.is_empty() {
-        return;
+    let mut required: BTreeSet<SignableAction> = BTreeSet::new();
+    // Override rules (or the role) are a signable path even without permit types.
+    if pack.overrides.is_some()
+        || pack
+            .roles
+            .iter()
+            .any(|r| r.id.as_str() == "override-authority")
+    {
+        required.insert(SignableAction::Override);
     }
-    let mut required: BTreeSet<SignableAction> = BTreeSet::from([
-        SignableAction::ConfirmControl,
-        SignableAction::AcceptHandover,
-        SignableAction::WithdrawHandover,
-        SignableAction::ActivatePacks,
-    ]);
+    if !pack.permit_types.is_empty() {
+        required.extend([
+            SignableAction::ConfirmControl,
+            SignableAction::AcceptHandover,
+            SignableAction::WithdrawHandover,
+            SignableAction::ActivatePacks,
+        ]);
+    }
     for p in &pack.permit_types {
         required.extend(p.approvals.keys().map(|t| SignableAction::from(*t)));
     }

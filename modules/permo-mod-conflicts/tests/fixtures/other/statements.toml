@@ -1,3 +1,4 @@
+# Must stay identical to packs/facility-maintenance/statements.toml (identical-merge path).
 [[statement]]
 id = "request"
 action = "request"

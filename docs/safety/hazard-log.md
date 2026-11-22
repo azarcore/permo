@@ -14,7 +14,7 @@ where plan N is the implementation plan that delivers or will deliver the mitiga
 | H5 | Stale or expired controls and permits are trusted | SR-PMT-004, SR-ENG-010, Review Focus 5 (plan-mandated mapping). SR-PMT-004 covers only unconfirmed controls and SR-ENG-010 ended permit windows before a tick; further staleness evidence rests on the unnumbered tests `control_expiring_exactly_now_is_expired`, `window_end_expires_permit_but_keeps_activity`, `issue_and_resume_refused_after_window_end`; SR-SRV-007 (plan 3a): expiries that fell due while the server was down are applied by each site's startup tick, without waiting for a request | mitigated (plan 1) |
 | H6 | A change after approval goes unnoticed | SR-PMT-005, SR-PMT-006 | mitigated (plan 1) |
 | H7 | Clock skew across server instances | Avoided for now rather than mitigated: the server runs as a single instance per database, enforced by the instance advisory lock taken at startup (a second instance against the same database is refused), so skew between instances cannot arise; multi-instance operation, and with it clock-skew handling, is deferred to plan 3c | open (plan 3c) |
-| H8 | Lost or tampered audit events | SR-AUD-001, SR-AUD-002, SR-AUD-003, SR-AUD-004, SR-AUD-005, SR-AUD-006, SR-AUD-007, SR-AUD-008, SR-AUD-009. Residual risk: (1) no external anchor: a database superuser can rewrite the whole chain consistently, or truncate the tail together with the `sites` head, without detection (planned: head-hash anchoring / exported checkpoints, plans 3 and 5); (2) replay is bound to the exact engine version: `SiteCreated` records `engine_version`, a log is replayed only by the engine version that wrote it (`replay_refuses_other_engine_version`), and an engine upgrade needs a migration or re-baseline of existing logs (plan 3). | mitigated (plan 2), residual risk open (plans 3, 5) |
+| H8 | Lost or tampered audit events | SR-AUD-001, SR-AUD-002, SR-AUD-003, SR-AUD-004, SR-AUD-005, SR-AUD-006, SR-AUD-007, SR-AUD-008, SR-AUD-009. Residual risk: (1) no external anchor: a database superuser can rewrite the whole chain consistently, or truncate the tail together with the `sites` head, without detection (planned: head-hash anchoring / exported checkpoints, plans 3 and 5); (2) replay is bound to the exact engine version: `SiteCreated` records `engine_version`, a log is replayed only by the engine version that wrote it (`replay_refuses_other_engine_version`), and an engine upgrade needs a migration or re-baseline of existing logs (plan 3). The safety workflow is engine 0.2.0 (ruling S23): logs written by 0.1.0 are refused explicitly rather than diverging. | mitigated (plan 2), residual risk open (plans 3, 5) |
 | H9 | Rules changed after the fact (pack files edited after publication) | `altered_pack_files_refused`, `publish_pack_idempotent_and_immutable` (permo-store), `pack_hash_mismatch_refused` (permo-events); unnumbered tests, see below | mitigated (plan 2) |
 | H10 | Roles asserted by the caller instead of derived from grants | `roles_come_from_grants_not_caller` (permo-events); unnumbered test, see below | mitigated (plan 2) |
 | H11 | Caller-supplied command time: one command far in the future would make every later command `TimeWentBackwards` and freeze the site | The service rejects a command time more than 5 minutes ahead of the server clock (`FutureTime`), without an event; backdating below the last command time is already rejected (`future_command_time_rejected` (permo-service), `command_time_cannot_go_backwards` (permo-events); unnumbered tests). Skew between server instances stays H7. | mitigated (plan 2) |
@@ -23,9 +23,9 @@ where plan N is the implementation plan that delivers or will deliver the mitiga
 | H14 | Silent missed live updates (a subscriber shows a stale, safe-looking picture) | SR-SRV-005; SR-SRV-001 shows a suspension reaching a live subscriber; SR-SRV-006: events recorded by an ambiguous append are published after the reload; a quarantined site ends open streams with an explicit `unavailable` event (`quarantine_ends_open_streams`) | mitigated (plan 3a) |
 | H15 | The server is made unavailable, or cannot be stopped, by stalled or numerous clients | SR-SRV-008 (shutdown grace deadline; 10 s header-read timeout, `stalled_header_is_disconnected`); a server-wide concurrency limit (`max_concurrent_requests`, `timeouts_and_concurrency_limit`); live streams capped separately so they cannot starve commands (`max_streams`, SR-SRV-012 `sr_srv_012_streams_cannot_starve_commands`) | mitigated (plan 3a; stream cap plan 3b) |
 | H16 | Secrets (the database password) printed in error messages or logs | SR-SRV-009; `ServerConfig`'s `Debug` redacts the database URL; API errors never carry store or SQL details | mitigated (plan 3a) |
-| H17 | Signature repudiation or forged approval (an action recorded under an actor who did not knowingly take it: a stolen session token, a replayed or borrowed re-authentication, or a statement text changed after signing) | SR-SIG-001, SR-SIG-002; every permit transition, control confirmation, override and pack activation records the statement id, version and SHA-256 hash of the text the actor signed, checked against the active packs and on replay (`statement_mismatch_recorded`, `stale_reauthentication_recorded`, `signature_replays_exactly`, `signed_transition_records_statement_hash`, `transition_without_ticket_401_no_event`, `ticket_from_other_actor_401`, `concurrent_double_consume_has_one_winner`); two-party handover SR-PMT-008 | mitigated (plan 3b) |
-| H18 | Emergency override abused or never ending (an override by the wrong person or beyond the pack's limits, neighbours left working next to the overridden work, or an override that outlives its duration, also across a restart) | SR-OVR-001, SR-OVR-002, SR-OVR-003; the overrides report lists every override, current and past, to site admins and area authorities (`override_over_http_and_report`) | mitigated (plan 3b) |
-| H19 | Credential stuffing or password guessing against login and re-authentication | SR-SRV-011 (`throttle_by_ip_across_usernames`, `throttled_before_hashing`, `signing_ticket_attempts_are_throttled`, `throttle_uses_the_connection_peer_address`) | mitigated (plan 3b) |
+| H17 | Signature repudiation or forged approval (an action recorded under an actor who did not knowingly take it: a stolen session token, a replayed or borrowed re-authentication, or a statement text changed after signing) | SR-SIG-001, SR-SIG-002; every permit transition, control confirmation, override and pack activation records the statement id, version and SHA-256 hash of the text the actor signed, checked against the active packs and on replay (`statement_mismatch_recorded`, `stale_reauthentication_recorded`, `signature_replays_exactly`, `signed_transition_records_statement_hash`, `transition_without_ticket_401_no_event`, `ticket_from_other_actor_401`, `non_member_valid_ticket_not_consumed`, `concurrent_double_consume_has_one_winner`); the hash recorded is the one of the text the client showed the signer, so an outdated text is recorded as `StatementMismatch` (ruling S20, `stale_statement_hash_recorded_as_mismatch`); every pack defines an `activate_packs` statement, so activation can always be signed (ruling S22, `pack_without_activate_statement_rejected`); two-party handover SR-PMT-008 | mitigated (plan 3b) |
+| H18 | Emergency override abused or never ending (an override by the wrong person or beyond the pack's limits, neighbours left working next to the overridden work, or an override that outlives its duration, also across a restart) | SR-OVR-001, SR-OVR-002, SR-OVR-003; an override from Requested is not an approval: a permit suspended under it must be approved before it can be resumed (ruling S18, `override_from_requested_suspend_resume_requires_approval`); the overrides report lists every override, current and past, to site admins and area authorities (`override_over_http_and_report`) | mitigated (plan 3b) |
+| H19 | Credential stuffing or password guessing against login and re-authentication | SR-SRV-011 (`throttle_by_ip_across_usernames`, `throttled_before_hashing`, `throttle_uses_the_connection_peer_address`, `concurrent_guesses_are_bounded`); re-authentication is throttled per account apart from logins, so anonymous failures cannot block stop-work or override signing (ruling S19, `reauth_failures_throttled_per_account`, `anonymous_lockout_does_not_block_reauth`) | mitigated (plan 3b) |
 
 ## Residual risks (server)
 
@@ -66,8 +66,27 @@ where plan N is the implementation plan that delivers or will deliver the mitiga
 ## Residual risks (safety workflow)
 
 - Username lockout (accepted, ruling S12): anyone can send five wrong passwords for a
-  victim's username and keep that account locked out of login, and of signing tickets, for
-  as long as they repeat it, from any number of addresses.
+  victim's username and keep that account locked out of login for as long as they repeat
+  it, from any number of addresses. It no longer blocks the victim's signing tickets
+  (ruling S19): a person already signed in can still re-authenticate to stop work, suspend
+  or override.
+- Re-authentication guesses (accepted, ruling S19): the holder of a stolen token gets 5
+  password guesses per 15 minutes per account at `POST /api/auth/signing-ticket`, counted
+  apart from logins and not per address.
+- A signing ticket is not bound to an action: within its 120 s it signs any one signable
+  action of its actor (at any site where the actor is a member). The signature still names
+  the statement shown for the action actually taken (ruling S20).
+- A signing ticket is consumed before the command runs: if the command then cannot be
+  recorded (`503 busy`, a timeout), the ticket is burned without an event and the person
+  must re-authenticate.
+- Statements are looked up per action across all active packs, not per pack (ruling S21):
+  independently written packs must define identical text for every statement they share.
+  Every pack now defines an `activate_packs` statement (ruling S22), so any two packs
+  activated together must agree on that text, and packs with permit types on their
+  transition statements; combinations from different authors are refused at activation
+  until a per-pack statement lookup exists (later plan).
+- A handover offer has no expiry of its own: it stays pending until accepted or withdrawn,
+  or until the permit leaves Active/Suspended (completion, expiry, an override clear it).
 - Login-activity oracle (accepted, ruling S12): a `429` reveals that someone failed to log in
   recently with that username (the answer is identical for unknown usernames, but a blocked
   username shows recent failed attempts).
@@ -88,6 +107,8 @@ where plan N is the implementation plan that delivers or will deliver the mitiga
   which is the safe side).
 - An override from Requested (ruling S9) starts work that never went through the approval
   chain; it is signed, recorded with reason and category, and listed in the overrides report.
+  It is not an approval (ruling S18): once suspended, such a permit must be approved before
+  it can be resumed.
 - A permit whose window ends while it is overridden becomes Expired and keeps blocking its
   area until an area authority closes it (ruling S13;
   `override_window_end_expires_and_keeps_blocking`).
@@ -95,7 +116,8 @@ where plan N is the implementation plan that delivers or will deliver the mitiga
 ## Personal data in events
 
 Events reference actors only by opaque registered id (SR-AUD-004, SR-AUD-009). The free-text
-fields `label` (area closure) and the suspend `reason` are recorded verbatim and cannot be
+fields `label` (area closure), the suspend `reason` and the override `reason` (in
+`PermitOverridden` events and the overrides report) are recorded verbatim and cannot be
 erased: they must not contain personal data. This is a residual risk, enforced only by
 convention until plan 3 adds UI guidance.
 
@@ -134,6 +156,7 @@ Tests are referenced by name.
 | H8 | A failed (non-forbidden) admin activation is recorded with its packs loadable, so the site reopens. | `failed_admin_activation_reopens` (permo-service) |
 | H8 | A log is replayed only by the engine version that wrote it. | `replay_refuses_other_engine_version` (permo-events) |
 | H17 | A handover offer moves nothing until the recipient accepts: only the holder may offer or withdraw, an offer to oneself or a second pending offer is refused, and a pending offer is cleared when the permit completes or expires. | `non_holder_cannot_offer`, `self_offer_rejected`, `double_offer_rejected`, `withdraw_clears_offer`, `offer_cleared_on_complete_and_expiry` (permits), `handover_over_http_two_parties` (permo-server) |
-| H17 | Every permit type's signable actions need a statement in the pack, shared statements must not differ across packs, and statement hashes are fixed SHA-256 of the text. | `statements_required_for_signable_actions`, `differing_shared_statements_rejected`, `statement_hash_known_vector` (pack) |
+| H17 | Every permit type's signable actions need a statement in the pack, every pack an `activate_packs` statement (S22), shared statements must not differ across packs, and statement hashes are fixed SHA-256 of the text. | `statements_required_for_signable_actions`, `pack_without_activate_statement_rejected`, `differing_shared_statements_rejected`, `statement_hash_known_vector` (pack) |
+| H17 | The recorded scenario runner (`permo scenario run --database-url`) signs without re-authentication; its help warns that its signatures are fabricated and for testing only. | `scenario_run_help_warns_of_fabricated_signatures` (permo-cli) |
 | H18 | An override returns to its origin gate on expiry from every origin (Requested, Approved, Suspended); a permit whose window ends while overridden becomes Expired and keeps blocking until closed (S13); an override needs the pack's rules and role; an override from Requested inserts its activity; overrides replay exactly. | `override_expiry_returns_to_origin_gate`, `override_window_end_expires_and_keeps_blocking`, `override_from_requested_inserts_activity` (permits), `override_needs_pack_rules`, `override_suspends_neighbour_with_ended_window` (runtime), `override_replays_exactly` (permo-events) |
 | H18 | A pack role `override-authority` requires override rules (and vice versa); several packs' rules merge to the minimum duration and the union of categories. | `override_role_requires_rules`, `override_rules_merge_minimum_and_union` (pack) |

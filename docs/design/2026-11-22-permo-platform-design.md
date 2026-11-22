@@ -334,6 +334,7 @@ Each item below is the **designer's call** unless marked otherwise; the product 
 - Work type ids are namespaced by pack (`construction/hot-work`).
 - The matrix is required complete only within a pack; work types from different packs interact through the shared hazard vocabulary (§15.1), optionally refined by a **site-level cross-pack matrix** that can only add restriction.
 - Every decision records the set of `(pack id, version)` it used.
+- *Decision 2026-11-23 (ruling S21, residual):* signature statements (§15.7) are looked up per action across all active packs, not per pack, so packs activated together must define identical text for every statement they share; every pack must define an `activate_packs` statement (ruling S22). Independently written packs with differing statement texts therefore cannot be combined on one site until a per-pack statement lookup is designed (later plan).
 
 ### 15.7 Personal data
 - Events reference actors by **opaque ids**; names, contact details and signature images live in a separate `actors` store that can be erased or anonymised without breaking the hash chain. Signature events store a hash of the signed statement text and the actor id.
@@ -348,6 +349,7 @@ Each item below is the **designer's call** unless marked otherwise; the product 
 - An override requires: a reason (free text + reason category), **re-authentication** at signing, and a time limit (max duration set in the pack). It does **not** change the verdict: the Decision stays Red and gains `override: Some(Override { by, reason, category, signed_at, expires_at })`. Everywhere it is shown as "Red — overridden by X because Y".
 - The overridden permit enters `Active (overridden)`. Every other active permit in conflict with it is moved to **Suspended (system)** immediately (§15.4), with the override as the reason, and their holders and area authorities are notified.
 - When the override expires, the permit is re-checked; if still Red it becomes Suspended (system).
+  - *Decision 2026-11-23 (ruling S11, supersedes the line above):* on expiry the permit is re-checked and returns to the gate it was overridden from, never plain Active: overridden from Requested → Requested (its activity removed); from Approved → Approved (blocked if still Red; still needs Issue); from Suspended → Suspended (system), reason "override expired…" (still needs Resume). After an emergency the normal approval chain must be completed before work continues. An override from Requested is not an approval (ruling S18): if the permit is suspended while overridden, an area authority must approve it before it can be resumed.
 - Overrides are a distinct audited event type and appear in a dedicated report.
 
 ### 15.10 Deployment (product owner decision: both hosted and self-hosted)

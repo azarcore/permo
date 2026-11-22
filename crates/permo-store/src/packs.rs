@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::Utc;
+use permo_core::Timestamp;
 use permo_events::{EventBody, MemoryResolver, PackPin, content_hash, truncate_micros};
 use permo_pack::{PackSources, load_pack_from_sources};
 use sqlx::Row;
@@ -13,7 +13,12 @@ impl Store {
     /// Publishes a pack under the id and version from its `pack.toml` (the
     /// pack must load). Re-publishing identical content returns the same pin;
     /// different content under an existing id/version → `PackImmutable`.
-    pub async fn publish_pack(&self, sources: &PackSources) -> Result<PackPin, StoreError> {
+    /// `published_at` is `now` (injected clock).
+    pub async fn publish_pack(
+        &self,
+        sources: &PackSources,
+        now: Timestamp,
+    ) -> Result<PackPin, StoreError> {
         let pack = load_pack_from_sources(sources)?;
         let pin = PackPin {
             id: pack.manifest.id.clone(),
@@ -28,7 +33,7 @@ impl Store {
         .bind(&pin.id)
         .bind(&pin.version)
         .bind(&pin.content_hash)
-        .bind(truncate_micros(Utc::now()))
+        .bind(truncate_micros(now))
         .execute(&mut *tx)
         .await?;
         if inserted.rows_affected() == 0 {

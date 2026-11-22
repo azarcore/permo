@@ -265,17 +265,17 @@ async fn events_are_append_only(pool: PgPool) {
 async fn publish_pack_idempotent_and_immutable(pool: PgPool) {
     let store = Store::from_pool(pool.clone());
     let sources = facility();
-    let pin = store.publish_pack(&sources).await.unwrap();
+    let pin = store.publish_pack(&sources, at(8, 0)).await.unwrap();
     assert_eq!(pin.id, "facility-maintenance");
     assert_eq!(pin.content_hash, content_hash(&sources));
-    assert_eq!(store.publish_pack(&sources).await.unwrap(), pin);
+    assert_eq!(store.publish_pack(&sources, at(8, 0)).await.unwrap(), pin);
     assert_eq!(store.pack_sources(&pin).await.unwrap(), sources);
 
     let mut modified = sources.clone();
     let pack_toml = modified.get_mut("pack.toml").unwrap();
     pack_toml.push_str("\n# changed\n");
     assert!(matches!(
-        store.publish_pack(&modified).await,
+        store.publish_pack(&modified, at(8, 0)).await,
         Err(StoreError::PackImmutable { .. })
     ));
 
@@ -294,7 +294,7 @@ async fn publish_pack_idempotent_and_immutable(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn altered_pack_files_refused(pool: PgPool) {
     let store = Store::from_pool(pool.clone());
-    let pin = store.publish_pack(&facility()).await.unwrap();
+    let pin = store.publish_pack(&facility(), at(8, 0)).await.unwrap();
     sqlx::query("ALTER TABLE pack_files DISABLE TRIGGER ALL")
         .execute(&pool)
         .await
@@ -316,7 +316,7 @@ async fn altered_pack_files_refused(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn pack_pin_with_wrong_hash_refused(pool: PgPool) {
     let store = Store::from_pool(pool);
-    let pin = store.publish_pack(&facility()).await.unwrap();
+    let pin = store.publish_pack(&facility(), at(8, 0)).await.unwrap();
     let forged = PackPin {
         content_hash: "f".repeat(64),
         ..pin
@@ -332,7 +332,7 @@ async fn resolver_for_loads_referenced_packs(pool: PgPool) {
     use permo_events::SourceResolver;
     let store = Store::from_pool(pool);
     let sources = facility();
-    let pin = store.publish_pack(&sources).await.unwrap();
+    let pin = store.publish_pack(&sources, at(8, 0)).await.unwrap();
     let resolver = store
         .resolver_for(&[site_created(Some(pin.clone()))])
         .await
@@ -380,4 +380,30 @@ async fn erase_actor_clears_pii(pool: PgPool) {
             .unwrap()
             .is_none()
     );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn truncate_is_refused(pool: PgPool) {
+    let store = Store::from_pool(pool.clone());
+    created(&store).await;
+    store.publish_pack(&facility(), at(8, 0)).await.unwrap();
+    for table in ["events", "pack_files", "pack_versions"] {
+        let err = sqlx::query(&format!("TRUNCATE {table} CASCADE"))
+            .execute(&pool)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("append-only"), "{table}: {err}");
+    }
+    assert_eq!(store.read_events(&site()).await.unwrap().len(), 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn publish_pack_uses_injected_clock(pool: PgPool) {
+    let store = Store::from_pool(pool.clone());
+    store.publish_pack(&facility(), at(8, 0)).await.unwrap();
+    let published: Timestamp = sqlx::query_scalar("SELECT published_at FROM pack_versions")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(published, truncate_micros(at(8, 0)));
 }

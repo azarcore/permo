@@ -7,3 +7,396 @@
         clippy::indexing_slicing
     )
 )]
+
+//! Site runtime: composes the site, engine, building model and permit book
+//! into one single-writer object; every change triggers re-checks (spec §15.4).
+
+use permo_core::{
+    ActivityId, ActorId, ControlKindId, Decision, PermitId, TimeWindow, Timestamp, WorkTypeId,
+};
+use permo_engine::{CheckRequest, Engine, EngineError, RecheckOutcome, Site, SiteError};
+use permo_mod_conflicts::ConflictsModule;
+use permo_mod_permits::{
+    ActorContext, PermitBook, PermitError, PermitState, PermitsModule, Transition,
+};
+use permo_mod_zones::{SiteModel, ZonesModule, closure_activity};
+use permo_module::{Module, ModuleRegistry, RegistryError};
+use permo_pack::PackSet;
+use permo_spatial::{Aabb, GeometryError, Shape};
+
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum RuntimeError {
+    #[error(transparent)]
+    Permit(#[from] PermitError),
+    #[error(transparent)]
+    Site(#[from] SiteError),
+    #[error(transparent)]
+    Registry(#[from] RegistryError),
+    #[error(transparent)]
+    Engine(#[from] EngineError),
+    #[error(transparent)]
+    Geometry(#[from] GeometryError),
+    #[error("unknown area closure {0}")]
+    UnknownArea(ActivityId),
+}
+
+/// One site's state. All mutating methods take `&mut self` (single writer).
+pub struct SiteRuntime {
+    pub site: Site,
+    pub engine: Engine,
+    pub model: SiteModel,
+    pub permits: PermitBook,
+}
+
+impl SiteRuntime {
+    pub fn new(model: SiteModel, packs: PackSet) -> Result<SiteRuntime, RuntimeError> {
+        let modules: Vec<Box<dyn Module>> = vec![
+            Box::new(ZonesModule),
+            Box::new(ConflictsModule),
+            Box::new(PermitsModule),
+        ];
+        let engine = ModuleRegistry::new(modules)?.build_engine(&packs)?;
+        let site = Site::new(model.site.clone(), packs, model.levels()?);
+        Ok(SiteRuntime {
+            site,
+            engine,
+            model,
+            permits: PermitBook::new(),
+        })
+    }
+
+    pub fn check(
+        &self,
+        work_type: &WorkTypeId,
+        volume: Shape,
+        window: TimeWindow,
+        now: Timestamp,
+    ) -> Decision {
+        let req = CheckRequest {
+            work_type: work_type.clone(),
+            volume,
+            window,
+            exclude: None,
+        };
+        self.engine.check(&self.site, &req, now)
+    }
+
+    fn recheck_over(&mut self, bounds: &Aabb, now: Timestamp) -> Vec<RecheckOutcome> {
+        let outcomes = self.engine.recheck_affected(&self.site, bounds, now);
+        self.permits.apply_recheck(&outcomes);
+        outcomes
+    }
+
+    pub fn close_area(
+        &mut self,
+        id: ActivityId,
+        label: String,
+        volume: Shape,
+        window: TimeWindow,
+        now: Timestamp,
+    ) -> Result<Vec<RecheckOutcome>, RuntimeError> {
+        self.site
+            .add_activity(closure_activity(id.clone(), label, volume, window))?;
+        let bounds = self
+            .site
+            .activity(&id)
+            .ok_or(RuntimeError::UnknownArea(id))?
+            .reach_bounds;
+        Ok(self.recheck_over(&bounds, now))
+    }
+
+    pub fn reopen_area(
+        &mut self,
+        id: &ActivityId,
+        now: Timestamp,
+    ) -> Result<Vec<RecheckOutcome>, RuntimeError> {
+        let bounds = self
+            .site
+            .activity(id)
+            .ok_or_else(|| RuntimeError::UnknownArea(id.clone()))?
+            .reach_bounds;
+        self.site.remove_activity(id);
+        Ok(self.recheck_over(&bounds, now))
+    }
+
+    pub fn permit_create(
+        &mut self,
+        id: PermitId,
+        permit_type: &str,
+        holder: ActorId,
+        volume: Shape,
+        window: TimeWindow,
+    ) -> Result<(), RuntimeError> {
+        Ok(self
+            .permits
+            .create(&self.site, id, permit_type, holder, volume, window)?)
+    }
+
+    pub fn permit_transition(
+        &mut self,
+        actor: &ActorContext,
+        id: &PermitId,
+        t: Transition,
+        now: Timestamp,
+    ) -> Result<PermitState, RuntimeError> {
+        let activity = ActivityId::new(format!("permit:{id}"));
+        let removes = matches!(
+            t,
+            Transition::Close | Transition::Cancel | Transition::Reject
+        );
+        let approves = matches!(t, Transition::Approve);
+        let before = if removes {
+            self.site.activity(&activity).map(|a| a.reach_bounds)
+        } else {
+            None
+        };
+        let state = self
+            .permits
+            .transition(&mut self.site, &self.engine, actor, id, t, now)?;
+        let bounds = if approves {
+            self.site.activity(&activity).map(|a| a.reach_bounds)
+        } else {
+            before
+        };
+        if let Some(bounds) = bounds {
+            self.recheck_over(&bounds, now);
+        }
+        Ok(state)
+    }
+
+    pub fn confirm_control(
+        &mut self,
+        actor: &ActorContext,
+        id: &PermitId,
+        kind: &ControlKindId,
+        now: Timestamp,
+    ) -> Result<(), RuntimeError> {
+        Ok(self
+            .permits
+            .confirm_control(actor, id, kind, self.site.packs(), now)?)
+    }
+
+    pub fn tick(&mut self, now: Timestamp) -> Result<Vec<PermitId>, RuntimeError> {
+        let expired = self.permits.tick(&mut self.site, now)?;
+        let outcomes = self.engine.recheck_all(&self.site, now);
+        self.permits.apply_recheck(&outcomes);
+        Ok(expired)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{TimeZone, Utc};
+    use permo_core::{RoleId, SpaceId};
+    use permo_mod_zones::load_site_model;
+    use permo_pack::{load_pack, load_vocabulary};
+    use permo_spatial::Vec3;
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    const VOCAB: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../packs/_vocabulary/hazards.toml"
+    );
+    const FACILITY: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../packs/facility-maintenance"
+    );
+    const BUILDING: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../scenarios/sites/demo-building.toml"
+    );
+
+    fn runtime() -> SiteRuntime {
+        let vocab = load_vocabulary(Path::new(VOCAB)).unwrap();
+        let packs = PackSet::new(
+            vec![load_pack(Path::new(FACILITY)).unwrap()],
+            &vocab,
+            vec![],
+        )
+        .unwrap();
+        let model = load_site_model(Path::new(BUILDING)).unwrap();
+        SiteRuntime::new(model, packs).unwrap()
+    }
+
+    fn at(h: u32, m: u32) -> Timestamp {
+        Utc.with_ymd_and_hms(2026, 11, 23, h, m, 0).unwrap()
+    }
+
+    fn win(h0: u32, h1: u32) -> TimeWindow {
+        TimeWindow::new(at(h0, 0), Some(at(h1, 0))).unwrap()
+    }
+
+    fn actor(id: &str, role: &str) -> ActorContext {
+        ActorContext {
+            id: ActorId::new(id),
+            roles: BTreeSet::from([RoleId::new(role)]),
+        }
+    }
+
+    fn near_plant_room() -> Shape {
+        Shape::Box(Aabb {
+            min: Vec3 {
+                x: 15.0,
+                y: 0.0,
+                z: 4.0,
+            },
+            max: Vec3 {
+                x: 16.0,
+                y: 10.0,
+                z: 8.0,
+            },
+        })
+    }
+
+    fn pid(s: &str) -> PermitId {
+        PermitId::new(s)
+    }
+
+    fn hot_work_active(rt: &mut SiteRuntime) {
+        let alice = actor("alice", "requester");
+        let bob = actor("bob", "area-authority");
+        let ivan = actor("ivan", "issuer");
+        rt.permit_create(
+            pid("hot"),
+            "facility-maintenance/hot-work",
+            ActorId::new("alice"),
+            near_plant_room(),
+            win(8, 12),
+        )
+        .unwrap();
+        rt.permit_transition(&alice, &pid("hot"), Transition::Request, at(7, 0))
+            .unwrap();
+        rt.permit_transition(&bob, &pid("hot"), Transition::Approve, at(7, 30))
+            .unwrap();
+        let s = rt
+            .permit_transition(&ivan, &pid("hot"), Transition::Issue, at(8, 0))
+            .unwrap();
+        assert_eq!(s, PermitState::Active);
+    }
+
+    fn hot_state(rt: &SiteRuntime) -> PermitState {
+        rt.permits.get(&pid("hot")).unwrap().state.clone()
+    }
+
+    fn close_plant_side(rt: &mut SiteRuntime) -> Vec<RecheckOutcome> {
+        rt.close_area(
+            ActivityId::new("closure"),
+            "Closed".into(),
+            near_plant_room(),
+            win(9, 10),
+            at(9, 0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn approve_triggers_recheck_of_neighbours() {
+        let mut rt = runtime();
+        hot_work_active(&mut rt);
+        assert_eq!(hot_state(&rt), PermitState::Active);
+
+        // Gas-line work in the plant room conflicts with the active hot work.
+        let plant = rt
+            .model
+            .space_shape(&SpaceId::new("L2-plant-room"))
+            .unwrap()
+            .clone();
+        rt.permit_create(
+            pid("gas"),
+            "facility-maintenance/gas-line-work",
+            ActorId::new("alice"),
+            plant,
+            win(8, 12),
+        )
+        .unwrap();
+        rt.permit_transition(
+            &actor("alice", "requester"),
+            &pid("gas"),
+            Transition::Request,
+            at(8, 30),
+        )
+        .unwrap();
+        let err = rt
+            .permit_transition(
+                &actor("bob", "area-authority"),
+                &pid("gas"),
+                Transition::Approve,
+                at(8, 45),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, RuntimeError::Permit(PermitError::Blocked(ref d)) if d.verdict.is_red()),
+            "{err:?}"
+        );
+
+        // The area authority closes the area: the hot work is suspended.
+        let outcomes = close_plant_side(&mut rt);
+        assert!(
+            outcomes
+                .iter()
+                .any(|o| o.activity == ActivityId::new("permit:hot"))
+        );
+        assert!(matches!(hot_state(&rt), PermitState::Suspended { .. }));
+    }
+
+    #[test]
+    fn reopen_unblocks() {
+        let mut rt = runtime();
+        hot_work_active(&mut rt);
+        close_plant_side(&mut rt);
+        assert!(matches!(hot_state(&rt), PermitState::Suspended { .. }));
+        let outcomes = rt
+            .reopen_area(&ActivityId::new("closure"), at(9, 30))
+            .unwrap();
+        assert!(
+            outcomes.iter().any(
+                |o| o.activity == ActivityId::new("permit:hot") && !o.decision.verdict.is_red()
+            )
+        );
+        assert!(rt.site.activity(&ActivityId::new("closure")).is_none());
+        // System-suspended permits stay suspended: resuming is a human act.
+        let s = rt
+            .permit_transition(
+                &actor("ivan", "issuer"),
+                &pid("hot"),
+                Transition::Resume,
+                at(9, 31),
+            )
+            .unwrap();
+        assert_eq!(s, PermitState::Active);
+    }
+
+    #[test]
+    fn reopen_unknown_area_errors() {
+        let mut rt = runtime();
+        let err = rt
+            .reopen_area(&ActivityId::new("nope"), at(9, 0))
+            .unwrap_err();
+        assert_eq!(err, RuntimeError::UnknownArea(ActivityId::new("nope")));
+    }
+
+    #[test]
+    fn close_removes_activity_and_tick_expires() {
+        let mut rt = runtime();
+        hot_work_active(&mut rt);
+        assert!(rt.tick(at(9, 0)).unwrap().is_empty());
+        rt.permit_transition(
+            &actor("alice", "requester"),
+            &pid("hot"),
+            Transition::Complete,
+            at(11, 0),
+        )
+        .unwrap();
+        rt.permit_transition(
+            &actor("bob", "area-authority"),
+            &pid("hot"),
+            Transition::Close,
+            at(11, 30),
+        )
+        .unwrap();
+        assert_eq!(hot_state(&rt), PermitState::Closed);
+        assert!(rt.site.activity(&ActivityId::new("permit:hot")).is_none());
+    }
+}

@@ -7,3 +7,17 @@ license.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+permo-core = { path = "../permo-core" }
+permo-spatial = { path = "../permo-spatial" }
+permo-pack = { path = "../permo-pack" }
+permo-engine = { path = "../permo-engine" }
+permo-module = { path = "../permo-module" }
+permo-mod-zones = { path = "../../modules/permo-mod-zones" }
+permo-mod-conflicts = { path = "../../modules/permo-mod-conflicts" }
+permo-mod-permits = { path = "../../modules/permo-mod-permits" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+chrono = { workspace = true }

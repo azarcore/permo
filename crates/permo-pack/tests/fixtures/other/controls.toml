@@ -1,4 +1,0 @@
-[[control]]
-kind = "fire-watch"
-confirm_role = "supervisor"
-valid_for_minutes = 60

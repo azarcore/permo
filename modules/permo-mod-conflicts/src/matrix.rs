@@ -47,6 +47,11 @@ impl Constraint for MatrixConstraint {
                     ReasonCode::MatrixForbidden,
                     format!("{ours} is forbidden near {theirs}"),
                 ),
+                MatrixLookup::Unknown => (
+                    Verdict::Red,
+                    ReasonCode::UnknownWorkType,
+                    format!("no loaded pack defines work type {theirs} or {ours}"),
+                ),
                 MatrixLookup::MissingSamePack => (
                     Verdict::Red,
                     ReasonCode::MatrixForbidden,

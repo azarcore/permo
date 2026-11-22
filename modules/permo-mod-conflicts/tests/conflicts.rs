@@ -305,16 +305,40 @@ fn cross_pack_unspecified_falls_back_to_hazards() {
 }
 
 #[test]
-fn missing_same_pack_matrix_entry_is_red() {
+fn sr_cnf_006_unknown_work_type_in_matrix_is_red() {
     let p = facility();
-    let mut ghost = work(&p, "ghost", GENERAL, bx(0.0, 2.0, L1.0, L1.1));
-    ghost.work_type = Some(WorkTypeId::new("facility-maintenance/unknown"));
-    let d = check(p, vec![ghost], &request(GENERAL, bx(1.0, 3.0, L1.0, L1.1)));
-    assert!(d.verdict.is_red(), "{d:?}");
-    let r = &d.reasons[0];
-    assert_eq!(r.code, ReasonCode::MatrixForbidden);
-    assert_eq!(r.message, "matrix entry missing");
-    assert_eq!(r.related, vec![ActivityId::new("ghost")]);
+    let vol = bx(0.0, 2.0, L1.0, L1.1);
+    let wt = p.work_type(&WorkTypeId::new(GENERAL)).unwrap();
+    // Candidates whose work type no loaded pack defines (e.g. indexed under a
+    // pack that is no longer active): one with a known pack prefix, one with
+    // an unknown pack prefix. Neither may fall through to "unspecified".
+    let ghost = |id: &str, work_type: &str| IndexedActivity {
+        activity: Activity {
+            work_type: Some(WorkTypeId::new(work_type)),
+            ..work(&p, id, GENERAL, vol.clone())
+        },
+        effects: vec![],
+        reach_bounds: vol.aabb(),
+    };
+    let same_prefix = ghost("ghost-a", "facility-maintenance/unknown");
+    let other_prefix = ghost("ghost-b", "no-such-pack/thing");
+    let req = request(GENERAL, bx(1.0, 3.0, L1.0, L1.1));
+    let ctx = EvalContext {
+        request: &req,
+        work_type: wt,
+        request_effects: &[],
+        candidates: vec![&same_prefix, &other_prefix],
+        packs: &p,
+        now: ts(1),
+    };
+    let out = MatrixConstraint.evaluate(&ctx).unwrap();
+    assert!(out.verdict.is_red(), "{out:?}");
+    assert_eq!(out.reasons.len(), 2, "{out:?}");
+    for (r, id) in out.reasons.iter().zip(["ghost-a", "ghost-b"]) {
+        assert_eq!(r.code, ReasonCode::UnknownWorkType);
+        assert_eq!(r.source, "conflicts.matrix");
+        assert_eq!(r.related, vec![ActivityId::new(id)]);
+    }
 }
 
 #[test]

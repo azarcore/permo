@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use permo_core::{HazardTag, WorkTypeId};
+use permo_core::{AREA_CLOSED, HazardTag, WorkTypeId};
 
 use crate::schema::{MatrixVerdict, Pack, Vocabulary};
 
@@ -63,6 +63,40 @@ fn check_tag(
     ));
 }
 
+/// A `conditional` verdict must list at least one control: an empty one would
+/// let the work proceed with nothing to confirm, i.e. behave like `allowed`.
+pub(crate) fn check_conditional_not_empty(
+    verdict: &MatrixVerdict,
+    file: &str,
+    ctx: &str,
+    issues: &mut Vec<PackIssue>,
+) {
+    if let MatrixVerdict::Conditional { controls } = verdict
+        && controls.is_empty()
+    {
+        issues.push(PackIssue::new(
+            file,
+            format!("{ctx}: verdict \"conditional\" lists no controls"),
+        ));
+    }
+}
+
+/// Reports every id that occurs more than once in `ids`, once per id.
+fn check_unique<'a>(
+    ids: impl IntoIterator<Item = &'a str>,
+    file: &str,
+    what: &str,
+    issues: &mut Vec<PackIssue>,
+) {
+    let mut seen = BTreeSet::new();
+    let mut reported = BTreeSet::new();
+    for id in ids {
+        if !seen.insert(id) && reported.insert(id) {
+            issues.push(PackIssue::new(file, format!("duplicate {what} id {id:?}")));
+        }
+    }
+}
+
 fn check_verdict_controls(
     verdict: &MatrixVerdict,
     kinds: &BTreeSet<&str>,
@@ -70,6 +104,7 @@ fn check_verdict_controls(
     ctx: &str,
     issues: &mut Vec<PackIssue>,
 ) {
+    check_conditional_not_empty(verdict, file, ctx, issues);
     if let MatrixVerdict::Conditional { controls } = verdict {
         for c in controls {
             if !kinds.contains(c.kind.as_str()) {
@@ -95,6 +130,38 @@ pub fn validate(pack: &Pack, vocab: &Vocabulary) -> Result<(), Vec<PackIssue>> {
     let control_kinds: BTreeSet<&str> = pack.controls.iter().map(|c| c.kind.as_str()).collect();
     let defined_hazards: BTreeSet<&HazardTag> = pack.hazards.iter().map(|h| &h.tag).collect();
 
+    // Ids are unique within their file: a duplicate would silently first-win.
+    check_unique(
+        pack.work_types.iter().map(|w| w.id.as_str()),
+        "work_types.toml",
+        "work type",
+        &mut issues,
+    );
+    check_unique(
+        pack.hazards.iter().map(|h| h.tag.as_str()),
+        "hazards.toml",
+        "hazard tag",
+        &mut issues,
+    );
+    check_unique(
+        pack.controls.iter().map(|c| c.kind.as_str()),
+        "controls.toml",
+        "control kind",
+        &mut issues,
+    );
+    check_unique(
+        pack.roles.iter().map(|r| r.id.as_str()),
+        "roles.toml",
+        "role",
+        &mut issues,
+    );
+    check_unique(
+        pack.permit_types.iter().map(|p| p.id.as_str()),
+        "permit_types.toml",
+        "permit type",
+        &mut issues,
+    );
+
     // Hazards: tags, reach sanity, controls.
     for h in &pack.hazards {
         let ctx = format!("hazard {:?}", h.tag.as_str());
@@ -118,6 +185,13 @@ pub fn validate(pack: &Pack, vocab: &Vocabulary) -> Result<(), Vec<PackIssue>> {
             &ctx,
             &mut issues,
         );
+        // An allowed or conditional area-closed would make closures a no-op.
+        if h.tag.as_str() == AREA_CLOSED && h.verdict != MatrixVerdict::Forbidden {
+            issues.push(PackIssue::new(
+                "hazards.toml",
+                format!("{ctx}: verdict must be \"forbidden\""),
+            ));
+        }
     }
 
     // Work types: tags, and every created hazard needs a definition.

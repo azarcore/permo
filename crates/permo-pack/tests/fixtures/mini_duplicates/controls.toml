@@ -1,0 +1,9 @@
+[[control]]
+kind = "fire-watch"
+confirm_role = "supervisor"
+valid_for_minutes = 60
+
+[[control]]
+kind = "fire-watch"
+confirm_role = "requester"
+valid_for_minutes = 10

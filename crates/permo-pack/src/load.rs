@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use permo_core::{HazardTag, WorkTypeId};
+use permo_core::{AREA_CLOSED, HazardTag, WorkTypeId};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
@@ -100,7 +100,7 @@ pub fn load_pack(dir: &Path) -> Result<Pack, PackError> {
     let mut work_types = read::<WorkTypesFile>(&wt_path)?.work_type;
     for wt in &mut work_types {
         wt.id = namespace(&manifest.id, &wt.id, &wt_path)?;
-        wt.sensitive_to.insert(HazardTag::new("area-closed"));
+        wt.sensitive_to.insert(HazardTag::new(AREA_CLOSED));
     }
 
     let m_path = dir.join("matrix.toml");

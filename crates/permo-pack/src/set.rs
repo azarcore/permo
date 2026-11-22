@@ -7,7 +7,7 @@ use permo_core::{ControlKindId, HazardTag, PackRef, WorkTypeId};
 use crate::schema::{
     ControlDef, HazardDef, MatrixRule, MatrixVerdict, Pack, PermitTypeDef, Vocabulary, WorkTypeDef,
 };
-use crate::validate::{PackIssue, pair_key, validate};
+use crate::validate::{PackIssue, check_conditional_not_empty, pair_key, validate};
 
 /// Result of a work-type pair lookup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,8 +15,11 @@ pub enum MatrixLookup<'a> {
     Rule(&'a MatrixVerdict),
     /// Work types of different packs with no cross-matrix rule.
     CrossPackUnspecified,
-    /// Same pack but no rule (unknown work type; validated packs are complete).
+    /// Same pack, both work types known, but no rule (validated packs are
+    /// complete, so this indicates an internal inconsistency).
     MissingSamePack,
+    /// Either work type is not defined by any loaded pack.
+    Unknown,
 }
 
 type Pair = (WorkTypeId, WorkTypeId);
@@ -69,6 +72,27 @@ impl PackSet {
             }
         }
 
+        // Ruling R18: a control kind belongs to exactly one pack, so its
+        // confirming role and validity are never ambiguous.
+        let mut control_owners: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for p in &packs {
+            let kinds: BTreeSet<&str> = p.controls.iter().map(|c| c.kind.as_str()).collect();
+            for kind in kinds {
+                control_owners
+                    .entry(kind)
+                    .or_default()
+                    .push(p.manifest.id.as_str());
+            }
+        }
+        for (kind, owners) in &control_owners {
+            if owners.len() > 1 {
+                issues.push(PackIssue::new(
+                    "controls.toml",
+                    format!("control kind {kind:?} is defined by more than one pack: {owners:?}"),
+                ));
+            }
+        }
+
         let mut work_types = BTreeMap::new();
         let mut same_pack = BTreeMap::new();
         for (pi, p) in packs.iter().enumerate() {
@@ -109,6 +133,7 @@ impl PackSet {
                     continue;
                 }
             }
+            check_conditional_not_empty(&r.verdict, "cross-matrix", &ctx, &mut issues);
             if let MatrixVerdict::Conditional { controls } = &r.verdict {
                 for c in controls {
                     if !known_controls.contains(c.kind.as_str()) {
@@ -186,6 +211,9 @@ impl PackSet {
     }
 
     pub fn matrix(&self, a: &WorkTypeId, b: &WorkTypeId) -> MatrixLookup<'_> {
+        if !self.work_types.contains_key(a) || !self.work_types.contains_key(b) {
+            return MatrixLookup::Unknown;
+        }
         let key = pair_key(a, b);
         let same = matches!((a.pack(), b.pack()), (Some(x), Some(y)) if x == y);
         if same {
@@ -201,7 +229,7 @@ impl PackSet {
         }
     }
 
-    /// First definition in pack order wins when several packs define a kind.
+    /// The definition of `kind`; at most one pack defines it (ruling R18).
     pub fn control(&self, kind: &ControlKindId) -> Option<&ControlDef> {
         self.packs
             .iter()

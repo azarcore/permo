@@ -73,10 +73,7 @@ fn matrix_lookup_symmetric_and_self() {
         set.matrix(&b, &b),
         MatrixLookup::Rule(&MatrixVerdict::Forbidden)
     );
-    assert_eq!(
-        set.matrix(&a, &wt("mini", "zzz")),
-        MatrixLookup::MissingSamePack
-    );
+    assert_eq!(set.matrix(&a, &wt("mini", "zzz")), MatrixLookup::Unknown);
 }
 
 #[test]
@@ -227,7 +224,6 @@ fn hazard_merge_takes_most_restrictive_verdict() {
         params: Default::default(),
     };
     let mut p2 = other();
-    p2.controls = mini().controls;
     // x-hazard: mini = Conditional{fire-watch}; other = Allowed -> Conditional.
     p2.hazards.push(hazard("x-hazard", 0.0, 0));
     let set = PackSet::new(vec![mini(), p2.clone()], &vocab(), vec![]).unwrap();
@@ -288,4 +284,104 @@ fn cross_rule_with_undefined_control_kind_is_error() {
         && i.message.contains("ghost-control")
         && i.message.contains("mini/a")
         && i.message.contains("other/c")));
+}
+
+fn issue_list(r: Result<(), Vec<permo_pack::PackIssue>>) -> Vec<String> {
+    r.unwrap_err()
+        .into_iter()
+        .map(|i| format!("{}|{}", i.file, i.message))
+        .collect()
+}
+
+#[test]
+fn sr_pck_001_duplicate_ids_within_a_pack_are_errors() {
+    let pack = load_pack(&fixture("mini_duplicates")).unwrap();
+    let found = issues(&pack);
+    let has = |file: &str, id: &str| {
+        found.iter().any(|m| {
+            m.starts_with(&format!("{file}|")) && m.contains("duplicate") && m.contains(id)
+        })
+    };
+    assert!(has("work_types.toml", "\"mini/a\""), "{found:#?}");
+    assert!(has("hazards.toml", "\"x-hazard\""), "{found:#?}");
+    assert!(has("controls.toml", "\"fire-watch\""), "{found:#?}");
+    assert!(has("roles.toml", "\"supervisor\""), "{found:#?}");
+    assert!(has("permit_types.toml", "\"permit-a\""), "{found:#?}");
+    assert!(PackSet::new(vec![pack], &vocab(), vec![]).is_err());
+}
+
+#[test]
+fn sr_pck_001_control_kind_defined_by_two_packs_is_rejected() {
+    let mut p2 = other();
+    p2.controls = mini().controls;
+    let errs = PackSet::new(vec![mini(), p2], &vocab(), vec![]).unwrap_err();
+    assert!(
+        errs.iter().any(|i| i.message.contains("\"fire-watch\"")
+            && i.message.contains("\"mini\"")
+            && i.message.contains("\"other\"")),
+        "{errs:#?}"
+    );
+}
+
+#[test]
+fn sr_pck_002_conditional_without_controls_is_error() {
+    let pack = load_pack(&fixture("mini_empty_conditional")).unwrap();
+    let found = issues(&pack);
+    assert!(
+        found.iter().any(|m| m.starts_with("matrix.toml|")
+            && m.contains("rule (mini/a, mini/b)")
+            && m.contains("no controls")),
+        "{found:#?}"
+    );
+    assert!(
+        found.iter().any(|m| m.starts_with("hazards.toml|")
+            && m.contains("\"x-hazard\"")
+            && m.contains("no controls")),
+        "{found:#?}"
+    );
+
+    let empty = MatrixRule {
+        a: wt("mini", "a"),
+        b: wt("other", "c"),
+        verdict: MatrixVerdict::Conditional {
+            controls: Default::default(),
+        },
+    };
+    let errs = PackSet::new(vec![mini(), other()], &vocab(), vec![empty]).unwrap_err();
+    assert!(
+        errs.iter()
+            .any(|i| i.file == "cross-matrix" && i.message.contains("no controls")),
+        "{errs:#?}"
+    );
+}
+
+#[test]
+fn sr_pck_003_area_closed_hazard_must_be_forbidden() {
+    let fw = Control {
+        kind: ControlKindId::new("fire-watch"),
+        params: Default::default(),
+    };
+    for verdict in [
+        MatrixVerdict::Allowed,
+        MatrixVerdict::Conditional {
+            controls: [fw].into(),
+        },
+    ] {
+        let mut p = mini();
+        let mut h = hazard("area-closed", 0.0, 0);
+        h.verdict = verdict;
+        p.hazards.push(h);
+        let found = issue_list(validate(&p, &vocab()));
+        assert!(
+            found.iter().any(|m| m.starts_with("hazards.toml|")
+                && m.contains("area-closed")
+                && m.contains("forbidden")),
+            "{found:#?}"
+        );
+    }
+    let mut p = mini();
+    let mut h = hazard("area-closed", 0.0, 0);
+    h.verdict = MatrixVerdict::Forbidden;
+    p.hazards.push(h);
+    validate(&p, &vocab()).unwrap();
 }

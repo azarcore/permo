@@ -13,11 +13,13 @@
 //!
 //! Only runtime query functions are used, so building never needs a database.
 
+pub mod accounts;
 pub mod actors;
 pub mod events;
 pub mod packs;
 pub mod verify;
 
+pub use accounts::{AccountId, Principal, TokenId};
 pub use actors::ActorRecord;
 pub use events::{NewEvent, StoredEvent};
 pub use verify::{ChainError, VerifyReport};
@@ -51,6 +53,14 @@ pub enum StoreError {
     PackHashMismatch { id: String, version: String },
     #[error("actor not found")]
     ActorNotFound,
+    #[error("password must be at least 12 characters")]
+    WeakPassword,
+    #[error("account not found")]
+    AccountNotFound,
+    #[error("token not found")]
+    TokenNotFound,
+    #[error("crypto: {0}")]
+    Crypto(String),
 }
 
 #[derive(Clone, Debug)]

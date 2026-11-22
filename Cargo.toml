@@ -24,6 +24,9 @@ hex = "0.4"
 sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls", "migrate", "macros", "chrono"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
 uuid = { version = "1", features = ["v4"] }
+argon2 = "0.5"
+rand = "0.9"
+base64 = "0.22"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

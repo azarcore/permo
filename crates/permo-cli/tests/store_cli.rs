@@ -142,3 +142,73 @@ fn missing_database_url_exit_code() {
     assert_eq!(store_cmd::database_url(Some("a"), Some("b")).unwrap(), "a");
     assert_eq!(store_cmd::database_url(None, Some("b")).unwrap(), "b");
 }
+
+#[sqlx::test]
+async fn account_and_token_flow(pool: PgPool) {
+    let store = Store::from_pool(pool);
+    store_cmd::db_migrate(&store).await.unwrap();
+    let actor = store_cmd::actor_create(&store, clock().as_ref(), Some("Ann"), None)
+        .await
+        .unwrap();
+
+    // Weak password is refused.
+    let err = store_cmd::account_create(
+        &store,
+        clock().as_ref(),
+        &actor,
+        "ann",
+        &mut "short\n".as_bytes(),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("12 characters"), "{err}");
+
+    let out = store_cmd::account_create(
+        &store,
+        clock().as_ref(),
+        &actor,
+        "ann",
+        &mut "correct horse battery\n".as_bytes(),
+    )
+    .await
+    .unwrap();
+    assert!(out.starts_with("acc_"), "{out}");
+
+    // Wrong password issues nothing.
+    assert!(
+        store_cmd::token_issue(
+            &store,
+            clock().as_ref(),
+            "ann",
+            "ci",
+            &mut "wrong password!!\n".as_bytes(),
+        )
+        .await
+        .is_err()
+    );
+
+    let out = store_cmd::token_issue(
+        &store,
+        clock().as_ref(),
+        "ann",
+        "ci",
+        &mut "correct horse battery\r\n".as_bytes(),
+    )
+    .await
+    .unwrap();
+    let (token_id, token) = out.split_once(' ').unwrap();
+    assert!(token_id.starts_with("tok_"), "{out}");
+    assert!(token.starts_with("pm_"), "{out}");
+    assert!(store.authenticate_token(token).await.unwrap().is_some());
+
+    let revoked = store_cmd::token_revoke(&store, clock().as_ref(), token_id)
+        .await
+        .unwrap();
+    assert_eq!(revoked, format!("revoked {token_id}"));
+    assert!(store.authenticate_token(token).await.unwrap().is_none());
+    assert!(
+        store_cmd::token_revoke(&store, clock().as_ref(), "tok_missing")
+            .await
+            .is_err()
+    );
+}

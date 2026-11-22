@@ -2,6 +2,7 @@
 //! function takes an open `Store` and returns the text to print.
 
 use std::fmt::Write as _;
+use std::io::BufRead;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -10,7 +11,7 @@ use chrono::SecondsFormat;
 use permo_core::{ActorId, Clock, SiteId};
 use permo_pack::read_pack_sources;
 use permo_service::SiteService;
-use permo_store::Store;
+use permo_store::{Store, TokenId};
 
 /// A usage error (exit code 2).
 #[derive(Debug, thiserror::Error)]
@@ -143,4 +144,54 @@ pub async fn actor_create(
 pub async fn actor_erase(store: &Store, clock: &dyn Clock, id: &str) -> Result<String> {
     store.erase_actor(&ActorId::new(id), clock.now()).await?;
     Ok(format!("erased {id}"))
+}
+
+/// Reads one line (the password) from `input`, without its line ending.
+fn read_password(input: &mut dyn BufRead) -> Result<String> {
+    let mut line = String::new();
+    input.read_line(&mut line).context("reading password")?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+}
+
+/// Creates a login for `actor`; the password comes from `password_in` (stdin
+/// in the binary), never from arguments. Prints the account id.
+pub async fn account_create(
+    store: &Store,
+    clock: &dyn Clock,
+    actor: &str,
+    username: &str,
+    password_in: &mut dyn BufRead,
+) -> Result<String> {
+    let password = read_password(password_in)?;
+    let id = store
+        .create_account(&ActorId::new(actor), username, &password, clock.now())
+        .await?;
+    Ok(id.as_str().to_string())
+}
+
+/// Verifies the password read from `password_in` and issues a token; prints
+/// `<token_id> <token>` — the token is shown only here.
+pub async fn token_issue(
+    store: &Store,
+    clock: &dyn Clock,
+    username: &str,
+    label: &str,
+    password_in: &mut dyn BufRead,
+) -> Result<String> {
+    let password = read_password(password_in)?;
+    let principal = store
+        .verify_password(username, &password)
+        .await?
+        .ok_or_else(|| anyhow!("invalid username or password"))?;
+    let (id, token) = store
+        .issue_token(&principal.account, label, clock.now())
+        .await?;
+    Ok(format!("{} {token}", id.as_str()))
+}
+
+pub async fn token_revoke(store: &Store, clock: &dyn Clock, token_id: &str) -> Result<String> {
+    store
+        .revoke_token(&TokenId::new(token_id), clock.now())
+        .await?;
+    Ok(format!("revoked {token_id}"))
 }

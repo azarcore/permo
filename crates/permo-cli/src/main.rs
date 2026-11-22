@@ -54,6 +54,40 @@ enum Command {
         #[command(subcommand)]
         command: ActorCommand,
     },
+    /// Login accounts (password is read from stdin).
+    Account {
+        #[command(subcommand)]
+        command: AccountCommand,
+    },
+    /// API tokens.
+    Token {
+        #[command(subcommand)]
+        command: TokenCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum AccountCommand {
+    /// Creates a login for an actor; reads the password from stdin.
+    Create {
+        #[arg(long)]
+        actor: String,
+        #[arg(long)]
+        username: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum TokenCommand {
+    /// Reads the password from stdin and prints a new token once.
+    Issue {
+        #[arg(long)]
+        username: String,
+        #[arg(long)]
+        label: String,
+    },
+    /// Revokes a token by id.
+    Revoke { token_id: String },
 }
 
 #[derive(Subcommand)]
@@ -269,6 +303,22 @@ fn run_store(cli: Cli) -> Result<Done> {
             Command::Actor {
                 command: ActorCommand::Erase { id },
             } => store_cmd::actor_erase(&store, clock.as_ref(), &id).await,
+            Command::Account {
+                command: AccountCommand::Create { actor, username },
+            } => {
+                let mut stdin = std::io::stdin().lock();
+                store_cmd::account_create(&store, clock.as_ref(), &actor, &username, &mut stdin)
+                    .await
+            }
+            Command::Token {
+                command: TokenCommand::Issue { username, label },
+            } => {
+                let mut stdin = std::io::stdin().lock();
+                store_cmd::token_issue(&store, clock.as_ref(), &username, &label, &mut stdin).await
+            }
+            Command::Token {
+                command: TokenCommand::Revoke { token_id },
+            } => store_cmd::token_revoke(&store, clock.as_ref(), &token_id).await,
             _ => Err(anyhow::anyhow!("not a store command")),
         }
     });

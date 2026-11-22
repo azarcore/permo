@@ -57,19 +57,39 @@ impl Store {
     }
 
     /// Clears the actor's name and contact and records `erased_at` (the first
-    /// erasure time is kept on repeat). Unknown id → `ActorNotFound`.
+    /// erasure time is kept on repeat). In the same transaction the actor's
+    /// account is disabled and all its tokens revoked. Unknown id →
+    /// `ActorNotFound`.
     pub async fn erase_actor(&self, id: &ActorId, now: Timestamp) -> Result<(), StoreError> {
+        let now = truncate_micros(now);
+        let mut tx = self.pool.begin().await?;
         let done = sqlx::query(
             "UPDATE actors SET display_name = NULL, contact = NULL, \
              erased_at = COALESCE(erased_at, $2) WHERE actor_id = $1",
         )
         .bind(id.as_str())
-        .bind(truncate_micros(now))
-        .execute(&self.pool)
+        .bind(now)
+        .execute(&mut *tx)
         .await?;
         if done.rows_affected() == 0 {
             return Err(StoreError::ActorNotFound);
         }
+        sqlx::query(
+            "UPDATE accounts SET disabled_at = COALESCE(disabled_at, $2) WHERE actor_id = $1",
+        )
+        .bind(id.as_str())
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, $2) \
+             WHERE account_id IN (SELECT account_id FROM accounts WHERE actor_id = $1)",
+        )
+        .bind(id.as_str())
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
         Ok(())
     }
 }

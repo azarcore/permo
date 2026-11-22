@@ -14,9 +14,14 @@ const ICONS: Record<VerdictShown, string> = {
   unknown: "?",
 };
 
-/** What to show for a server verdict: "unknown" unless it is current. */
-export function shownVerdict(value: VerdictValue | undefined, current: boolean): VerdictShown {
-  return current && value !== undefined ? value : "unknown";
+const KNOWN: ReadonlySet<string> = new Set(["green", "conditional", "red"]);
+
+/**
+ * What to show for a server verdict: "unknown" unless it is current and one
+ * this UI knows (a value from a newer server is never guessed at).
+ */
+export function shownVerdict(value: string | undefined, current: boolean): VerdictShown {
+  return current && value !== undefined && KNOWN.has(value) ? (value as VerdictValue) : "unknown";
 }
 
 export function verdictLabel(shown: VerdictShown): string {
@@ -28,8 +33,8 @@ export function Verdict({
   current,
   size = "normal",
 }: {
-  /** The server's verdict; undefined when there is none (yet). */
-  value: VerdictValue | undefined;
+  /** The server's verdict (as sent); undefined when there is none (yet). */
+  value: string | undefined;
   current: boolean;
   size?: "normal" | "large";
 }) {

@@ -18,6 +18,11 @@ export default defineConfig({
     // Strict CSP: no inline data: URLs for scripts, no workers.
     assetsInlineLimit: 0,
     sourcemap: false,
+    // The lazily loaded 3D view chunk (three.js + react-three-fiber, ~960 kB
+    // raw / ~260 kB gzip) is loaded only when the map opens; the app's own
+    // entry chunk stays far below this. Raised so a known chunk does not
+    // warn; a new chunk this large still does.
+    chunkSizeWarningLimit: 1100,
   },
   test: {
     environment: "jsdom",

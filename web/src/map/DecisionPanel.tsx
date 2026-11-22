@@ -40,7 +40,10 @@ export function DecisionPanel({
       <h2 id={headingId} className="decision__title">
         {space.name}
       </h2>
-      <Verdict value={decision?.verdict} current={current} size="large" />
+      {/* Only the verdict is announced when it changes, not every refetch. */}
+      <p className="decision__verdict" aria-live="polite" aria-atomic="true">
+        <Verdict value={decision?.verdict} current={current} size="large" />
+      </p>
       {!current && decision !== undefined && (
         <p className="decision__stale small">{copy.decision.notCurrent}</p>
       )}

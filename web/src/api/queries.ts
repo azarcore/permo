@@ -30,9 +30,6 @@ export type Verdict = Decision["verdict"];
 /** The time selector's "now": resolved to the clock when the map is fetched. */
 export const NOW = "now";
 
-/** A verdict-map time window this long ("at this moment"); the server needs end > start. */
-export const MOMENT_MS = 60_000;
-
 /** When the time is "now", the map is re-fetched at least this often (plus on every tick). */
 export const NOW_REFRESH_MS = 60_000;
 
@@ -126,9 +123,12 @@ export function verdictMapPath(
   end: string | undefined,
   now: number,
 ): string {
-  const from = start === NOW ? toRfc3339(now) : start;
-  const to = end ?? toRfc3339(Date.parse(from) + MOMENT_MS);
-  const query = new URLSearchParams({ work_type: workType, start: from, end: to });
+  const query = new URLSearchParams({
+    work_type: workType,
+    start: start === NOW ? toRfc3339(now) : start,
+  });
+  // No end: the server's window is open-ended (anything from start on counts).
+  if (end !== undefined) query.set("end", end);
   return `${site(s)}/verdict-map?${query.toString()}`;
 }
 
@@ -136,7 +136,8 @@ export function verdictMapPath(
  * The server's decision for every space for `workType` over [start, end).
  * `start` is an RFC 3339 time or NOW; with NOW every fetch (each tick
  * event invalidates the map, and at least every minute) asks about the
- * moment it is sent. Without `end` the window is one moment long.
+ * moment it is sent. Without `end` the window is open-ended, as the
+ * server reads it (the UI never invents a shorter window).
  * Disabled without a work type: its data must not be shown then.
  */
 export function useVerdictMap(s: string, workType: string | undefined, start: string, end?: string) {

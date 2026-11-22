@@ -4,15 +4,19 @@ import { fileURLToPath } from "node:url";
 
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TOKEN_KEY } from "../api/auth";
 import { copy } from "../copy";
 import { json, mockFetch, on, renderApp, type Route, type SeenRequest } from "../test/harness";
 
 // jsdom has no WebGL: the lazily loaded 3D view is replaced.
+// The stand-in lists the permits it was given to draw.
 vi.mock("./Scene3D", () => ({
-  default: () => <div data-testid="scene3d" />,
+  default: ({ permits }: { permits: { id: string }[] }) => (
+    <div data-testid="scene3d">{permits.map((p) => p.id).join(",")}</div>
+  ),
 }));
 
 const box = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => ({
@@ -72,8 +76,21 @@ function decision(verdict: string, extra: Record<string, unknown> = {}) {
   };
 }
 
+/** Per-space verdicts the fake server answers with instead (tests change it). */
+let overrides: Record<string, string> = {};
+let permits: unknown[] = [];
+
 function verdictMap(workType: string) {
   const hot = workType === "core/hot-work";
+  const base = verdictMapBase(hot);
+  return base.map((v) =>
+    overrides[v.space] === undefined
+      ? v
+      : { ...v, decision: decision(overrides[v.space] ?? "", { reasons: [] }) },
+  );
+}
+
+function verdictMapBase(hot: boolean) {
   return model.spaces.map((s) => {
     if (s.id === "L2-plant" && hot) {
       return {
@@ -115,7 +132,7 @@ function siteRoutes(): Route[] {
     on("GET", "/api/sites/s1/model", () => json(200, model)),
     on("GET", "/api/sites/s1/catalog", () => json(200, catalog)),
     on("GET", "/api/sites/s1/areas", () => json(200, [])),
-    on("GET", "/api/sites/s1/permits", () => json(200, [permit])),
+    on("GET", "/api/sites/s1/permits", () => json(200, permits)),
     (req) => {
       if (!isVerdictMap(req)) return undefined;
       const q = new URL(req.url, "http://x").searchParams;
@@ -156,7 +173,16 @@ async function mapReady() {
 
 beforeEach(() => {
   sessionStorage.setItem(TOKEN_KEY, "tok");
+  overrides = {};
+  permits = [permit];
 });
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const ticked = (seq: number) =>
+  `id: ${seq}\nevent: ticked\ndata: ${JSON.stringify({ kind: "ticked" })}\n\n`;
 
 describe("site map", () => {
   it("map_queries_verdict_map_for_selected_work_type_and_time", async () => {
@@ -169,6 +195,8 @@ describe("site map", () => {
     const start = first?.get("start") ?? "";
     expect(start).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
     expect(Math.abs(Date.parse(start) - Date.now())).toBeLessThan(60_000);
+    // No end chosen: open-ended, as the server reads an absent end.
+    expect(first?.has("end")).toBe(false);
 
     fireEvent.change(screen.getByLabelText(copy.map.workType), {
       target: { value: "core/electrical" },
@@ -189,6 +217,71 @@ describe("site map", () => {
     // Timestamps are URL-encoded.
     expect(last?.url).toContain(`start=${encodeURIComponent(picked)}`);
     expect(verdictRequests(seen).at(-1)?.get("work_type")).toBe("core/electrical");
+    expect(verdictRequests(seen).at(-1)?.has("end")).toBe(false);
+  });
+
+  it("map_sends_explicit_end_when_picked", async () => {
+    const { seen } = mockFetch(...siteRoutes());
+    renderApp("/sites/s1/map");
+    await mapReady();
+    fireEvent.change(screen.getByLabelText(copy.map.until), {
+      target: { value: "2026-12-01T17:00" },
+    });
+    const end = new Date("2026-12-01T17:00").toISOString().replace(/\.\d{3}Z$/, "Z");
+    await waitFor(() => expect(verdictRequests(seen).at(-1)?.get("end")).toBe(end));
+    expect(seen.filter(isVerdictMap).at(-1)?.url).toContain(`end=${encodeURIComponent(end)}`);
+
+    // Cleared again: open-ended.
+    fireEvent.change(screen.getByLabelText(copy.map.until), { target: { value: "" } });
+    await waitFor(() => expect(verdictRequests(seen).at(-1)?.has("end")).toBe(false));
+  });
+
+  it("expired_permit_still_outlined", async () => {
+    // Expired and awaiting-close permits still block until closed.
+    permits = ["draft", "active", "expired", "awaiting_close", "closed", "rejected", "cancelled"].map(
+      (state) => ({ ...permit, id: `P-${state}`, state }),
+    );
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/map");
+    await mapReady();
+    const scene = await screen.findByTestId("scene3d");
+    await waitFor(() => expect(scene.textContent).toContain("P-expired"));
+    const drawn = (scene.textContent ?? "").split(",");
+    expect(drawn).toEqual(["P-draft", "P-active", "P-expired", "P-awaiting_close"]);
+  });
+
+  it("open_panel_updates_on_live_change", async () => {
+    const stream = pushableStream();
+    mockFetch(stream.route, ...siteRoutes());
+    renderApp("/sites/s1/map");
+    await mapReady();
+    fireEvent.click(spaceButton("Level 2 plant room"));
+    const panel = await screen.findByRole("region", { name: "Level 2 plant room" });
+    expect(within(panel).getByText(copy.verdict.red)).toBeInTheDocument();
+
+    // The server's decision changes (the gas-line permit closed).
+    overrides = { "L2-plant": "green" };
+    stream.push(ticked(10));
+    await waitFor(() => expect(within(panel).getByText(copy.verdict.green)).toBeInTheDocument());
+    expect(within(panel).queryByText(copy.verdict.red)).toBeNull();
+    expect(within(panel).queryByText("Gas-line work is active in this space.")).toBeNull();
+  });
+
+  it("open_panel_greys_when_feed_stale", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/map");
+    await mapReady();
+    fireEvent.click(spaceButton("Level 2 plant room"));
+    const panel = await screen.findByRole("region", { name: "Level 2 plant room" });
+    expect(within(panel).getByText(copy.verdict.red)).toBeInTheDocument();
+
+    // No frame (not even a keep-alive) for over 20 s.
+    await act(() => vi.advanceTimersByTimeAsync(21_000));
+    expect(within(panel).getByText(copy.verdict.unknown)).toBeInTheDocument();
+    expect(within(panel).queryByText(copy.verdict.red)).toBeNull();
+    expect(within(panel).getByText(copy.decision.notCurrent)).toBeInTheDocument();
+    expect(screen.getByText(copy.live.bannerStale)).toBeInTheDocument();
   });
 
   it("map_requeries_on_ticked_when_time_is_now", async () => {
@@ -198,7 +291,7 @@ describe("site map", () => {
     await mapReady();
     const before = verdictRequests(seen).length;
 
-    stream.push(`id: 9\nevent: ticked\ndata: ${JSON.stringify({ kind: "ticked" })}\n\n`);
+    stream.push(ticked(9));
     await waitFor(() => expect(verdictRequests(seen).length).toBe(before + 1));
     expect(verdictRequests(seen).at(-1)?.get("work_type")).toBe("core/hot-work");
   });

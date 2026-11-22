@@ -2,7 +2,7 @@ import { Box3, Vector3, type BufferGeometry } from "three";
 import { describe, expect, it } from "vitest";
 
 import type { Shape } from "../api/events";
-import { applyWorldUVs, boundsOf, shapeToGeometry } from "./shapes";
+import { applyWorldUVs, boundsOf, shapeToGeometry, VERDICT_STYLES } from "./shapes";
 
 function bounds(geoms: BufferGeometry[]): Box3 {
   return boundsOf(geoms);
@@ -67,5 +67,14 @@ describe("shapeToGeometry", () => {
     for (let i = 0; i < uv.count; i++) maxU = Math.max(maxU, uv.getX(i), uv.getY(i));
     // The longest side is 8 m: 4 tiles of 2 m.
     expect(maxU).toBeCloseTo(4, 5);
+  });
+
+  it("verdict_styles_are_distinct_and_unknown_is_not_green", () => {
+    const styles = Object.values(VERDICT_STYLES).map((s) => `${s.pattern}/${s.edges}`);
+    expect(new Set(styles).size).toBe(4);
+    const patterns = Object.values(VERDICT_STYLES).map((s) => s.pattern);
+    expect(new Set(patterns).size).toBe(4);
+    expect(VERDICT_STYLES.unknown.pattern).not.toBe(VERDICT_STYLES.green.pattern);
+    expect(VERDICT_STYLES.unknown.edges).not.toBe(VERDICT_STYLES.green.edges);
   });
 });

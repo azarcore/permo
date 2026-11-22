@@ -566,6 +566,7 @@ a {
 .swatch--unknown {
   --swatch: var(--verdict-unknown);
   border-style: dashed;
+  background: radial-gradient(circle, var(--swatch) 1.5px, transparent 2px) 0 0 / 5px 5px;
 }
 .swatch--permit {
   --swatch: var(--accent);
@@ -759,4 +760,11 @@ a {
     border-radius: 0;
     padding: var(--space-4);
   }
+}
+.work-time__hint {
+  margin: var(--space-1) 0 0;
+  max-width: 16rem;
+}
+.decision__verdict {
+  margin: 0;
 }

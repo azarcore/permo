@@ -16,6 +16,7 @@ import {
 } from "three";
 
 import type { Shape } from "../api/events";
+import type { VerdictShown } from "../verdict/Verdict";
 
 const CURVE_SEGMENTS = 32;
 
@@ -107,3 +108,22 @@ export function applyWorldUVs(g: BufferGeometry, tile: number): void {
   }
   g.setAttribute("uv", new BufferAttribute(uv, 2));
 }
+
+/** A verdict's fill pattern in the 3D view. */
+export type FillPattern = "plain" | "stripes" | "hatch" | "dots";
+
+export interface VerdictStyle {
+  pattern: FillPattern;
+  edges: "solid" | "dashed";
+}
+
+/**
+ * How each shown verdict is drawn besides its colour, so no two look alike
+ * to a colour-blind user; above all "not current" never looks like green.
+ */
+export const VERDICT_STYLES: Readonly<Record<VerdictShown, VerdictStyle>> = {
+  green: { pattern: "plain", edges: "solid" },
+  conditional: { pattern: "stripes", edges: "solid" },
+  red: { pattern: "hatch", edges: "solid" },
+  unknown: { pattern: "dots", edges: "dashed" },
+};

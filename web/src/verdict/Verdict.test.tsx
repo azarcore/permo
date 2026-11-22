@@ -39,4 +39,14 @@ describe("Verdict", () => {
       unmount();
     }
   });
+
+  it("unrecognised_verdict_is_unknown", () => {
+    // A value this UI does not know (say from a newer server) is never guessed at.
+    for (const value of ["amber", "GREEN", "", "allowed"]) {
+      const { container, unmount } = render(<Verdict value={value} current />);
+      expect(container.querySelector(".verdict")).toHaveClass("verdict--unknown");
+      expect(screen.getByText(copy.verdict.unknown)).toBeInTheDocument();
+      unmount();
+    }
+  });
 });

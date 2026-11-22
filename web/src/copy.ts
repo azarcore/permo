@@ -144,6 +144,8 @@ export const copy = {
     now: "Now",
     pickTime: "Pick a time",
     at: "Date and time",
+    until: "Until (optional)",
+    untilHint: "Leave empty to include everything from then on.",
     level: "Show",
     allLevels: "All levels",
     other: "Other",
@@ -161,6 +163,7 @@ export const copy = {
     legendArea: "Closed area (dashed outline)",
     patternConditional: "striped",
     patternRed: "cross-hatched",
+    patternUnknown: "dotted, dashed edges",
   },
 
   decision: {

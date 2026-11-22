@@ -25,8 +25,11 @@ import { WorkTimeBar } from "./WorkTimeBar";
 
 const Scene3D = lazy(() => import("./Scene3D"));
 
-/** Permit states that no longer hold a volume (not drawn). */
-const ENDED_STATES: ReadonlySet<string> = new Set(["expired", "closed", "rejected", "cancelled"]);
+/**
+ * Permit states whose volume no longer counts (not drawn). Expired and
+ * awaiting-close permits still block until closed, so they are drawn.
+ */
+const ENDED_STATES: ReadonlySet<string> = new Set(["closed", "rejected", "cancelled"]);
 
 const ALL_LEVELS = "";
 
@@ -79,7 +82,8 @@ export function MapScreen() {
   const wanted = params.get("work");
   const workType = workTypes.find((w) => w.id === wanted)?.id ?? workTypes[0]?.id;
   const time = params.get("at") ?? NOW;
-  const verdictMap = useVerdictMap(site, workType, time);
+  const end = params.get("until") ?? undefined;
+  const verdictMap = useVerdictMap(site, workType, time, end);
 
   const [level, setLevel] = useState(ALL_LEVELS);
   const [selected, setSelected] = useState<string | null>(null);
@@ -154,6 +158,8 @@ export function MapScreen() {
               onWorkType={(id) => setParam("work", id)}
               time={time}
               onTime={(t) => setParam("at", t === NOW ? null : t)}
+              end={end}
+              onEnd={(e) => setParam("until", e ?? null)}
             />
           )}
           {verdictMap.isError && (
@@ -192,7 +198,7 @@ export function MapScreen() {
               </SceneBoundary>
             </div>
             <div className="map__side">
-              <div className="map__decision" aria-live="polite">
+              <div className="map__decision">
                 {selectedSpace === undefined ? (
                   <p className="muted">{copy.map.selectHint}</p>
                 ) : (

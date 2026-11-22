@@ -20,6 +20,8 @@ export function WorkTimeBar({
   onWorkType,
   time,
   onTime,
+  end,
+  onEnd,
 }: {
   workTypes: readonly WorkTypeView[];
   workType: string;
@@ -27,9 +29,13 @@ export function WorkTimeBar({
   /** NOW or an RFC 3339 time. */
   time: string;
   onTime(time: string): void;
+  /** An RFC 3339 end the user picked; undefined: open-ended. */
+  end: string | undefined;
+  onEnd(end: string | undefined): void;
 }) {
   const picked = time !== NOW;
   const pickedAt = picked ? Date.parse(time) : NaN;
+  const endAt = end === undefined ? NaN : Date.parse(end);
   return (
     <form className="work-time" onSubmit={(e) => e.preventDefault()}>
       <label className="field work-time__field">
@@ -70,6 +76,23 @@ export function WorkTimeBar({
             />
           </label>
         )}
+        <div className="work-time__until">
+          <label className="field work-time__field">
+            <span>{copy.map.until}</span>
+            <input
+              type="datetime-local"
+              aria-describedby="work-time-until-hint"
+              value={Number.isNaN(endAt) ? "" : toLocalInput(endAt)}
+              onChange={(e) => {
+                const at = new Date(e.target.value).getTime();
+                onEnd(e.target.value === "" || Number.isNaN(at) ? undefined : toRfc3339(at));
+              }}
+            />
+          </label>
+          <p id="work-time-until-hint" className="muted small work-time__hint">
+            {copy.map.untilHint}
+          </p>
+        </div>
       </fieldset>
     </form>
   );

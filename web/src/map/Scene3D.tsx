@@ -25,7 +25,7 @@ import type { Shape } from "../api/events";
 import type { AreaView, PermitView, SpaceView, Verdict as VerdictValue } from "../api/queries";
 import { copy } from "../copy";
 import { shownVerdict, verdictLabel, type VerdictShown } from "../verdict/Verdict";
-import { applyWorldUVs, boundsOf, shapeToGeometry } from "./shapes";
+import { applyWorldUVs, boundsOf, shapeToGeometry, VERDICT_STYLES, type FillPattern } from "./shapes";
 
 export interface Scene3DProps {
   spaces: readonly SpaceView[];
@@ -84,16 +84,20 @@ function usePalette(): Palette {
   return palette;
 }
 
+type Patterned = Exclude<FillPattern, "plain">;
+
 /** A white, tileable fill pattern (tinted by the material colour). */
-function makePattern(kind: "stripes" | "hatch"): CanvasTexture {
+function makePattern(kind: Patterned): CanvasTexture {
   const size = 64;
   const canvas = document.createElement("canvas");
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext("2d");
   if (ctx !== null) {
-    ctx.fillStyle = "rgba(255, 255, 255, 0.3)";
+    // Dots sit on a fainter base: "not current" reads as nearly hollow.
+    ctx.fillStyle = kind === "dots" ? "rgba(255, 255, 255, 0.1)" : "rgba(255, 255, 255, 0.3)";
     ctx.fillRect(0, 0, size, size);
+    ctx.fillStyle = "#ffffff";
     ctx.strokeStyle = "#ffffff";
     ctx.lineWidth = 7;
     const diagonal = (flip: boolean) => {
@@ -109,8 +113,19 @@ function makePattern(kind: "stripes" | "hatch"): CanvasTexture {
         ctx.stroke();
       }
     };
-    diagonal(false);
-    if (kind === "hatch") diagonal(true);
+    if (kind === "dots") {
+      for (const [x, y] of [
+        [16, 16],
+        [48, 48],
+      ] as const) {
+        ctx.beginPath();
+        ctx.arc(x, y, 6, 0, 2 * Math.PI);
+        ctx.fill();
+      }
+    } else {
+      diagonal(false);
+      if (kind === "hatch") diagonal(true);
+    }
   }
   const texture = new CanvasTexture(canvas);
   texture.wrapS = RepeatWrapping;
@@ -118,17 +133,16 @@ function makePattern(kind: "stripes" | "hatch"): CanvasTexture {
   return texture;
 }
 
-interface Patterns {
-  stripes: CanvasTexture;
-  hatch: CanvasTexture;
-}
+type Patterns = Record<Patterned, CanvasTexture>;
 
 function usePatterns(): Patterns {
-  const patterns = useMemo(() => ({ stripes: makePattern("stripes"), hatch: makePattern("hatch") }), []);
+  const patterns = useMemo<Patterns>(
+    () => ({ stripes: makePattern("stripes"), hatch: makePattern("hatch"), dots: makePattern("dots") }),
+    [],
+  );
   useEffect(
     () => () => {
-      patterns.stripes.dispose();
-      patterns.hatch.dispose();
+      for (const t of Object.values(patterns)) t.dispose();
     },
     [patterns],
   );
@@ -182,7 +196,8 @@ function SpaceVolume({
 }) {
   const { geoms, edges } = useShapeGeometry(space.shape, filled);
   const colour = colourOf(verdict, palette);
-  const map = verdict === "conditional" ? patterns.stripes : verdict === "red" ? patterns.hatch : null;
+  const style = VERDICT_STYLES[verdict];
+  const map = style.pattern === "plain" ? null : patterns[style.pattern];
   const onClick = (e: ThreeEvent<MouseEvent>) => {
     if (e.delta > CLICK_SLOP_PX) return;
     e.stopPropagation();
@@ -199,7 +214,7 @@ function SpaceVolume({
               color={colour}
               map={map}
               transparent
-              opacity={selected ? 0.85 : map === null ? 0.35 : 0.7}
+              opacity={selected ? 0.85 : map === null ? 0.35 : 0.75}
               depthWrite={false}
               side={DoubleSide}
             />
@@ -207,7 +222,7 @@ function SpaceVolume({
         ))}
       {edges.map((e, i) => (
         <lineSegments key={`${verdict}-${i}`} geometry={e} ref={measure}>
-          {verdict === "unknown" ? (
+          {style.edges === "dashed" ? (
             <lineDashedMaterial color={selected ? palette.text : colour} dashSize={0.6} gapSize={0.4} />
           ) : (
             <lineBasicMaterial color={selected ? palette.text : colour} />
@@ -292,7 +307,7 @@ const LEGEND: { verdict: VerdictShown; pattern?: string }[] = [
   { verdict: "green" },
   { verdict: "conditional", pattern: copy.map.patternConditional },
   { verdict: "red", pattern: copy.map.patternRed },
-  { verdict: "unknown" },
+  { verdict: "unknown", pattern: copy.map.patternUnknown },
 ];
 
 export default function Scene3D({

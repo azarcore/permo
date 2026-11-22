@@ -1606,7 +1606,13 @@ fn override_from_requested_suspend_resume_requires_approval() {
         at(9, 10),
     )
     .unwrap();
-    assert!(matches!(s, PermitState::Suspended { by_system: false, .. }));
+    assert!(matches!(
+        s,
+        PermitState::Suspended {
+            by_system: false,
+            ..
+        }
+    ));
     // The conflict goes away: the hot work is completed and closed.
     go(&mut w, &alice(), "hot", Transition::Complete, at(9, 15)).unwrap();
     go(&mut w, &bob(), "hot", Transition::Close, at(9, 16)).unwrap();
@@ -1635,7 +1641,10 @@ fn override_from_requested_suspend_resume_requires_approval() {
     assert_eq!(s, before.state);
     let p = w.book.get(&pid("gas")).unwrap();
     assert!(p.approved);
-    assert_eq!(p.signatures.last().unwrap().transition, TransitionName::Approve);
+    assert_eq!(
+        p.signatures.last().unwrap().transition,
+        TransitionName::Approve
+    );
     assert!(w.site.activity(&activity_id("gas")).is_some());
     // A second approval is not a valid transition.
     assert!(matches!(

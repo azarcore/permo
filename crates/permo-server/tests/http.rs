@@ -2886,28 +2886,83 @@ async fn throttled_before_hashing(pool: PgPool) {
     );
 }
 
+/// A signing-ticket request for `token` with `pw`, from `ip`.
+fn ticket_req(token: &str, pw: &str, ip: &str) -> Request<Body> {
+    from_peer(
+        post_json_auth("/api/auth/signing-ticket", &json!({"password": pw}), token),
+        ip,
+    )
+}
+
+/// Re-authentication is throttled per account, apart from logins (ruling
+/// S19): five wrong passwords block that account's signing tickets from
+/// any address, but neither its login nor another account's tickets.
 #[sqlx::test(migrations = "../permo-store/migrations")]
-async fn signing_ticket_attempts_are_throttled(pool: PgPool) {
-    let (app, _clock) = throttled_app(store_of(pool).await);
+async fn reauth_failures_throttled_per_account(pool: PgPool) {
+    let store = store_of(pool.clone()).await;
+    sqlx::query("INSERT INTO actors (actor_id, display_name, created_at) VALUES ($1, $1, $2)")
+        .bind("bob")
+        .bind(at(6, 0))
+        .execute(&pool)
+        .await
+        .unwrap();
+    store
+        .create_account(&ActorId::new("bob"), "bob", PASSWORD, at(6, 0))
+        .await
+        .unwrap();
+    let (app, clock) = throttled_app(store);
     let (_, _, body) = send_full(&app, login_req("alice", PASSWORD, "10.0.0.1")).await;
-    let token = body["token"].as_str().unwrap().to_string();
-    let ticket = |pw: &str, ip: &str| {
-        from_peer(
-            post_json_auth("/api/auth/signing-ticket", &json!({"password": pw}), &token),
-            ip,
-        )
-    };
+    let alice = body["token"].as_str().unwrap().to_string();
+    let (_, _, body) = send_full(&app, login_req("bob", PASSWORD, "10.0.0.1")).await;
+    let bob = body["token"].as_str().unwrap().to_string();
     for _ in 0..5 {
-        let (status, _, _) = send_full(&app, ticket("wrong password!!", "10.0.0.1")).await;
+        let (status, _, _) =
+            send_full(&app, ticket_req(&alice, "wrong password!!", "10.0.0.1")).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
-    // Right password, any address: the username is blocked.
-    let (status, retry, body) = send_full(&app, ticket(PASSWORD, "10.0.0.7")).await;
+    // Right password, any address: the account is blocked.
+    let (status, retry, body) = send_full(&app, ticket_req(&alice, PASSWORD, "10.0.0.7")).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(body["error"], "too_many_attempts");
     assert_eq!(retry.as_deref(), Some("900"));
-    // …and so is a login of that username.
-    let (status, _, _) = send_full(&app, login_req("alice", PASSWORD, "10.0.0.8")).await;
+    // Another account from the same address is not.
+    let (status, _, body) = send_full(&app, ticket_req(&bob, PASSWORD, "10.0.0.1")).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    // The failures do not count toward the login lockout of the username
+    // or of the address.
+    let (status, _, body) = send_full(&app, login_req("alice", PASSWORD, "10.0.0.1")).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    // The block ends 15 minutes after the 5th failure.
+    clock.advance(chrono::Duration::minutes(15));
+    let (status, _, body) = send_full(&app, ticket_req(&alice, PASSWORD, "10.0.0.1")).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+/// Anonymous login failures (for the username and from the address) never
+/// block a signed-in person's re-authentication, so stop-work and override
+/// signing cannot be locked out by anonymous guessing (ruling S19).
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn anonymous_lockout_does_not_block_reauth(pool: PgPool) {
+    let (app, _clock) = throttled_app(store_of(pool).await);
+    let (_, _, body) = send_full(&app, login_req("alice", PASSWORD, "10.0.0.1")).await;
+    let alice = body["token"].as_str().unwrap().to_string();
+    // Lock out alice's username and the 10.0.0.1 address for logins.
+    for _ in 0..5 {
+        let (status, _, _) =
+            send_full(&app, login_req("alice", "wrong password!!", "10.0.0.1")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    let (status, _, _) = send_full(&app, login_req("alice", PASSWORD, "10.0.0.2")).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    let (status, _, _) = send_full(&app, login_req("bob", PASSWORD, "10.0.0.1")).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    // Alice's re-authentication still works, from that very address.
+    let (status, _, body) = send_full(&app, ticket_req(&alice, PASSWORD, "10.0.0.1")).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert!(body["ticket"].is_string(), "{body}");
+    // A wrong re-authentication password is still refused, not throttled.
+    let (status, _, _) = send_full(&app, ticket_req(&alice, "wrong password!!", "10.0.0.1")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 /// Through a real socket the handlers see the peer address: five failures

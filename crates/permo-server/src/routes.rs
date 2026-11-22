@@ -521,14 +521,16 @@ async fn issue_signing_ticket(
     StrictJson(req): StrictJson<SigningTicketRequest>,
 ) -> Result<Response, ApiError> {
     let now = state.clock.now();
-    // Counters are keyed by the token's own account username. An account
-    // that vanished since authentication fails closed.
+    // Counters are per account, apart from anonymous logins (ruling S19):
+    // keyed by the token's own account username in the re-authentication
+    // namespace, never by IP. An account that vanished since authentication
+    // fails closed.
     let username = state
         .store
         .username_of(&principal.account)
         .await?
         .ok_or(ApiError::Unauthorized)?;
-    let attempt = admit(&state, &username, &peer, now).await?;
+    let attempt = retry_after(state.store.begin_reauth(&username, &peer, now).await?)?;
     let issued = state
         .store
         .issue_signing_ticket(&principal, &req.password, now)
@@ -573,14 +575,16 @@ async fn admit(
     ip: &str,
     now: Timestamp,
 ) -> Result<LoginAttempt, ApiError> {
-    match state.store.begin_login(username, ip, now).await? {
-        Ok(attempt) => Ok(attempt),
-        Err(retry) => Err(ApiError::TooManyAttempts {
-            retry_after_secs: u64::try_from((retry.num_milliseconds() + 999) / 1000)
-                .unwrap_or(1)
-                .max(1),
-        }),
-    }
+    retry_after(state.store.begin_login(username, ip, now).await?)
+}
+
+/// An admission result as a `429 too_many_attempts` when blocked.
+fn retry_after(admitted: Result<LoginAttempt, chrono::Duration>) -> Result<LoginAttempt, ApiError> {
+    admitted.map_err(|retry| ApiError::TooManyAttempts {
+        retry_after_secs: u64::try_from((retry.num_milliseconds() + 999) / 1000)
+            .unwrap_or(1)
+            .max(1),
+    })
 }
 
 async fn whoami(Authenticated(principal): Authenticated) -> Json<Value> {

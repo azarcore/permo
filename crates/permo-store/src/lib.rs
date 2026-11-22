@@ -55,6 +55,10 @@ pub enum StoreError {
     ActorNotFound,
     #[error("password must be at least 12 characters")]
     WeakPassword,
+    #[error("username is already taken")]
+    UsernameTaken,
+    #[error("actor already has an account")]
+    AccountExists,
     #[error("account not found")]
     AccountNotFound,
     #[error("token not found")]
@@ -66,16 +70,20 @@ pub enum StoreError {
 #[derive(Clone, Debug)]
 pub struct Store {
     pub pool: PgPool,
+    pub(crate) hashing: std::sync::Arc<accounts::HashLimiter>,
 }
 
 impl Store {
     pub async fn connect(url: &str) -> Result<Store, StoreError> {
         let pool = PgPoolOptions::new().connect(url).await?;
-        Ok(Store { pool })
+        Ok(Store::from_pool(pool))
     }
 
     pub fn from_pool(pool: PgPool) -> Store {
-        Store { pool }
+        Store {
+            pool,
+            hashing: accounts::HashLimiter::new(),
+        }
     }
 
     /// Applies the embedded migrations (`crates/permo-store/migrations`).

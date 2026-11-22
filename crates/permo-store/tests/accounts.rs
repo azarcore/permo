@@ -166,3 +166,122 @@ async fn sr_srv_004_disabled_or_erased_account_tokens_rejected(pool: PgPool) {
         Err(StoreError::ActorNotFound)
     ));
 }
+
+#[sqlx::test]
+async fn password_hashing_is_bounded(pool: PgPool) {
+    let store = Store::from_pool(pool);
+    let actor = store.create_actor(None, None, now()).await.unwrap();
+    store
+        .create_account(&actor, "hal", PW, now())
+        .await
+        .unwrap();
+    let (permits, _) = store.hashing_stats();
+    let n = 3 * permits;
+    let mut tasks = Vec::new();
+    for _ in 0..n {
+        let s = store.clone();
+        tasks.push(tokio::spawn(async move {
+            s.verify_password("hal", PW).await.unwrap()
+        }));
+    }
+    for t in tasks {
+        assert!(t.await.unwrap().is_some());
+    }
+    let (_, peak) = store.hashing_stats();
+    assert!(peak >= 1, "peak {peak}");
+    assert!(peak <= permits, "peak {peak} exceeded permits {permits}");
+}
+
+#[sqlx::test]
+async fn async_workers_not_blocked(pool: PgPool) {
+    let store = Store::from_pool(pool);
+    let actor = store.create_actor(None, None, now()).await.unwrap();
+    store
+        .create_account(&actor, "ivy", PW, now())
+        .await
+        .unwrap();
+    // A separate 2-worker runtime, driven from a blocking thread.
+    let elapsed = tokio::task::spawn_blocking(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let mut logins = Vec::new();
+            for _ in 0..8 {
+                let s = store.clone();
+                logins.push(tokio::spawn(async move {
+                    s.verify_password("ivy", PW).await.unwrap()
+                }));
+            }
+            // Let the logins reach their argon2 work.
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            let started = std::time::Instant::now();
+            tokio::spawn(async {}).await.unwrap();
+            tokio::task::yield_now().await;
+            let elapsed = started.elapsed();
+            for l in logins {
+                assert!(l.await.unwrap().is_some());
+            }
+            elapsed
+        })
+    })
+    .await
+    .unwrap();
+    assert!(
+        elapsed < std::time::Duration::from_millis(50),
+        "{elapsed:?}"
+    );
+}
+
+#[sqlx::test]
+async fn overlong_password_rejected_without_hashing(pool: PgPool) {
+    let store = Store::from_pool(pool);
+    let actor = store.create_actor(None, None, now()).await.unwrap();
+    let long = "x".repeat(1025);
+    assert!(matches!(
+        store.create_account(&actor, "jo", &long, now()).await,
+        Err(StoreError::WeakPassword)
+    ));
+    store
+        .create_account(&actor, "jo", &"y".repeat(1024), now())
+        .await
+        .unwrap();
+    let (_, peak_before) = store.hashing_stats();
+    assert!(store.verify_password("jo", &long).await.unwrap().is_none());
+    assert!(
+        store
+            .verify_password("nobody", &long)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(store.hashing_stats().1, peak_before);
+    // No hashing at all happened for the rejected create either: only the
+    // accepted create counted.
+    assert_eq!(peak_before, 1);
+}
+
+#[sqlx::test]
+async fn duplicate_username_typed_error(pool: PgPool) {
+    let store = Store::from_pool(pool);
+    let a = store.create_actor(None, None, now()).await.unwrap();
+    let b = store.create_actor(None, None, now()).await.unwrap();
+    store.create_account(&a, "kim", PW, now()).await.unwrap();
+    assert!(matches!(
+        store.create_account(&b, "kim", PW, now()).await,
+        Err(StoreError::UsernameTaken)
+    ));
+}
+
+#[sqlx::test]
+async fn second_account_for_actor_typed_error(pool: PgPool) {
+    let store = Store::from_pool(pool);
+    let a = store.create_actor(None, None, now()).await.unwrap();
+    store.create_account(&a, "lee", PW, now()).await.unwrap();
+    assert!(matches!(
+        store.create_account(&a, "lee2", PW, now()).await,
+        Err(StoreError::AccountExists)
+    ));
+}

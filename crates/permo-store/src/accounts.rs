@@ -4,7 +4,8 @@
 //! only their SHA-256 hex is stored. Usernames are login handles, not names,
 //! and never appear in events.
 
-use std::sync::OnceLock;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use argon2::Argon2;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
@@ -20,6 +21,61 @@ use sqlx::Row;
 use crate::{Store, StoreError};
 
 const MIN_PASSWORD_CHARS: usize = 12;
+const MAX_PASSWORD_BYTES: usize = 1024;
+
+/// argon2id (default params) PHC hash of a throwaway password, generated
+/// once. Verified for unknown usernames so a miss costs as much as a wrong
+/// password.
+const DUMMY_PHC: &str = "$argon2id$v=19$m=19456,t=2,p=1$cGVybW8tZHVtbXktc2FsdA$Rklt+Y+vIpCwVQ7WJOwdABtsl2T5kxnF6ASpwdrOjJs";
+
+/// Bounds concurrent argon2 work (each run allocates ~19 MiB and burns a
+/// core): callers queue on the semaphore, work runs on blocking threads.
+#[derive(Debug)]
+pub(crate) struct HashLimiter {
+    sem: tokio::sync::Semaphore,
+    permits: usize,
+    in_flight: AtomicUsize,
+    peak: AtomicUsize,
+}
+
+impl HashLimiter {
+    pub(crate) fn new() -> Arc<HashLimiter> {
+        let permits = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .clamp(1, 8);
+        Arc::new(HashLimiter {
+            sem: tokio::sync::Semaphore::new(permits),
+            permits,
+            in_flight: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+        })
+    }
+
+    async fn run<T, F>(self: &Arc<Self>, f: F) -> Result<T, StoreError>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let permit = self
+            .sem
+            .acquire()
+            .await
+            .map_err(|e| StoreError::Crypto(format!("hash limiter: {e}")))?;
+        let me = Arc::clone(self);
+        let out = tokio::task::spawn_blocking(move || {
+            let now = me.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            me.peak.fetch_max(now, Ordering::SeqCst);
+            let out = f();
+            me.in_flight.fetch_sub(1, Ordering::SeqCst);
+            out
+        })
+        .await
+        .map_err(|e| StoreError::Crypto(format!("hash task: {e}")));
+        drop(permit);
+        out
+    }
+}
 
 macro_rules! string_id {
     ($(#[$m:meta])* $name:ident) => {
@@ -83,13 +139,13 @@ fn password_matches(password: &str, phc: &str) -> bool {
     }
 }
 
-/// A fixed argon2id hash verified when the username is unknown, so a miss
-/// costs about as much as a wrong password.
-fn dummy_hash() -> Option<&'static str> {
-    static DUMMY: OnceLock<Option<String>> = OnceLock::new();
-    DUMMY
-        .get_or_init(|| hash_password("permo-dummy-password-for-timing").ok())
-        .as_deref()
+fn unique_constraint(e: &sqlx::Error) -> Option<&str> {
+    let db = e.as_database_error()?;
+    if db.is_unique_violation() {
+        db.constraint()
+    } else {
+        None
+    }
 }
 
 fn token_digest(plaintext: &str) -> String {
@@ -97,6 +153,14 @@ fn token_digest(plaintext: &str) -> String {
 }
 
 impl Store {
+    /// `(permits, peak concurrent argon2 runs observed)`; for tests/metrics.
+    pub fn hashing_stats(&self) -> (usize, usize) {
+        (
+            self.hashing.permits,
+            self.hashing.peak.load(Ordering::SeqCst),
+        )
+    }
+
     /// Creates a login for an existing, non-erased actor. Passwords shorter
     /// than 12 characters → `WeakPassword`; unknown or erased actor →
     /// `ActorNotFound`.
@@ -107,9 +171,12 @@ impl Store {
         password: &str,
         now: Timestamp,
     ) -> Result<AccountId, StoreError> {
-        if password.chars().count() < MIN_PASSWORD_CHARS {
+        if password.len() > MAX_PASSWORD_BYTES || password.chars().count() < MIN_PASSWORD_CHARS {
             return Err(StoreError::WeakPassword);
         }
+        // Hash before the transaction: no argon2 work while holding the lock.
+        let owned = password.to_string();
+        let hash = self.hashing.run(move || hash_password(&owned)).await??;
         let mut tx = self.pool.begin().await?;
         // Lock the actor row so a concurrent erasure cannot slip between the
         // check and the insert.
@@ -122,7 +189,6 @@ impl Store {
             Some(None) => {}
             _ => return Err(StoreError::ActorNotFound),
         }
-        let hash = hash_password(password)?;
         let id = AccountId::new(format!("acc_{}", uuid::Uuid::new_v4().simple()));
         sqlx::query(
             "INSERT INTO accounts (account_id, actor_id, username, password_hash, created_at) \
@@ -134,7 +200,12 @@ impl Store {
         .bind(hash)
         .bind(truncate_micros(now))
         .execute(&mut *tx)
-        .await?;
+        .await
+        .map_err(|e| match unique_constraint(&e) {
+            Some("accounts_username_key") => StoreError::UsernameTaken,
+            Some("accounts_actor_id_key") => StoreError::AccountExists,
+            _ => StoreError::Db(e),
+        })?;
         tx.commit().await?;
         Ok(id)
     }
@@ -147,6 +218,9 @@ impl Store {
         username: &str,
         password: &str,
     ) -> Result<Option<Principal>, StoreError> {
+        if password.len() > MAX_PASSWORD_BYTES {
+            return Ok(None);
+        }
         let row = sqlx::query(
             "SELECT a.account_id, a.actor_id, a.password_hash, a.disabled_at, p.erased_at \
              FROM accounts a JOIN actors p ON p.actor_id = a.actor_id \
@@ -156,13 +230,20 @@ impl Store {
         .fetch_optional(&self.pool)
         .await?;
         let Some(row) = row else {
-            if let Some(dummy) = dummy_hash() {
-                let _ = password_matches(password, dummy);
-            }
+            let owned = password.to_string();
+            let miss = self
+                .hashing
+                .run(move || password_matches(&owned, DUMMY_PHC))
+                .await?;
+            std::hint::black_box(miss);
             return Ok(None);
         };
         let phc: String = row.try_get("password_hash")?;
-        let ok = password_matches(password, &phc);
+        let owned = password.to_string();
+        let ok = self
+            .hashing
+            .run(move || password_matches(&owned, &phc))
+            .await?;
         let disabled: Option<Timestamp> = row.try_get("disabled_at")?;
         let erased: Option<Timestamp> = row.try_get("erased_at")?;
         if !ok || disabled.is_some() || erased.is_some() {

@@ -88,7 +88,6 @@ pub struct HazardDef {
 #[serde(deny_unknown_fields)]
 struct RawHazard {
     tag: HazardTag,
-    #[serde(default)]
     reach: Reach,
     verdict: Option<VerdictKind>,
     controls: Option<Vec<Control>>,
@@ -131,7 +130,7 @@ pub struct MatrixRule {
 struct RawRule {
     a: WorkTypeId,
     b: WorkTypeId,
-    verdict: Option<VerdictKind>,
+    verdict: VerdictKind,
     controls: Option<Vec<Control>>,
 }
 
@@ -141,7 +140,7 @@ impl TryFrom<RawRule> for MatrixRule {
         Ok(MatrixRule {
             a: r.a,
             b: r.b,
-            verdict: build_verdict(r.verdict, r.controls)?,
+            verdict: build_verdict(Some(r.verdict), r.controls)?,
         })
     }
 }

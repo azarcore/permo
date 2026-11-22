@@ -77,3 +77,17 @@ fn missing_file_reports_path() {
     let err = load_pack(&fixture("nonexistent")).unwrap_err();
     assert!(err.to_string().contains("pack.toml"), "{err}");
 }
+
+#[test]
+fn missing_reach_rejected() {
+    let err = load_pack(&fixture("no_reach")).unwrap_err();
+    assert!(err.to_string().contains("hazards.toml"), "{err}");
+    assert!(err.to_string().contains("reach"), "{err}");
+}
+
+#[test]
+fn missing_matrix_verdict_rejected() {
+    let err = load_pack(&fixture("no_verdict")).unwrap_err();
+    assert!(err.to_string().contains("matrix.toml"), "{err}");
+    assert!(err.to_string().contains("verdict"), "{err}");
+}

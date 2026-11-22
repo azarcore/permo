@@ -1,0 +1,6 @@
+[[hazard]]
+tag = "x-hazard"
+
+[[hazard]]
+tag = "y-hazard"
+reach = { horizontal = 2.0 }

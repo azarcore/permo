@@ -288,6 +288,10 @@ fn gas_leak_day() -> Log {
 
     let ticked = log.run(None, at(12, 30), Command::Tick);
     assert_eq!(outcome(&ticked), OutcomeDto::Ok);
+    let EventBody::Ticked { changed, .. } = &ticked else {
+        panic!("{ticked:?}");
+    };
+    assert!(changed.iter().any(|c| c == "gas"), "{changed:?}");
     log
 }
 
@@ -526,4 +530,145 @@ fn replay_must_start_with_site_created() {
         Err(e) => panic!("expected NotSiteCreated, got {e}"),
         Ok(_) => panic!("replayed without site_created"),
     }
+}
+
+/// The facility pack with a different display name: same id and version,
+/// different content hash.
+fn renamed_sources() -> PackSources {
+    let mut s = sources();
+    let manifest = s["pack.toml"].replace("Facility Maintenance", "Facility Maintenance (rev)");
+    assert_ne!(manifest, s["pack.toml"]);
+    s.insert("pack.toml".into(), manifest);
+    s
+}
+
+#[test]
+fn pack_unavailable_rejected_without_event() {
+    let mut log = Log::new();
+    let seq = log.state.seq;
+    let unknown = PackPin {
+        content_hash: "00".repeat(32),
+        ..pin()
+    };
+    let activate = |packs: Vec<PackPin>| CommandEnvelope {
+        actor: Some(ActorId::new("root")),
+        now: at(7, 0),
+        command: Command::ActivatePacks { packs },
+    };
+    match log
+        .state
+        .execute(activate(vec![unknown.clone()]), &log.resolver)
+    {
+        Err(CommandRejected::PackUnavailable { pin: p, .. }) => assert_eq!(p, unknown),
+        other => panic!("expected PackUnavailable, got {other:?}"),
+    }
+    assert_eq!(log.state.seq, seq);
+    assert_eq!(log.state.last_now, None);
+
+    // Sources whose hash differs from the pin: also unavailable, no event.
+    let renamed = pin_of(&renamed_sources());
+    let lying = MemoryResolver(BTreeMap::from([(renamed.clone(), sources())]));
+    match log.state.execute(activate(vec![renamed.clone()]), &lying) {
+        Err(CommandRejected::PackUnavailable { pin: p, reason }) => {
+            assert_eq!(p, renamed);
+            assert!(reason.contains("content hash"), "{reason}");
+        }
+        other => panic!("expected PackUnavailable, got {other:?}"),
+    }
+    assert_eq!(log.state.seq, seq);
+    assert_eq!(log.state.packs, vec![pin()]);
+
+    // A non-admin is refused before any resolution: a recorded Forbidden.
+    let forbidden = log.run(
+        Some("bob"),
+        at(7, 5),
+        Command::ActivatePacks {
+            packs: vec![unknown],
+        },
+    );
+    assert_eq!(outcome(&forbidden), err("Forbidden"));
+}
+
+#[test]
+fn replay_with_missing_pin_is_replay_error() {
+    let mut log = Log::new();
+    let renamed_src = renamed_sources();
+    let renamed = pin_of(&renamed_src);
+    log.resolver.0.insert(renamed.clone(), renamed_src);
+    let activated = log.run(
+        Some("root"),
+        at(7, 0),
+        Command::ActivatePacks {
+            packs: vec![renamed.clone()],
+        },
+    );
+    assert_eq!(outcome(&activated), OutcomeDto::Ok);
+    assert_eq!(log.state.packs, vec![renamed]);
+    assert!(replay(&log.bodies, &log.resolver).is_ok());
+
+    // The same log replayed where the activated pin is not available.
+    match replay(&log.bodies, &resolver()) {
+        Err(ReplayError::Resolve { seq, .. }) => assert_eq!(seq, 2),
+        Err(e) => panic!("expected Resolve, got {e}"),
+        Ok(_) => panic!("replayed without the pinned pack"),
+    }
+}
+
+fn far_box(x: f64) -> Shape {
+    Shape::Box(Aabb {
+        min: Vec3 { x, y: 0.0, z: 4.0 },
+        max: Vec3 {
+            x: x + 1.0,
+            y: 10.0,
+            z: 8.0,
+        },
+    })
+}
+
+#[test]
+fn failed_gate_other_than_blocked_records_no_decision() {
+    let mut log = staffed();
+    log.create(at(7, 5), "hot", "hot-work", near_plant_room());
+    log.transition(at(7, 10), "alice", "hot", Transition::Request);
+    log.transition(at(7, 20), "bob", "hot", Transition::Approve);
+    log.transition(at(8, 0), "ivan", "hot", Transition::Issue);
+    log.create(at(8, 5), "hot2", "hot-work", far_box(21.0));
+    log.transition(at(8, 10), "alice", "hot2", Transition::Request);
+    let approved = log.transition(at(8, 15), "bob", "hot2", Transition::Approve);
+    let EventBody::PermitTransitioned { decision, .. } = &approved else {
+        panic!("{approved:?}");
+    };
+    assert_eq!(decision.as_ref().unwrap().verdict, "conditional");
+
+    let issued = log.transition(at(8, 20), "ivan", "hot2", Transition::Issue);
+    let EventBody::PermitTransitioned {
+        outcome, decision, ..
+    } = &issued
+    else {
+        panic!("{issued:?}");
+    };
+    assert_eq!(*outcome, err("ControlsNotConfirmed"));
+    assert_eq!(*decision, None);
+    // The permit still has a last decision; the event must not show it.
+    assert!(
+        log.state
+            .runtime
+            .permits
+            .get(&PermitId::new("hot2"))
+            .unwrap()
+            .last_decision
+            .is_some()
+    );
+
+    // A forbidden gate records no decision either.
+    let forbidden = log.transition(at(8, 25), "alice", "hot2", Transition::Issue);
+    let EventBody::PermitTransitioned {
+        outcome, decision, ..
+    } = &forbidden
+    else {
+        panic!("{forbidden:?}");
+    };
+    assert_eq!(*outcome, err("Forbidden"));
+    assert_eq!(*decision, None);
+    assert!(replay(&log.bodies, &log.resolver).is_ok());
 }

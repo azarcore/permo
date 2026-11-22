@@ -72,4 +72,9 @@ pub enum CommandRejected {
     TimeWentBackwards { last: Timestamp, now: Timestamp },
     #[error("command has no actor")]
     MissingActor,
+    /// A pinned pack could not be resolved, or the resolved sources do not
+    /// match the pin (hash, id or version). Resolver availability is not an
+    /// input of the site, so it is never recorded as an outcome.
+    #[error("pack {}@{} unavailable: {reason}", pin.id, pin.version)]
+    PackUnavailable { pin: PackPin, reason: String },
 }

@@ -80,8 +80,8 @@ pub enum ReplayError {
         id: String,
         version: String,
     },
-    #[error(transparent)]
-    Resolve(#[from] ResolveError),
+    #[error("event {seq}: {source}")]
+    Resolve { seq: i64, source: ResolveError },
     #[error(transparent)]
     Pack(#[from] PackError),
     #[error("invalid pack set: {0}")]
@@ -108,6 +108,12 @@ pub enum ReplayError {
     },
 }
 
+/// Why a command produced no event.
+enum Refusal {
+    Rejected(CommandRejected),
+    Unavailable(Box<Unavailable>),
+}
+
 /// One site's state, rebuilt from its events.
 pub struct SiteState {
     pub site: SiteId,
@@ -122,41 +128,78 @@ pub struct SiteState {
     vocabulary: Vocabulary,
 }
 
-/// Resolves, hash-checks and loads each pinned pack.
-fn load_pinned(pins: &[PackPin], resolver: &dyn SourceResolver) -> Result<Vec<Pack>, ReplayError> {
-    pins.iter()
-        .map(|pin| {
-            let sources = resolver.pack_sources(pin)?;
-            let actual = content_hash(&sources);
-            if actual != pin.content_hash {
-                return Err(ReplayError::PackHashMismatch {
-                    id: pin.id.clone(),
-                    version: pin.version.clone(),
-                    expected: pin.content_hash.clone(),
-                    actual,
-                });
-            }
-            let pack = load_pack_from_sources(&sources)?;
-            let version = pack.manifest.version.to_string();
-            if pack.manifest.id != pin.id || version != pin.version {
-                return Err(ReplayError::PackPinMismatch {
-                    pin_id: pin.id.clone(),
-                    pin_version: pin.version.clone(),
-                    id: pack.manifest.id.clone(),
-                    version,
-                });
-            }
-            Ok(pack)
-        })
-        .collect()
+/// Resolves, hash-checks and loads one pinned pack. `Resolve`,
+/// `PackHashMismatch` and `PackPinMismatch` mean the pack is unavailable;
+/// `Pack` means the pinned sources themselves are invalid.
+fn load_pinned(
+    pin: &PackPin,
+    resolver: &dyn SourceResolver,
+    seq: i64,
+) -> Result<Pack, ReplayError> {
+    let sources = resolver
+        .pack_sources(pin)
+        .map_err(|source| ReplayError::Resolve { seq, source })?;
+    let actual = content_hash(&sources);
+    if actual != pin.content_hash {
+        return Err(ReplayError::PackHashMismatch {
+            id: pin.id.clone(),
+            version: pin.version.clone(),
+            expected: pin.content_hash.clone(),
+            actual,
+        });
+    }
+    let pack = load_pack_from_sources(&sources)?;
+    let version = pack.manifest.version.to_string();
+    if pack.manifest.id != pin.id || version != pin.version {
+        return Err(ReplayError::PackPinMismatch {
+            pin_id: pin.id.clone(),
+            pin_version: pin.version.clone(),
+            id: pack.manifest.id.clone(),
+            version,
+        });
+    }
+    Ok(pack)
 }
 
-fn pack_set(
+fn is_unavailable(e: &ReplayError) -> bool {
+    matches!(
+        e,
+        ReplayError::Resolve { .. }
+            | ReplayError::PackHashMismatch { .. }
+            | ReplayError::PackPinMismatch { .. }
+    )
+}
+
+/// Loads every pin. `Err(Unavailable)` for resolver/pin failures (never
+/// recorded); `Ok(Err(_))` for failures deterministic in the sources.
+fn load_all(
     pins: &[PackPin],
     resolver: &dyn SourceResolver,
-    vocabulary: &Vocabulary,
-) -> Result<PackSet, ReplayError> {
-    let packs = load_pinned(pins, resolver)?;
+    seq: i64,
+) -> Result<Result<Vec<Pack>, ReplayError>, Box<Unavailable>> {
+    let mut packs = Vec::new();
+    for pin in pins {
+        match load_pinned(pin, resolver, seq) {
+            Ok(pack) => packs.push(pack),
+            Err(error) if is_unavailable(&error) => {
+                return Err(Box::new(Unavailable {
+                    pin: pin.clone(),
+                    error,
+                }));
+            }
+            Err(error) => return Ok(Err(error)),
+        }
+    }
+    Ok(Ok(packs))
+}
+
+/// A pinned pack that could not be obtained as pinned.
+struct Unavailable {
+    pin: PackPin,
+    error: ReplayError,
+}
+
+fn pack_set(packs: Vec<Pack>, vocabulary: &Vocabulary) -> Result<PackSet, ReplayError> {
     PackSet::new(packs, vocabulary, vec![]).map_err(|issues| {
         ReplayError::PackSet(
             issues
@@ -172,9 +215,6 @@ fn pack_set(
 fn activation_error(e: &ReplayError) -> String {
     match e {
         ReplayError::Runtime(r) => error_name(r),
-        ReplayError::Resolve(_) => "UnresolvedPack",
-        ReplayError::PackHashMismatch { .. } => "PackHashMismatch",
-        ReplayError::PackPinMismatch { .. } => "PackPinMismatch",
         _ => "InvalidPack",
     }
     .to_string()
@@ -362,7 +402,11 @@ impl SiteState {
             return Err(ReplayError::NoAdmins);
         }
         let vocabulary = load_vocabulary_from_str("vocabulary.toml", vocabulary_toml)?;
-        let set = pack_set(packs, resolver, &vocabulary)?;
+        let loaded = packs
+            .iter()
+            .map(|pin| load_pinned(pin, resolver, 1))
+            .collect::<Result<Vec<_>, _>>()?;
+        let set = pack_set(loaded, &vocabulary)?;
         let mut runtime = SiteRuntime::new(model, set)?;
         runtime.take_recheck_log();
         let mut roles = RoleBook::default();
@@ -388,6 +432,20 @@ impl SiteState {
         env: CommandEnvelope,
         resolver: &dyn SourceResolver,
     ) -> Result<EventBody, CommandRejected> {
+        self.execute_inner(env, resolver).map_err(|r| match r {
+            Refusal::Rejected(c) => c,
+            Refusal::Unavailable(u) => CommandRejected::PackUnavailable {
+                reason: u.error.to_string(),
+                pin: u.pin,
+            },
+        })
+    }
+
+    fn execute_inner(
+        &mut self,
+        env: CommandEnvelope,
+        resolver: &dyn SourceResolver,
+    ) -> Result<EventBody, Refusal> {
         let CommandEnvelope {
             actor,
             now,
@@ -396,13 +454,24 @@ impl SiteState {
         if let Some(last) = self.last_now
             && now < last
         {
-            return Err(CommandRejected::TimeWentBackwards { last, now });
+            return Err(Refusal::Rejected(CommandRejected::TimeWentBackwards {
+                last,
+                now,
+            }));
         }
         let body = match command {
             Command::Tick => self.tick(now),
             command => {
-                let by = actor.ok_or(CommandRejected::MissingActor)?;
-                self.run(by, now, command, resolver)
+                let by = actor.ok_or(Refusal::Rejected(CommandRejected::MissingActor))?;
+                // Packs are obtained before anything changes, so an
+                // unavailable pack rejects the command without an event.
+                let loaded = match &command {
+                    Command::ActivatePacks { packs } if self.roles.has(&by, SITE_ADMIN) => Some(
+                        load_all(packs, resolver, self.seq + 1).map_err(Refusal::Unavailable)?,
+                    ),
+                    _ => None,
+                };
+                self.run(by, now, command, loaded)
             }
         };
         // Nothing performed by this command may leak into the next event.
@@ -413,28 +482,21 @@ impl SiteState {
     }
 
     /// Re-executes the command recorded in `body` and requires the produced
-    /// event to encode identically. On error the state may be partially
-    /// advanced and must be discarded.
+    /// event to encode identically. An unavailable or altered pinned pack is
+    /// a `ReplayError` (`Resolve`, `PackHashMismatch`, `PackPinMismatch`),
+    /// never a divergence. On error the state may be partially advanced and
+    /// must be discarded.
     pub fn apply(
         &mut self,
         body: &EventBody,
         resolver: &dyn SourceResolver,
     ) -> Result<(), ReplayError> {
         let seq = self.seq + 1;
-        // A recorded successful activation must load exactly the pinned
-        // packs: refuse altered sources outright rather than as a divergence.
-        if let EventBody::PacksActivated {
-            packs,
-            outcome: OutcomeDto::Ok,
-            ..
-        } = body
-        {
-            load_pinned(packs, resolver)?;
-        }
         let env = envelope_of(body, seq)?;
-        let produced = self
-            .execute(env, resolver)
-            .map_err(|source| ReplayError::Rejected { seq, source })?;
+        let produced = self.execute_inner(env, resolver).map_err(|r| match r {
+            Refusal::Rejected(source) => ReplayError::Rejected { seq, source },
+            Refusal::Unavailable(u) => u.error,
+        })?;
         let expected = encode(body)?;
         let produced = encode(&produced)?;
         if expected != produced {
@@ -479,10 +541,11 @@ impl SiteState {
     fn activate(
         &mut self,
         pins: &[PackPin],
-        resolver: &dyn SourceResolver,
+        loaded: Result<Vec<Pack>, ReplayError>,
         now: Timestamp,
     ) -> OutcomeDto {
-        let result = pack_set(pins, resolver, &self.vocabulary)
+        let result = loaded
+            .and_then(|packs| pack_set(packs, &self.vocabulary))
             .and_then(|set| Ok(self.runtime.activate_packs(set, now)?));
         match result {
             Ok(_) => {
@@ -509,7 +572,7 @@ impl SiteState {
         by: ActorId,
         now: Timestamp,
         command: Command,
-        resolver: &dyn SourceResolver,
+        loaded: Option<Result<Vec<Pack>, ReplayError>>,
     ) -> EventBody {
         let forbidden = || error("Forbidden");
         let admin = self.roles.has(&by, SITE_ADMIN);
@@ -517,10 +580,9 @@ impl SiteState {
         let by_name = by.as_str().to_string();
         match command {
             Command::ActivatePacks { packs } => {
-                let outcome = if admin {
-                    self.activate(&packs, resolver, now)
-                } else {
-                    forbidden()
+                let outcome = match loaded {
+                    Some(loaded) if admin => self.activate(&packs, loaded, now),
+                    _ => forbidden(),
                 };
                 EventBody::PacksActivated {
                     by: by_name,
@@ -642,6 +704,10 @@ impl SiteState {
                     // A blocked gate does not update `last_decision`; record
                     // the decision that blocked it.
                     Some(DecisionDto::from(d))
+                } else if r.is_err() {
+                    // Any other failure produced no decision: never show a
+                    // stale `last_decision` as this command's.
+                    None
                 } else {
                     self.runtime
                         .permits

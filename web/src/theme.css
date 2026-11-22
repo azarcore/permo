@@ -957,3 +957,146 @@ a {
     gap: 0;
   }
 }
+
+/* Emergency override: the one non-verdict use of a safety colour (with an
+ * icon and the word "emergency", never colour alone). */
+.button--emergency {
+  gap: var(--space-2);
+  background: var(--emergency);
+  border: 2px solid var(--emergency);
+  color: var(--on-emergency);
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+.button--emergency:hover {
+  background: var(--emergency);
+  filter: brightness(1.12);
+}
+.button__icon {
+  display: inline-grid;
+  place-items: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  font-size: 0.8rem;
+  font-weight: 800;
+}
+.override-action {
+  margin: var(--space-4) 0;
+}
+.override-dialog {
+  border: 2px solid var(--emergency);
+  border-top-width: 10px;
+}
+.override-dialog__title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--emergency);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.override-dialog__icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 50%;
+  background: var(--emergency);
+  color: var(--on-emergency);
+  font-weight: 800;
+}
+.override-dialog__intro {
+  font-weight: 600;
+  margin: var(--space-2) 0 var(--space-4);
+}
+.countdown p {
+  margin: var(--space-2) 0 0;
+}
+.countdown p:empty {
+  display: none;
+}
+.countdown__left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2);
+  font-size: 1.25rem;
+  font-weight: 800;
+  color: var(--emergency);
+  font-variant-numeric: tabular-nums;
+}
+.countdown__icon {
+  display: inline-grid;
+  place-items: center;
+  align-self: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 50%;
+  background: var(--emergency);
+  color: var(--on-emergency);
+  font-size: 0.9rem;
+}
+.countdown__ended,
+.countdown__stale {
+  font-weight: 600;
+}
+.emergency-badge {
+  display: inline-block;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius);
+  background: var(--emergency);
+  color: var(--on-emergency);
+  font-weight: 700;
+  white-space: nowrap;
+}
+.overrides__row--active td:first-child {
+  box-shadow: inset 6px 0 0 var(--emergency);
+}
+.overrides__reason {
+  min-width: 14rem;
+  overflow-wrap: anywhere;
+}
+
+/* Closed areas (map screen) */
+.areas {
+  margin-top: var(--space-8);
+  padding: var(--space-4);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.areas h2 {
+  font-size: 1.125rem;
+  margin: 0 0 var(--space-2);
+}
+.areas__list {
+  margin: var(--space-3) 0;
+  padding: 0;
+  list-style: none;
+}
+.areas__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--border);
+}
+.areas__item p {
+  margin: 0;
+}
+.areas__label {
+  font-weight: 600;
+}
+.areas__form {
+  max-width: 40rem;
+  margin-top: var(--space-4);
+}
+.areas__form h3 {
+  margin: 0;
+  font-size: 1rem;
+}

@@ -4,6 +4,7 @@ import { Navigate, Route, Routes, useLocation } from "react-router";
 import { useAuth } from "../api/auth";
 import { copy } from "../copy";
 import { MapScreen } from "../map/MapScreen";
+import { OverridesReport } from "../override/OverridesReport";
 import { PermitDetail } from "../permits/PermitDetail";
 import { PermitList } from "../permits/PermitList";
 import { SignIn } from "../screens/SignIn";
@@ -57,7 +58,7 @@ export function AppRoutes() {
         <Route path="permits" element={<PermitList />} />
         <Route path="permits/:permit" element={<PermitDetail />} />
         <Route path="check" element={<Placeholder title={copy.shell.check} />} />
-        <Route path="overrides" element={<Placeholder title={copy.shell.overrides} />} />
+        <Route path="overrides" element={<OverridesReport />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

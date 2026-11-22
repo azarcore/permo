@@ -11,6 +11,8 @@ import { useCatalog, useMembers, useModel, usePermit, type PermitView } from "..
 import { paths } from "../app/paths";
 import { copy, localName, stateName } from "../copy";
 import { useLive } from "../live/LiveProvider";
+import { Countdown } from "../override/Countdown";
+import { OverrideAction } from "../override/OverrideDialog";
 import { ActorName } from "../people/ActorName";
 import { Verdict } from "../verdict/Verdict";
 import { when } from "./format";
@@ -137,11 +139,11 @@ function PermitBody({
               <time dateTime={ov.expires_at}>{when(ov.expires_at)}</time>
             </Fact>
           </dl>
+          <Countdown expiresAt={ov.expires_at} current={current} />
           <p className="small">{copy.permits.overrideFrom(ov.from)}</p>
         </Section>
       )}
-      {/* Task 9: the emergency override action (when `can_override`) and the
-          live countdown to `override.expires_at` go here. */}
+      <OverrideAction permit={p} />
 
       {handover !== null && (
         <Section title={copy.permits.handoverTitle} id={ids("handover")}>

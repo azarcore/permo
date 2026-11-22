@@ -7,6 +7,7 @@ import { Component, lazy, Suspense, useMemo, useState, type ReactNode } from "re
 import { useParams, useSearchParams } from "react-router";
 
 import { userMessage } from "../api/client";
+import { AreaControls } from "../areas/AreaControls";
 import {
   NOW,
   useAreas,
@@ -221,6 +222,7 @@ export function MapScreen() {
           </div>
         </>
       )}
+      <AreaControls site={site} />
     </section>
   );
 }

@@ -1,20 +1,15 @@
 // The frame around every site screen: site name, section nav, live status
 // and the account menu.
 
-import { useQuery } from "@tanstack/react-query";
 import { Link, NavLink, Outlet, useParams } from "react-router";
 
 import { useAuth } from "../api/auth";
-import { api, apiPath, userMessage, type SiteView } from "../api/client";
-import { keys } from "../api/keys";
-import { useSites } from "../api/sites";
+import { userMessage } from "../api/client";
+import { isSafetyManager, useSite, useSites } from "../api/sites";
 import { copy } from "../copy";
 import { LiveIndicator, NotLiveBanner } from "../live/LiveIndicator";
 import { LiveProvider } from "../live/LiveProvider";
 import { paths } from "./paths";
-
-/** Roles that may read the overrides report (the server re-checks). */
-const OVERRIDE_READERS = ["site-admin", "area-authority"];
 
 function AccountMenu() {
   const { actor, signOut } = useAuth();
@@ -42,13 +37,10 @@ export function Shell() {
 }
 
 function SiteFrame({ site }: { site: string }) {
-  const siteQuery = useQuery({
-    queryKey: keys.site(site),
-    queryFn: ({ signal }) => api.get<SiteView>(apiPath`/api/sites/${site}`, { signal }),
-  });
+  const siteQuery = useSite(site);
   const sites = useSites();
-  const roles = siteQuery.data?.roles_of_caller ?? [];
-  const showOverrides = roles.some((r) => OVERRIDE_READERS.includes(r));
+  // The report's readers (the server re-checks; a 403 is shown).
+  const showOverrides = isSafetyManager(siteQuery.data?.roles_of_caller);
   const manySites = (sites.data?.length ?? 0) > 1;
 
   return (

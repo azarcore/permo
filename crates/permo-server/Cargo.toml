@@ -39,3 +39,4 @@ sqlx = { workspace = true }
 tokio = { workspace = true, features = ["time", "test-util"] }
 permo-mod-zones = { path = "../../modules/permo-mod-zones" }
 permo-pack = { path = "../permo-pack" }
+reqwest = { workspace = true }

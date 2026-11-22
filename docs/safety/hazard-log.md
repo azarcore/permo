@@ -13,11 +13,25 @@ where plan N is the implementation plan that delivers or will deliver the mitiga
 | H4 | Conflicting approvals both succeed | SR-PMT-002, SR-PMT-003 | mitigated (plan 1) |
 | H5 | Stale or expired controls and permits are trusted | SR-PMT-004, SR-ENG-010, Review Focus 5 (plan-mandated mapping). SR-PMT-004 covers only unconfirmed controls and SR-ENG-010 ended permit windows before a tick; further staleness evidence rests on the unnumbered tests `control_expiring_exactly_now_is_expired`, `window_end_expires_permit_but_keeps_activity`, `issue_and_resume_refused_after_window_end` | mitigated (plan 1) |
 | H6 | A change after approval goes unnoticed | SR-PMT-005, SR-PMT-006 | mitigated (plan 1) |
-| H7 | Clock skew across server instances | none yet | open (plan 3) |
+| H7 | Clock skew across server instances | none yet; plan 3a runs a single server instance per database (an advisory lock refuses a second one), so skew between instances cannot arise yet | open (plan 3b) |
 | H8 | Lost or tampered audit events | SR-AUD-001, SR-AUD-002, SR-AUD-003, SR-AUD-004, SR-AUD-005, SR-AUD-006, SR-AUD-007, SR-AUD-008, SR-AUD-009. Residual risk: (1) no external anchor: a database superuser can rewrite the whole chain consistently, or truncate the tail together with the `sites` head, without detection (planned: head-hash anchoring / exported checkpoints, plans 3 and 5); (2) replay is bound to the exact engine version: `SiteCreated` records `engine_version`, a log is replayed only by the engine version that wrote it (`replay_refuses_other_engine_version`), and an engine upgrade needs a migration or re-baseline of existing logs (plan 3). | mitigated (plan 2), residual risk open (plans 3, 5) |
 | H9 | Rules changed after the fact (pack files edited after publication) | `altered_pack_files_refused`, `publish_pack_idempotent_and_immutable` (permo-store), `pack_hash_mismatch_refused` (permo-events); unnumbered tests, see below | mitigated (plan 2) |
 | H10 | Roles asserted by the caller instead of derived from grants | `roles_come_from_grants_not_caller` (permo-events); unnumbered test, see below | mitigated (plan 2) |
 | H11 | Caller-supplied command time: one command far in the future would make every later command `TimeWentBackwards` and freeze the site | The service rejects a command time more than 5 minutes ahead of the server clock (`FutureTime`), without an event; backdating below the last command time is already rejected (`future_command_time_rejected` (permo-service), `command_time_cannot_go_backwards` (permo-events); unnumbered tests). Skew between server instances stays H7. | mitigated (plan 2) |
+| H12 | Server process crash loses state (a panicking site actor drops or doubles commands) | SR-SRV-002; the restart reopens the site from the event log, and SR-SRV-001 shows a full server restart keeps a system suspension | mitigated (plan 3a) |
+| H13 | Impersonation via request body (a client names another actor, roles or a time) or via a stale credential | SR-SRV-003, SR-SRV-004 | mitigated (plan 3a) |
+| H14 | Silent missed live updates (a subscriber shows a stale, safe-looking picture) | SR-SRV-005; SR-SRV-001 shows a suspension reaching a live subscriber | mitigated (plan 3a) |
+
+## Residual risks (server)
+
+- Single instance only until plan 3b: the server takes a PostgreSQL advisory lock and a
+  second instance against the same database is refused; there is no failover.
+- Revoking a role does not end a live stream that is already open: membership is checked
+  when the stream is opened, so a revoked actor keeps receiving events until it reconnects.
+- Loss of the advisory lock's database session is not detected: if the connection holding
+  the lock drops, the lock is released while the server keeps running, and a second
+  instance could then start and run actors for the same sites (appends stay serialised by
+  the per-site sequence check, so the log is not forked, but the two instances contend).
 
 ## Personal data in events
 

@@ -1038,9 +1038,13 @@ dependencies = [
  "permo-mod-zones",
  "permo-pack",
  "permo-runtime",
+ "permo-service",
  "permo-spatial",
+ "permo-store",
  "serde",
+ "sqlx",
  "thiserror",
+ "tokio",
  "toml",
 ]
 

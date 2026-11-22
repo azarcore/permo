@@ -1,0 +1,146 @@
+//! Store-backed commands (database, packs, sites, events, actors). Every
+//! function takes an open `Store` and returns the text to print.
+
+use std::fmt::Write as _;
+use std::path::Path;
+use std::sync::Arc;
+
+use anyhow::{Context, Result, anyhow};
+use chrono::SecondsFormat;
+use permo_core::{ActorId, Clock, SiteId};
+use permo_pack::read_pack_sources;
+use permo_service::SiteService;
+use permo_store::Store;
+
+/// A usage error (exit code 2).
+#[derive(Debug, thiserror::Error)]
+pub enum UsageError {
+    #[error("no database URL: pass --database-url or set PERMO_DATABASE_URL")]
+    MissingDatabaseUrl,
+}
+
+impl UsageError {
+    pub fn exit_code(&self) -> u8 {
+        2
+    }
+}
+
+/// The database URL from `--database-url`, else from the environment value.
+pub fn database_url(arg: Option<&str>, env: Option<&str>) -> Result<String, UsageError> {
+    arg.or(env)
+        .filter(|u| !u.is_empty())
+        .map(str::to_string)
+        .ok_or(UsageError::MissingDatabaseUrl)
+}
+
+pub async fn db_migrate(store: &Store) -> Result<String> {
+    store.migrate().await?;
+    Ok("migrated".to_string())
+}
+
+/// Publishes the pack in `dir`; prints `<id>@<version> <content_hash>`.
+pub async fn pack_publish(store: &Store, clock: &dyn Clock, dir: &Path) -> Result<String> {
+    let sources =
+        read_pack_sources(dir).with_context(|| format!("reading pack {}", dir.display()))?;
+    let pin = store.publish_pack(&sources, clock.now()).await?;
+    Ok(format!("{}@{} {}", pin.id, pin.version, pin.content_hash))
+}
+
+/// Creates a site; `packs` are `<ID>@<VERSION>` specs resolved to their
+/// published pins.
+pub async fn site_create(
+    store: &Store,
+    clock: Arc<dyn Clock>,
+    site: &str,
+    site_file: &Path,
+    vocabulary: &Path,
+    packs: &[String],
+    admins: &[String],
+) -> Result<String> {
+    let site_model = std::fs::read_to_string(site_file)
+        .with_context(|| format!("reading {}", site_file.display()))?;
+    let vocab = std::fs::read_to_string(vocabulary)
+        .with_context(|| format!("reading {}", vocabulary.display()))?;
+    let mut pins = Vec::new();
+    for spec in packs {
+        let (id, version) = spec
+            .split_once('@')
+            .ok_or_else(|| anyhow!("pack `{spec}` must be <ID>@<VERSION>"))?;
+        pins.push(store.pack_pin(id, version).await?);
+    }
+    let admins: Vec<ActorId> = admins.iter().map(ActorId::new).collect();
+    let n = pins.len();
+    SiteService::create(
+        store.clone(),
+        clock,
+        SiteId::new(site),
+        site_model,
+        vocab,
+        pins,
+        admins,
+    )
+    .await?;
+    Ok(format!("created {site} with {n} packs"))
+}
+
+/// Verifies the hash chain; failure carries the `ChainError` (with its
+/// variant name).
+pub async fn events_verify(store: &Store, site: &str) -> Result<String> {
+    let report = store
+        .verify_chain(&SiteId::new(site))
+        .await
+        .map_err(|e| anyhow!("chain verification failed: {e} ({e:?})"))?;
+    Ok(format!(
+        "ok: {} events, head {} {}",
+        report.events, report.head_seq, report.head_hash
+    ))
+}
+
+/// Verifies then replays the site; failure carries the error with its
+/// variant name.
+pub async fn events_replay(store: &Store, clock: Arc<dyn Clock>, site: &str) -> Result<String> {
+    let svc = SiteService::open(store.clone(), clock, SiteId::new(site))
+        .await
+        .map_err(|e| anyhow!("replay failed: {e} ({e:?})"))?;
+    let state = svc.state();
+    let permits = state.runtime.permits.permits().count();
+    Ok(format!(
+        "ok: {} events replayed, {permits} permits",
+        state.seq
+    ))
+}
+
+/// One line per event from `from` (default 1): `seq kind recorded_at hash[..12]`.
+pub async fn events_show(store: &Store, site: &str, from: Option<i64>) -> Result<String> {
+    let site_id = SiteId::new(site);
+    let events = store.read_events(&site_id).await?;
+    let from = from.unwrap_or(1);
+    let mut out = String::new();
+    for e in events.iter().filter(|e| e.seq >= from) {
+        let short = e.hash.get(..12).unwrap_or(&e.hash);
+        writeln!(
+            out,
+            "{} {} {} {}",
+            e.seq,
+            e.kind,
+            e.recorded_at.to_rfc3339_opts(SecondsFormat::Micros, true),
+            short
+        )?;
+    }
+    Ok(out.trim_end().to_string())
+}
+
+pub async fn actor_create(
+    store: &Store,
+    clock: &dyn Clock,
+    name: Option<&str>,
+    contact: Option<&str>,
+) -> Result<String> {
+    let id = store.create_actor(name, contact, clock.now()).await?;
+    Ok(id.as_str().to_string())
+}
+
+pub async fn actor_erase(store: &Store, clock: &dyn Clock, id: &str) -> Result<String> {
+    store.erase_actor(&ActorId::new(id), clock.now()).await?;
+    Ok(format!("erased {id}"))
+}

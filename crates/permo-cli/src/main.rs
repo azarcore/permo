@@ -2,15 +2,22 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use permo_cli::scenario::run_scenario;
+use permo_cli::store_cmd::{self, UsageError};
+use permo_core::{Clock, SystemClock};
 use permo_pack::{PackSet, load_pack, load_vocabulary};
+use permo_store::Store;
 
 #[derive(Parser)]
 #[command(name = "permo", about = "Permo permit-to-work engine tools")]
 struct Cli {
+    /// PostgreSQL URL for the store commands (default: env PERMO_DATABASE_URL).
+    #[arg(long, global = true)]
+    database_url: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -27,6 +34,85 @@ enum Command {
         #[command(subcommand)]
         command: ScenarioCommand,
     },
+    /// Database tools.
+    Db {
+        #[command(subcommand)]
+        command: DbCommand,
+    },
+    /// Site tools.
+    Site {
+        #[command(subcommand)]
+        command: SiteCommand,
+    },
+    /// Event log tools.
+    Events {
+        #[command(subcommand)]
+        command: EventsCommand,
+    },
+    /// Actor tools.
+    Actor {
+        #[command(subcommand)]
+        command: ActorCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum DbCommand {
+    /// Applies the embedded migrations.
+    Migrate,
+}
+
+#[derive(Subcommand)]
+enum SiteCommand {
+    /// Creates a site from a site model, vocabulary and published packs.
+    Create {
+        #[arg(long)]
+        site: String,
+        #[arg(long)]
+        site_file: PathBuf,
+        #[arg(long)]
+        vocabulary: PathBuf,
+        /// Published pack as `<ID>@<VERSION>` (repeatable).
+        #[arg(long = "pack")]
+        packs: Vec<String>,
+        /// Admin actor id (repeatable).
+        #[arg(long = "admin")]
+        admins: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum EventsCommand {
+    /// Verifies a site's hash chain.
+    Verify {
+        #[arg(long)]
+        site: String,
+    },
+    /// Verifies and replays a site's events.
+    Replay {
+        #[arg(long)]
+        site: String,
+    },
+    /// Lists a site's events.
+    Show {
+        #[arg(long)]
+        site: String,
+        #[arg(long)]
+        from: Option<i64>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ActorCommand {
+    /// Registers an actor and prints its id.
+    Create {
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        contact: Option<String>,
+    },
+    /// Erases an actor's personal data.
+    Erase { id: String },
 }
 
 #[derive(Subcommand)]
@@ -38,6 +124,8 @@ enum PackCommand {
         #[arg(long, default_value = "packs/_vocabulary/hazards.toml")]
         vocabulary: PathBuf,
     },
+    /// Publishes a pack directory to the database; prints `<id>@<version> <hash>`.
+    Publish { dir: PathBuf },
 }
 
 #[derive(Subcommand)]
@@ -100,24 +188,106 @@ fn scenario_run(files: &[PathBuf]) -> bool {
     ok
 }
 
-fn run(cli: Cli) -> Result<bool> {
+/// Outcome of a command: prints and exit code.
+enum Done {
+    Ok,
+    Failed,
+}
+
+/// Runs a store subcommand on a fresh tokio runtime; prints its output.
+fn run_store(cli: Cli) -> Result<Done> {
+    let env_url = std::env::var("PERMO_DATABASE_URL").ok();
+    let url = store_cmd::database_url(cli.database_url.as_deref(), env_url.as_deref())?;
+    let rt = tokio::runtime::Runtime::new()?;
+    let out = rt.block_on(async {
+        let store = Store::connect(&url).await?;
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        match cli.command {
+            Command::Db {
+                command: DbCommand::Migrate,
+            } => store_cmd::db_migrate(&store).await,
+            Command::Pack {
+                command: PackCommand::Publish { dir },
+            } => store_cmd::pack_publish(&store, clock.as_ref(), &dir).await,
+            Command::Site {
+                command:
+                    SiteCommand::Create {
+                        site,
+                        site_file,
+                        vocabulary,
+                        packs,
+                        admins,
+                    },
+            } => {
+                store_cmd::site_create(
+                    &store,
+                    clock,
+                    &site,
+                    &site_file,
+                    &vocabulary,
+                    &packs,
+                    &admins,
+                )
+                .await
+            }
+            Command::Events {
+                command: EventsCommand::Verify { site },
+            } => store_cmd::events_verify(&store, &site).await,
+            Command::Events {
+                command: EventsCommand::Replay { site },
+            } => store_cmd::events_replay(&store, clock, &site).await,
+            Command::Events {
+                command: EventsCommand::Show { site, from },
+            } => store_cmd::events_show(&store, &site, from).await,
+            Command::Actor {
+                command: ActorCommand::Create { name, contact },
+            } => {
+                store_cmd::actor_create(&store, clock.as_ref(), name.as_deref(), contact.as_deref())
+                    .await
+            }
+            Command::Actor {
+                command: ActorCommand::Erase { id },
+            } => store_cmd::actor_erase(&store, clock.as_ref(), &id).await,
+            _ => Err(anyhow::anyhow!("not a store command")),
+        }
+    });
+    match out {
+        Ok(text) => {
+            if !text.is_empty() {
+                println!("{text}");
+            }
+            Ok(Done::Ok)
+        }
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            Ok(Done::Failed)
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<Done> {
+    let ok = |b: bool| if b { Done::Ok } else { Done::Failed };
     match cli.command {
         Command::Pack {
             command: PackCommand::Validate { dirs, vocabulary },
-        } => pack_validate(&dirs, &vocabulary),
+        } => pack_validate(&dirs, &vocabulary).map(ok),
         Command::Scenario {
             command: ScenarioCommand::Run { files },
-        } => Ok(scenario_run(&files)),
+        } => Ok(ok(scenario_run(&files))),
+        _ => run_store(cli),
     }
 }
 
 fn main() -> ExitCode {
     match run(Cli::parse()) {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
+        Ok(Done::Ok) => ExitCode::SUCCESS,
+        Ok(Done::Failed) => ExitCode::FAILURE,
         Err(e) => {
             eprintln!("error: {e:#}");
-            ExitCode::FAILURE
+            match e.downcast_ref::<UsageError>() {
+                Some(u) => ExitCode::from(u.exit_code()),
+                None => ExitCode::FAILURE,
+            }
         }
     }
 }

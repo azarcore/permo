@@ -69,6 +69,27 @@ impl Store {
         Ok(pin)
     }
 
+    /// The pin (with the stored content hash) of a published `id@version`;
+    /// unknown → `PackNotFound`.
+    pub async fn pack_pin(&self, id: &str, version: &str) -> Result<PackPin, StoreError> {
+        let row = sqlx::query(
+            "SELECT content_hash FROM pack_versions WHERE pack_id = $1 AND version = $2",
+        )
+        .bind(id)
+        .bind(version)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| StoreError::PackNotFound {
+            id: id.to_string(),
+            version: version.to_string(),
+        })?;
+        Ok(PackPin {
+            id: id.to_string(),
+            version: version.to_string(),
+            content_hash: row.try_get("content_hash")?,
+        })
+    }
+
     /// The stored sources of `pin`. Their recomputed `content_hash` must
     /// equal both `pin.content_hash` and the stored hash, otherwise
     /// `PackHashMismatch` (altered rows are never handed out).

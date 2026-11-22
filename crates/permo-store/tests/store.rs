@@ -407,3 +407,14 @@ async fn publish_pack_uses_injected_clock(pool: PgPool) {
         .unwrap();
     assert_eq!(published, truncate_micros(at(8, 0)));
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn pack_pin_looks_up_published_hash(pool: PgPool) {
+    let store = Store::from_pool(pool);
+    let pin = store.publish_pack(&facility(), at(8, 0)).await.unwrap();
+    assert_eq!(store.pack_pin(&pin.id, &pin.version).await.unwrap(), pin);
+    assert!(matches!(
+        store.pack_pin(&pin.id, "99.0.0").await,
+        Err(StoreError::PackNotFound { .. })
+    ));
+}

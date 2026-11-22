@@ -28,6 +28,8 @@ permo-spatial = { path = "../permo-spatial" }
 permo-pack = { path = "../permo-pack" }
 permo-runtime = { path = "../permo-runtime" }
 permo-events = { path = "../permo-events" }
+permo-store = { path = "../permo-store" }
+permo-service = { path = "../permo-service" }
 permo-mod-zones = { path = "../../modules/permo-mod-zones" }
 permo-mod-permits = { path = "../../modules/permo-mod-permits" }
 chrono = { workspace = true }
@@ -36,3 +38,7 @@ toml = { workspace = true }
 thiserror = { workspace = true }
 clap = { workspace = true }
 anyhow = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+sqlx = { workspace = true }

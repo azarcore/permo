@@ -563,9 +563,121 @@ fn recheck_all_covers_every_gated_sorted_and_sees_neighbours() {
     assert_eq!(
         got,
         vec![
+            ("g0".to_string(), Verdict::Red),
             ("g1".to_string(), Verdict::Red),
             ("g1b".to_string(), Verdict::Red),
             ("g2".to_string(), Verdict::Red),
         ]
     );
+    // A gated activity without a work type cannot be checked: Red, not skipped.
+    assert_eq!(out[0].decision.reasons.len(), 1);
+    assert_eq!(out[0].decision.reasons[0].code, ReasonCode::InvalidInput);
+}
+
+fn at_min(h: i64, m: i64) -> Timestamp {
+    ts(h) + chrono::Duration::minutes(m)
+}
+
+#[test]
+fn sr_eng_010_ended_gated_activity_blocks_until_removed() {
+    let mut s = site();
+    // A gated (permit) activity over [0h, 2h); nobody has run an expiry tick.
+    let mut g = gated("permit", 0.0);
+    g.window = window(0, 2);
+    s.add_activity(g).unwrap();
+    // A plain (non-gated) activity that ended is not extended.
+    let mut plain = activity("plain", 50.0, window(0, 2), &[]);
+    plain.window = window(0, 2);
+    s.add_activity(plain).unwrap();
+
+    let engine = Engine::new(vec![Box::new(RedOnCandidate)]).unwrap();
+    let later = TimeWindow::new(at_min(2, 5), Some(ts(3))).unwrap();
+    let req = |x: f64| CheckRequest {
+        work_type: WorkTypeId::new("mini/a"),
+        volume: cube(x),
+        window: later,
+        exclude: None,
+    };
+    // Before the window ends the future request does not overlap it.
+    assert_eq!(engine.check(&s, &req(0.0), ts(1)).verdict, Verdict::Green);
+    // After it ends, the permit keeps blocking its area.
+    let d = engine.check(&s, &req(0.0), at_min(2, 5));
+    assert!(d.verdict.is_red(), "{d:?}");
+    assert_eq!(
+        engine.check(&s, &req(50.0), at_min(2, 5)).verdict,
+        Verdict::Green
+    );
+
+    // Re-checks use the same rule: a later gated neighbour sees the ended one.
+    let mut next = gated("next", 0.5);
+    next.window = later;
+    s.add_activity(next).unwrap();
+    let out = engine.recheck_all(&s, at_min(2, 5));
+    let got: Vec<_> = out
+        .iter()
+        .map(|o| (o.activity.to_string(), o.decision.verdict.is_red()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![("next".to_string(), true), ("permit".to_string(), true)]
+    );
+}
+
+/// A constraint whose `id()` panics.
+struct PanickingId;
+impl Constraint for PanickingId {
+    fn id(&self) -> &str {
+        panic!("intentional test panic in id")
+    }
+    fn evaluate(&self, _ctx: &EvalContext<'_>) -> Result<ConstraintResult, ConstraintError> {
+        Ok(ConstraintResult {
+            verdict: Verdict::Green,
+            reasons: vec![],
+        })
+    }
+}
+
+#[test]
+fn constraint_id_panic_is_red() {
+    let engine = Engine::new(vec![fixed("ok", Verdict::Green), Box::new(PanickingId)]).unwrap();
+    let d = engine.check(&site(), &request("mini/a", 0.0), ts(0));
+    assert!(d.verdict.is_red(), "{d:?}");
+    assert_eq!(
+        d.reasons.last().unwrap().code,
+        ReasonCode::ConstraintFailure {
+            constraint: "unknown-constraint".into()
+        }
+    );
+}
+
+#[test]
+fn sr_cnf_006_site_rejects_unknown_work_type_and_sensitivity() {
+    let mut s = site();
+    let mut unknown = gated("u", 0.0);
+    unknown.work_type = Some(WorkTypeId::new("no-such-pack/thing"));
+    assert!(matches!(
+        s.add_activity(unknown),
+        Err(SiteError::UnknownWorkType(w)) if w == WorkTypeId::new("no-such-pack/thing")
+    ));
+    let mut same_prefix = gated("u2", 0.0);
+    same_prefix.work_type = Some(WorkTypeId::new("mini/zzz"));
+    assert!(matches!(
+        s.add_activity(same_prefix),
+        Err(SiteError::UnknownWorkType(_))
+    ));
+    // `nope` has no hazard definition in the pack set.
+    let mut sensitive = activity("v", 0.0, window(0, 4), &[]);
+    sensitive.sensitive_to = tags(&["x-hazard", "nope"]);
+    assert!(matches!(
+        s.add_activity(sensitive),
+        Err(SiteError::UnknownHazard(t)) if t == HazardTag::new("nope")
+    ));
+    for id in ["u", "u2", "v"] {
+        assert!(s.activity(&ActivityId::new(id)).is_none());
+    }
+    // Known work type and defined sensitivities are accepted.
+    let mut ok = activity("w", 0.0, window(0, 4), &[]);
+    ok.work_type = Some(WorkTypeId::new("mini/b"));
+    ok.sensitive_to = tags(&["x-hazard"]);
+    s.add_activity(ok).unwrap();
 }

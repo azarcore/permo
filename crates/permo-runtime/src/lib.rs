@@ -19,6 +19,7 @@ use permo_engine::{CheckRequest, Engine, EngineError, RecheckOutcome, Site, Site
 use permo_mod_conflicts::ConflictsModule;
 use permo_mod_permits::{
     ActorContext, PermitBook, PermitError, PermitState, PermitsModule, Transition,
+    permit_activity_id,
 };
 use permo_mod_zones::{SiteModel, ZonesModule, closure_activity};
 use permo_module::{Module, ModuleRegistry, RegistryError};
@@ -114,7 +115,7 @@ impl SiteRuntime {
         let bounds = self
             .site
             .activity(id)
-            .filter(|a| a.activity.source == ModuleId::new("zones"))
+            .filter(|a| a.activity.source == ModuleId::new(permo_mod_zones::MODULE_ID))
             .ok_or_else(|| RuntimeError::UnknownArea(id.clone()))?
             .reach_bounds;
         self.site.remove_activity(id);
@@ -141,27 +142,25 @@ impl SiteRuntime {
         t: Transition,
         now: Timestamp,
     ) -> Result<PermitState, RuntimeError> {
-        let activity = ActivityId::new(format!("permit:{id}"));
-        let removes = matches!(
-            t,
-            Transition::Close | Transition::Cancel | Transition::Reject
-        );
-        let approves = matches!(t, Transition::Approve);
-        let before = if removes {
-            self.site.activity(&activity).map(|a| a.reach_bounds)
-        } else {
-            None
-        };
+        let activity = permit_activity_id(id);
+        let before = self.site.activity(&activity).cloned();
         let state = self
             .permits
             .transition(&mut self.site, &self.engine, actor, id, t, now)?;
-        let bounds = if approves {
-            self.site.activity(&activity).map(|a| a.reach_bounds)
-        } else {
-            before
-        };
-        if let Some(bounds) = bounds {
-            self.recheck_over(&bounds, now);
+        // Any transition that adds, removes or replaces the permit's activity
+        // re-checks the neighbours over the old and new reach (spec §15.4).
+        let after = self.site.activity(&activity);
+        if before.as_ref() != after {
+            let bounds = match (
+                before.map(|a| a.reach_bounds),
+                after.map(|a| a.reach_bounds),
+            ) {
+                (Some(b), Some(a)) => Some(b.union(&a)),
+                (b, a) => b.or(a),
+            };
+            if let Some(bounds) = bounds {
+                self.recheck_over(&bounds, now);
+            }
         }
         Ok(state)
     }
@@ -505,6 +504,96 @@ mod tests {
         assert_eq!(
             rt.permits.get(&pid("gas")).unwrap().state,
             PermitState::Approved { blocked: false }
+        );
+    }
+
+    fn office(rt: &SiteRuntime) -> Shape {
+        rt.model
+            .space_shape(&SpaceId::new("L2-office"))
+            .unwrap()
+            .clone()
+    }
+
+    #[test]
+    fn sr_pmt_006_complete_rechecks_neighbours() {
+        let mut rt = runtime();
+        let (alice, bob, ivan) = (
+            actor("alice", "requester"),
+            actor("bob", "area-authority"),
+            actor("ivan", "issuer"),
+        );
+        let room = office(&rt);
+        rt.permit_create(
+            pid("hot"),
+            "facility-maintenance/hot-work",
+            ActorId::new("alice"),
+            room.clone(),
+            win(8, 10),
+        )
+        .unwrap();
+        rt.permit_create(
+            pid("gas"),
+            "facility-maintenance/gas-line-work",
+            ActorId::new("alice"),
+            room,
+            win(10, 12),
+        )
+        .unwrap();
+        for id in ["hot", "gas"] {
+            rt.permit_transition(&alice, &pid(id), Transition::Request, at(7, 0))
+                .unwrap();
+            rt.permit_transition(&bob, &pid(id), Transition::Approve, at(7, 30))
+                .unwrap();
+            rt.permit_transition(&ivan, &pid(id), Transition::Issue, at(8, 0))
+                .unwrap();
+        }
+        let gas = |rt: &SiteRuntime| rt.permits.get(&pid("gas")).unwrap().state.clone();
+        assert_eq!(gas(&rt), PermitState::Active);
+        // Completing early makes the hot work open-ended: it now overlaps the
+        // gas work, which must be re-checked at once (no tick in between).
+        rt.permit_transition(&alice, &pid("hot"), Transition::Complete, at(9, 0))
+            .unwrap();
+        let PermitState::Suspended { by_system, .. } = gas(&rt) else {
+            panic!("expected Suspended, got {:?}", gas(&rt));
+        };
+        assert!(by_system);
+    }
+
+    #[test]
+    fn ended_permit_blocks_before_any_tick() {
+        let mut rt = runtime();
+        let (alice, bob, ivan) = (
+            actor("alice", "requester"),
+            actor("bob", "area-authority"),
+            actor("ivan", "issuer"),
+        );
+        rt.permit_create(
+            pid("gas"),
+            "facility-maintenance/gas-line-work",
+            ActorId::new("alice"),
+            office(&rt),
+            win(8, 10),
+        )
+        .unwrap();
+        rt.permit_transition(&alice, &pid("gas"), Transition::Request, at(7, 0))
+            .unwrap();
+        rt.permit_transition(&bob, &pid("gas"), Transition::Approve, at(7, 30))
+            .unwrap();
+        rt.permit_transition(&ivan, &pid("gas"), Transition::Issue, at(8, 0))
+            .unwrap();
+        // No tick: at 10:05 the permit is still Active in the book, but its
+        // area must not read green.
+        let later = TimeWindow::new(at(10, 5), Some(at(11, 0))).unwrap();
+        let d = rt.check(
+            &WorkTypeId::new("facility-maintenance/hot-work"),
+            office(&rt),
+            later,
+            at(10, 5),
+        );
+        assert!(d.verdict.is_red(), "{d:?}");
+        assert_eq!(
+            rt.permits.get(&pid("gas")).unwrap().state,
+            PermitState::Active
         );
     }
 }

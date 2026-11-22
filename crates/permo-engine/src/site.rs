@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use permo_core::{ActivityId, HazardTag, SiteId, TimeWindow};
+use permo_core::{ActivityId, HazardTag, SiteId, TimeWindow, WorkTypeId};
 use permo_pack::PackSet;
 use permo_spatial::{GeometryError, LevelTable, SpatialIndex};
 
@@ -17,6 +17,8 @@ pub enum SiteError {
     InvalidWindow,
     #[error("no hazard definition for {0}")]
     UnknownHazard(HazardTag),
+    #[error("unknown work type {0}")]
+    UnknownWorkType(WorkTypeId),
 }
 
 /// All activities on one site, with their effect volumes and a spatial index
@@ -55,14 +57,28 @@ impl Site {
         self.activities.values()
     }
 
-    /// Validates the volume and window, computes effects and reach bounds,
-    /// and indexes the activity. Nothing changes on error.
+    /// Validates the volume, window, work type (must be defined by a loaded
+    /// pack) and hazard tags (every created and sensitive tag needs a hazard
+    /// definition), computes effects and reach bounds, and indexes the
+    /// activity. Nothing changes on error.
     pub fn add_activity(&mut self, a: Activity) -> Result<(), SiteError> {
         if self.activities.contains_key(&a.id) {
             return Err(SiteError::DuplicateActivity(a.id));
         }
         a.volume.validate().map_err(SiteError::InvalidGeometry)?;
         TimeWindow::new(a.window.start, a.window.end).map_err(|_| SiteError::InvalidWindow)?;
+        if let Some(wt) = &a.work_type
+            && self.packs.work_type(wt).is_none()
+        {
+            return Err(SiteError::UnknownWorkType(wt.clone()));
+        }
+        if let Some(tag) = a
+            .sensitive_to
+            .iter()
+            .find(|t| self.packs.hazard(t).is_none())
+        {
+            return Err(SiteError::UnknownHazard(tag.clone()));
+        }
         let effects =
             effect_volumes(&a.volume, &a.creates, &self.packs, &self.levels).map_err(|_| {
                 let missing = a.creates.iter().find(|t| self.packs.hazard(t).is_none());

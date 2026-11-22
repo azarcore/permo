@@ -27,8 +27,8 @@ fn all_shipped_scenarios_pass() {
     files.sort();
     assert_eq!(
         files.len(),
-        7,
-        "expected seven passing scenarios: {files:?}"
+        8,
+        "expected eight passing scenarios: {files:?}"
     );
     for f in files {
         let report = run_scenario(&f).unwrap_or_else(|e| panic!("{}: {e}", f.display()));

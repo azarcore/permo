@@ -7,7 +7,7 @@ use permo_core::{
 use permo_spatial::Aabb;
 
 use crate::effects::{effect_volumes, reach_bounds};
-use crate::{CheckRequest, Constraint, EvalContext, IndexedActivity, Site};
+use crate::{Activity, CheckRequest, Constraint, EvalContext, IndexedActivity, Site};
 
 /// Result of re-checking one gated activity.
 #[derive(Clone, Debug, PartialEq)]
@@ -17,6 +17,22 @@ pub struct RecheckOutcome {
 }
 
 const ENGINE: &str = "engine";
+/// Constraint id reported when a constraint's own `id()` panics.
+const UNKNOWN_CONSTRAINT: &str = "unknown-constraint";
+
+/// The window an activity occupies as seen at `now`. A gated (permit)
+/// activity whose window has ended keeps blocking, open-ended, until it is
+/// removed (spec §7.5): expiry must not depend on a tick having run.
+fn effective_window(a: &Activity, now: Timestamp) -> TimeWindow {
+    if a.gated && a.window.has_ended_at(now) {
+        TimeWindow {
+            start: a.window.start,
+            end: None,
+        }
+    } else {
+        a.window
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum EngineError {
@@ -90,7 +106,7 @@ impl Engine {
                     format!("site index references missing activity {id}"),
                 );
             };
-            if c.activity.window.overlaps(&req.window) {
+            if effective_window(&c.activity, now).overlaps(&req.window) {
                 candidates.push(c);
             }
         }
@@ -108,8 +124,11 @@ impl Engine {
         let mut verdict = Verdict::Green;
         let mut reasons = Vec::new();
         for c in &self.constraints {
-            let id = c.id();
-            let outcome = catch_unwind(AssertUnwindSafe(|| c.evaluate(&ctx)));
+            let (id, outcome) = match catch_unwind(AssertUnwindSafe(|| c.id().to_string())) {
+                Ok(id) => (id, catch_unwind(AssertUnwindSafe(|| c.evaluate(&ctx)))),
+                // A constraint that cannot even name itself is broken: Red.
+                Err(_) => (UNKNOWN_CONSTRAINT.to_string(), Err(Box::new(()) as _)),
+            };
             let failure = match outcome {
                 Ok(Ok(result)) => {
                     verdict = verdict.join(result.verdict);
@@ -121,9 +140,7 @@ impl Engine {
             };
             verdict = Verdict::Red;
             reasons.push(engine_reason(
-                ReasonCode::ConstraintFailure {
-                    constraint: id.to_string(),
-                },
+                ReasonCode::ConstraintFailure { constraint: id },
                 failure,
             ));
         }
@@ -165,18 +182,31 @@ impl Engine {
         site.activities
             .values()
             .filter(|a| a.activity.gated && select(a))
-            .filter_map(|a| {
-                let work_type = a.activity.work_type.clone()?;
-                let req = CheckRequest {
-                    work_type,
-                    volume: a.activity.volume.clone(),
-                    window: a.activity.window,
-                    exclude: Some(a.activity.id.clone()),
+            .map(|a| {
+                let decision = match &a.activity.work_type {
+                    Some(work_type) => {
+                        let req = CheckRequest {
+                            work_type: work_type.clone(),
+                            volume: a.activity.volume.clone(),
+                            window: effective_window(&a.activity, now),
+                            exclude: Some(a.activity.id.clone()),
+                        };
+                        self.check(site, &req, now)
+                    }
+                    // A gated activity must be checkable; never skip it.
+                    None => Decision::red(
+                        engine_reason(
+                            ReasonCode::InvalidInput,
+                            format!("gated activity {} has no work type", a.activity.id),
+                        ),
+                        now,
+                        site.packs.refs(),
+                    ),
                 };
-                Some(RecheckOutcome {
+                RecheckOutcome {
                     activity: a.activity.id.clone(),
-                    decision: self.check(site, &req, now),
-                })
+                    decision,
+                }
             })
             .collect()
     }

@@ -1,0 +1,122 @@
+# Spec §15.4: completing a permit keeps its activity open-ended until close,
+# which is a change after approval: neighbours are re-checked at once. Hot work
+# finishing early (still awaiting close) now overlaps the gas-line work booked
+# after it, so the gas permit is suspended by the system without waiting for a
+# tick.
+[scenario]
+name = "completing a permit re-checks its neighbours"
+site = "sites/demo-building.toml"
+packs = ["../packs/facility-maintenance"]
+vocabulary = "../packs/_vocabulary/hazards.toml"
+start = "2026-11-23T07:00:00Z"
+
+[[actor]]
+id = "alice"
+roles = ["requester"]
+
+[[actor]]
+id = "bob"
+roles = ["area-authority"]
+
+[[actor]]
+id = "ivan"
+roles = ["issuer"]
+
+[[step]]
+action = "create_permit"
+permit = "HOT"
+permit_type = "facility-maintenance/hot-work"
+holder = "alice"
+space = "L2-office"
+from = "2026-11-23T08:00:00Z"
+to = "2026-11-23T10:00:00Z"
+
+[[step]]
+action = "create_permit"
+permit = "GAS"
+permit_type = "facility-maintenance/gas-line-work"
+holder = "alice"
+space = "L2-office"
+from = "2026-11-23T10:00:00Z"
+to = "2026-11-23T12:00:00Z"
+
+[[step]]
+action = "transition"
+permit = "HOT"
+transition = "request"
+actor = "alice"
+
+[[step]]
+action = "transition"
+permit = "HOT"
+transition = "approve"
+actor = "bob"
+expect = "approved"
+
+[[step]]
+action = "transition"
+permit = "GAS"
+transition = "request"
+actor = "alice"
+
+# The windows are back to back, so both can be approved.
+[[step]]
+action = "transition"
+permit = "GAS"
+transition = "approve"
+actor = "bob"
+expect = "approved"
+
+[[step]]
+at = "2026-11-23T08:00:00Z"
+action = "transition"
+permit = "HOT"
+transition = "issue"
+actor = "ivan"
+expect = "active"
+
+[[step]]
+action = "transition"
+permit = "GAS"
+transition = "issue"
+actor = "ivan"
+expect = "active"
+
+[[step]]
+at = "2026-11-23T09:00:00Z"
+action = "transition"
+permit = "HOT"
+transition = "complete"
+actor = "alice"
+expect = "awaiting_close"
+
+# No tick has run since 09:00: the completion itself triggered the re-check.
+[[step]]
+action = "expect_state"
+permit = "GAS"
+state = "suspended_system"
+expect_reason = "hazard:ignition"
+
+[[step]]
+action = "check"
+work_type = "facility-maintenance/gas-line-work"
+space = "L2-office"
+from = "2026-11-23T10:00:00Z"
+to = "2026-11-23T11:00:00Z"
+expect = "red"
+
+[[step]]
+at = "2026-11-23T09:30:00Z"
+action = "transition"
+permit = "HOT"
+transition = "close"
+actor = "bob"
+expect = "closed"
+
+# Positive control: once the hot work is closed the gas work can resume.
+[[step]]
+action = "transition"
+permit = "GAS"
+transition = "resume"
+actor = "ivan"
+expect = "active"

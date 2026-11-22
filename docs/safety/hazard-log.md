@@ -23,16 +23,22 @@ where plan N is the implementation plan that delivers or will deliver the mitiga
 | H14 | Silent missed live updates (a subscriber shows a stale, safe-looking picture) | SR-SRV-005; SR-SRV-001 shows a suspension reaching a live subscriber; SR-SRV-006: events recorded by an ambiguous append are published after the reload; a quarantined site ends open streams with an explicit `unavailable` event (`quarantine_ends_open_streams`) | mitigated (plan 3a) |
 | H15 | The server is made unavailable, or cannot be stopped, by stalled or numerous clients | SR-SRV-008 (shutdown grace deadline; 10 s header-read timeout, `stalled_header_is_disconnected`); a server-wide concurrency limit (`max_concurrent_requests`, `timeouts_and_concurrency_limit`); live streams capped separately so they cannot starve commands (`max_streams`, SR-SRV-012 `sr_srv_012_streams_cannot_starve_commands`) | mitigated (plan 3a; stream cap plan 3b) |
 | H16 | Secrets (the database password) printed in error messages or logs | SR-SRV-009; `ServerConfig`'s `Debug` redacts the database URL; API errors never carry store or SQL details | mitigated (plan 3a) |
+| H17 | Signature repudiation or forged approval (an action recorded under an actor who did not knowingly take it: a stolen session token, a replayed or borrowed re-authentication, or a statement text changed after signing) | SR-SIG-001, SR-SIG-002; every permit transition, control confirmation, override and pack activation records the statement id, version and SHA-256 hash of the text the actor signed, checked against the active packs and on replay (`statement_mismatch_recorded`, `stale_reauthentication_recorded`, `signature_replays_exactly`, `signed_transition_records_statement_hash`, `transition_without_ticket_401_no_event`, `ticket_from_other_actor_401`, `concurrent_double_consume_has_one_winner`); two-party handover SR-PMT-008 | mitigated (plan 3b) |
+| H18 | Emergency override abused or never ending (an override by the wrong person or beyond the pack's limits, neighbours left working next to the overridden work, or an override that outlives its duration, also across a restart) | SR-OVR-001, SR-OVR-002, SR-OVR-003; the overrides report lists every override, current and past, to site admins and area authorities (`override_over_http_and_report`) | mitigated (plan 3b) |
+| H19 | Credential stuffing or password guessing against login and re-authentication | SR-SRV-011 (`throttle_by_ip_across_usernames`, `throttled_before_hashing`, `signing_ticket_attempts_are_throttled`, `throttle_uses_the_connection_peer_address`) | mitigated (plan 3b) |
 
 ## Residual risks (server)
 
 - Single instance only until plan 3b: the server takes a PostgreSQL advisory lock and a
   second instance against the same database is refused; there is no failover.
-- Revoking a role does not end a live stream that is already open: membership is checked
-  when the stream is opened, so a revoked actor keeps receiving events until it reconnects.
-- Open live streams outlive a role revocation, an account disable and a person's erasure:
-  authentication and membership are checked when a stream is opened, so the stream keeps
-  delivering events until it is closed and the client reconnects (plan 3b).
+- ~~Revoking a role does not end a live stream that is already open.~~ Mitigated (plan 3b,
+  SR-SRV-010): revoking the subscriber's last role at the site closes the stream with an
+  explicit `revoked` event.
+- ~~Open live streams outlive a role revocation, an account disable and a person's
+  erasure.~~ Mitigated (plan 3b, SR-SRV-010): the stream's token is re-authenticated every
+  keep-alive interval (15 s), so a disabled account, a revoked token or an erased person
+  closes the stream within one interval (events recorded during that interval may still be
+  delivered).
 - A deterministic panic in a tick restarts the site actor; the restart's startup tick panics
   again at once, so such a site is quarantined (5 failures within 60 s). A tick panic that
   recurs less often than that (e.g. one that depends on the time) restarts the actor forever
@@ -43,15 +49,48 @@ where plan N is the implementation plan that delivers or will deliver the mitiga
   before the server accepts requests, so with many sites the last one ticks (and the server
   starts answering) only after every earlier site has been replayed.
 - Recorded inputs (labels, reasons, shapes) are bounded only by the request body limit
-  (`max_body_bytes`, default 1 MiB); per-field caps are plan 3b.
-- Live streams have their own server-wide cap (`max_streams`, below
-  `max_concurrent_requests`): they cannot starve commands and reads, but one member can
-  still take every stream slot and lock other members out of live feeds (`503
-  too_many_streams`); per-principal stream caps are plan 3c.
+  (`max_body_bytes`, default 1 MiB); the only per-field cap is the override reason (1-500
+  characters).
+- Live streams cannot starve commands and reads: they have their own server-wide cap
+  (`max_streams`, below `max_concurrent_requests`; SR-SRV-012). There is no per-principal
+  stream cap, so one member can still take every stream slot and lock other members out of
+  live feeds (`503 too_many_streams`); per-principal caps are plan 3c.
+- An open stream keeps its plaintext bearer token in memory for the stream's lifetime (it is
+  needed for the periodic re-authentication).
 - Loss of the advisory lock's database session is not detected: if the connection holding
   the lock drops, the lock is released while the server keeps running, and a second
   instance could then start and run actors for the same sites (appends stay serialised by
   the per-site sequence check, so the log is not forked, but the two instances contend).
+
+## Residual risks (safety workflow)
+
+- Username lockout (accepted, ruling S12): anyone can send five wrong passwords for a
+  victim's username and keep that account locked out of login, and of signing tickets, for
+  as long as they repeat it, from any number of addresses.
+- Login-activity oracle (accepted, ruling S12): a `429` reveals that someone failed to log in
+  recently with that username (the answer is identical for unknown usernames, but a blocked
+  username shows recent failed attempts).
+- Behind a reverse proxy every client shares the proxy's address and so one IP bucket; no
+  proxy header is trusted.
+- Database pool starvation under a login flood on one username: concurrent attempts for one
+  key queue on its advisory lock, each holding a pooled connection while it waits; the
+  number of such waiters is bounded only by `max_concurrent_requests`.
+- `login_attempts` rows are purged only when their username or IP bucket is seen again, so
+  rows of keys never seen again remain; `signing_tickets` rows (used and expired) are never
+  purged. Neither holds a password or a usable ticket.
+- An overridden permit is not suspended by a new Red before its override expires, e.g. an
+  evacuation closure over its area: by design (spec 15.9), the override authority accepted
+  the risk, bounded by the override's duration (at most `max_override_minutes`, 120 in the
+  facility pack). Neighbours of the overridden work are still suspended.
+- An override's end is applied by the tick, so a permit can still read `active_overridden`
+  for up to one tick interval after its `expires_at` (its neighbours stay blocked meanwhile,
+  which is the safe side).
+- An override from Requested (ruling S9) starts work that never went through the approval
+  chain; it is signed, recorded with reason and category, and listed in the overrides report.
+- A permit whose window ends while it is overridden becomes Expired and keeps blocking its
+  area until an area authority closes it (ruling S13); this follows the general window-end
+  rule (`window_end_expires_permit_but_keeps_activity`) but is not pinned by a dedicated
+  test of the overridden case.
 
 ## Personal data in events
 
@@ -94,3 +133,7 @@ Tests are referenced by name.
 | H8, H9 | A pack whose stored files no longer match their hash during activation surfaces as a store error (tamper signal), never as "pack unavailable". | `tampered_pack_files_surface_as_store_error` (permo-service) |
 | H8 | A failed (non-forbidden) admin activation is recorded with its packs loadable, so the site reopens. | `failed_admin_activation_reopens` (permo-service) |
 | H8 | A log is replayed only by the engine version that wrote it. | `replay_refuses_other_engine_version` (permo-events) |
+| H17 | A handover offer moves nothing until the recipient accepts: only the holder may offer or withdraw, an offer to oneself or a second pending offer is refused, and a pending offer is cleared when the permit completes or expires. | `non_holder_cannot_offer`, `self_offer_rejected`, `double_offer_rejected`, `withdraw_clears_offer`, `offer_cleared_on_complete_and_expiry` (permits), `handover_over_http_two_parties` (permo-server) |
+| H17 | Every permit type's signable actions need a statement in the pack, shared statements must not differ across packs, and statement hashes are fixed SHA-256 of the text. | `statements_required_for_signable_actions`, `differing_shared_statements_rejected`, `statement_hash_known_vector` (pack) |
+| H18 | An override returns to its origin gate on expiry from every origin (Requested, Approved, Suspended); an override needs the pack's rules and role; an override from Requested inserts its activity; overrides replay exactly. | `override_expiry_returns_to_origin_gate`, `override_from_requested_inserts_activity` (permits), `override_needs_pack_rules`, `override_suspends_neighbour_with_ended_window` (runtime), `override_replays_exactly` (permo-events) |
+| H18 | A pack role `override-authority` requires override rules (and vice versa); several packs' rules merge to the minimum duration and the union of categories. | `override_role_requires_rules`, `override_rules_merge_minimum_and_union` (pack) |

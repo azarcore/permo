@@ -77,4 +77,17 @@ pub enum CommandRejected {
     /// input of the site, so it is never recorded as an outcome.
     #[error("pack {}@{} unavailable: {reason}", pin.id, pin.version)]
     PackUnavailable { pin: PackPin, reason: String },
+    /// An input the log cannot record faithfully: a command volume that
+    /// fails `Shape::validate` (e.g. a non-finite coordinate) or nests unions
+    /// deeper than [`MAX_UNION_DEPTH`], or a timestamp (`now`, window bound)
+    /// outside the years 1970..=9999.
+    #[error("invalid input: {reason}")]
+    InvalidInput { reason: String },
+    /// The produced event would not decode back to itself, so it could not
+    /// be replayed; nothing is recorded and the state is unchanged.
+    #[error("event cannot be recorded: {reason}")]
+    Unrecordable { reason: String },
 }
+
+/// Deepest `Shape::Union` nesting a command volume may have.
+pub const MAX_UNION_DEPTH: usize = 16;

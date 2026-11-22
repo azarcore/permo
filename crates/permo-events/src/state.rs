@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use chrono::Datelike;
 use permo_core::{
     ActivityId, ActorId, ControlKindId, PermitId, RoleId, SiteId, TimeError, TimeWindow, Timestamp,
     WorkTypeId,
@@ -15,14 +16,15 @@ use permo_pack::{
     load_vocabulary_from_str,
 };
 use permo_runtime::{RuntimeError, SiteRuntime};
+use permo_spatial::Shape;
 
 use crate::SITE_ADMIN;
 use crate::body::EventBody;
-use crate::command::{Command, CommandEnvelope, CommandRejected};
+use crate::command::{Command, CommandEnvelope, CommandRejected, MAX_UNION_DEPTH};
 use crate::dto::{
     DecisionDto, OutcomeDto, PackPin, RecheckDto, TransitionDto, WindowDto, error_name, state_name,
 };
-use crate::encode::{EncodeError, encode};
+use crate::encode::{EncodeError, decode, encode};
 use crate::hash::content_hash;
 use crate::roles::RoleBook;
 
@@ -238,6 +240,77 @@ fn window_of(seq: i64, w: &WindowDto) -> Result<TimeWindow, ReplayError> {
     TimeWindow::try_from(w.clone()).map_err(|source| ReplayError::Window { seq, source })
 }
 
+fn invalid(reason: impl Into<String>) -> CommandRejected {
+    CommandRejected::InvalidInput {
+        reason: reason.into(),
+    }
+}
+
+/// Timestamps outside 1970..=9999 do not round-trip through RFC 3339.
+fn check_time(what: &str, t: Timestamp) -> Result<(), CommandRejected> {
+    if (1970..=9999).contains(&t.year()) {
+        Ok(())
+    } else {
+        Err(invalid(format!(
+            "{what} {t} is outside the years 1970..=9999"
+        )))
+    }
+}
+
+/// Union nesting is bounded first (iteratively, so an absurdly deep input
+/// cannot exhaust the stack), then the shape must validate (finite
+/// coordinates, positive radii, ...).
+fn check_volume(volume: &Shape) -> Result<(), CommandRejected> {
+    let mut stack = vec![(volume, 0_usize)];
+    while let Some((shape, depth)) = stack.pop() {
+        if let Shape::Union { parts } = shape {
+            let inner = depth + 1;
+            if inner > MAX_UNION_DEPTH {
+                return Err(invalid(format!(
+                    "volume nests unions deeper than {MAX_UNION_DEPTH}"
+                )));
+            }
+            stack.extend(parts.iter().map(|p| (p, inner)));
+        }
+    }
+    volume
+        .validate()
+        .map_err(|e| invalid(format!("invalid volume: {e}")))
+}
+
+/// Input validation: every value the event will record must be recordable.
+fn validate_input(env: &CommandEnvelope) -> Result<(), CommandRejected> {
+    check_time("command time", env.now)?;
+    match &env.command {
+        Command::Check { volume, window, .. }
+        | Command::CreatePermit { volume, window, .. }
+        | Command::CloseArea { volume, window, .. } => {
+            check_volume(volume)?;
+            check_time("window start", window.start)?;
+            if let Some(end) = window.end {
+                check_time("window end", end)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The produced body must decode back to itself, or the event could be
+/// appended but never replayed.
+fn ensure_recordable(body: &EventBody) -> Result<(), CommandRejected> {
+    let unrecordable = |reason: String| CommandRejected::Unrecordable { reason };
+    let text = encode(body).map_err(|e| unrecordable(e.to_string()))?;
+    let back = decode(&text).map_err(|e| unrecordable(e.to_string()))?;
+    if back == *body {
+        Ok(())
+    } else {
+        Err(unrecordable(
+            "the decoded event differs from the produced one".into(),
+        ))
+    }
+}
+
 /// Rebuilds the command that produced `body` (event `seq`).
 fn envelope_of(body: &EventBody, seq: i64) -> Result<CommandEnvelope, ReplayError> {
     let actor = |by: &str| Some(ActorId::new(by));
@@ -428,18 +501,26 @@ impl SiteState {
     /// Executes one command. Rejections produce no event and change
     /// nothing; every other command (including failed ones) produces exactly
     /// one event body, advances `seq` and sets `last_now`.
+    ///
+    /// The command runs on a copy of the state, which replaces `self` only
+    /// once the produced body is known to decode back to itself
+    /// (`Unrecordable` otherwise): every returned body can be replayed.
     pub fn execute(
         &mut self,
         env: CommandEnvelope,
         resolver: &dyn SourceResolver,
     ) -> Result<EventBody, CommandRejected> {
-        self.execute_inner(env, resolver).map_err(|r| match r {
+        let mut next = self.clone();
+        let body = next.execute_inner(env, resolver).map_err(|r| match r {
             Refusal::Rejected(c) => c,
             Refusal::Unavailable(u) => CommandRejected::PackUnavailable {
                 reason: u.error.to_string(),
                 pin: u.pin,
             },
-        })
+        })?;
+        ensure_recordable(&body)?;
+        *self = next;
+        Ok(body)
     }
 
     fn execute_inner(
@@ -447,6 +528,7 @@ impl SiteState {
         env: CommandEnvelope,
         resolver: &dyn SourceResolver,
     ) -> Result<EventBody, Refusal> {
+        validate_input(&env).map_err(Refusal::Rejected)?;
         let CommandEnvelope {
             actor,
             now,
@@ -775,4 +857,52 @@ pub fn replay(
         state.apply(body, resolver)?;
     }
     Ok(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::{TimeZone, Utc};
+    use permo_spatial::{Aabb, Vec3};
+
+    use super::*;
+    use crate::dto::DecisionDto;
+
+    fn check_with(x: f64) -> EventBody {
+        let t = Utc.with_ymd_and_hms(2026, 11, 23, 9, 0, 0).unwrap();
+        EventBody::CheckRecorded {
+            by: "a".into(),
+            work_type: "w".into(),
+            volume: Shape::Box(Aabb {
+                min: Vec3 { x, y: 0.0, z: 0.0 },
+                max: Vec3 {
+                    x: 1.0,
+                    y: 1.0,
+                    z: 1.0,
+                },
+            }),
+            window: WindowDto {
+                start: t,
+                end: None,
+            },
+            now: t,
+            decision: DecisionDto {
+                verdict: "red".into(),
+                controls: vec![],
+                reasons: vec![],
+                evaluated_at: t,
+                packs: vec![],
+            },
+        }
+    }
+
+    #[test]
+    fn sr_aud_007_unrecordable_body_detected() {
+        assert_eq!(ensure_recordable(&check_with(0.5)), Ok(()));
+        for bad in [f64::NAN, f64::INFINITY] {
+            assert!(matches!(
+                ensure_recordable(&check_with(bad)),
+                Err(CommandRejected::Unrecordable { .. })
+            ));
+        }
+    }
 }

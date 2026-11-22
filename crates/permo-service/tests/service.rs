@@ -508,3 +508,84 @@ async fn activating_unpublished_pin_rejected_without_event(pool: PgPool) {
     assert_eq!(svc.state().seq, 1);
     assert_eq!(store.head(&site()).await.unwrap().0, 1);
 }
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn sr_aud_006_check_with_long_float_reopens(pool: PgPool) {
+    let store = Store::from_pool(pool);
+    let mut svc = created(&store).await;
+    let volume = Shape::Box(Aabb {
+        min: Vec3 {
+            x: 957.600_000_000_000_1,
+            y: 0.0,
+            z: 4.0,
+        },
+        max: Vec3 {
+            x: 958.0,
+            y: 1.0,
+            z: 8.0,
+        },
+    });
+    run(
+        &mut svc,
+        Some("root"),
+        at(7, 0),
+        Command::Check {
+            work_type: permo_core::WorkTypeId::new("facility-maintenance/hot-work"),
+            volume: volume.clone(),
+            window: win(8, 9),
+        },
+    )
+    .await
+    .unwrap();
+    let reopened = open(&store).await;
+    assert_eq!(reopened.state().seq, 2);
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn sr_aud_007_unrecordable_input_rejected_and_site_reopens(pool: PgPool) {
+    let store = Store::from_pool(pool);
+    let mut svc = created(&store).await;
+    let mut deep = near_plant_room();
+    for _ in 0..130 {
+        deep = Shape::Union { parts: vec![deep] };
+    }
+    let nan = Shape::Sphere {
+        center: Vec3 {
+            x: f64::NAN,
+            y: 0.0,
+            z: 0.0,
+        },
+        radius: 1.0,
+    };
+    let y10000 = Utc.with_ymd_and_hms(10000, 1, 1, 0, 0, 0).unwrap();
+    let far = TimeWindow::new(at(8, 0), Some(y10000)).unwrap();
+    for (volume, window) in [
+        (nan, win(8, 9)),
+        (deep, win(8, 9)),
+        (near_plant_room(), far),
+    ] {
+        let r = run(
+            &mut svc,
+            Some("root"),
+            at(7, 0),
+            Command::Check {
+                work_type: permo_core::WorkTypeId::new("facility-maintenance/hot-work"),
+                volume,
+                window,
+            },
+        )
+        .await;
+        assert!(
+            matches!(
+                r,
+                Err(ServiceError::Rejected(
+                    permo_events::CommandRejected::InvalidInput { .. }
+                ))
+            ),
+            "{r:?}"
+        );
+    }
+    assert_eq!(svc.state().seq, 1);
+    assert_eq!(store.head(&site()).await.unwrap().0, 1);
+    assert_eq!(open(&store).await.state().seq, 1);
+}

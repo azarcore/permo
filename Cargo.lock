@@ -1084,6 +1084,7 @@ dependencies = [
  "permo-pack",
  "permo-runtime",
  "permo-spatial",
+ "proptest",
  "serde",
  "serde_json",
  "sha2",

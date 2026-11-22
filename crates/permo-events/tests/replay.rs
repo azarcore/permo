@@ -672,3 +672,113 @@ fn failed_gate_other_than_blocked_records_no_decision() {
     assert_eq!(*decision, None);
     assert!(replay(&log.bodies, &log.resolver).is_ok());
 }
+
+fn nested_union(depth: usize) -> Shape {
+    let mut s = far_box(21.0);
+    for _ in 0..depth {
+        s = Shape::Union { parts: vec![s] };
+    }
+    s
+}
+
+/// Asserts `command` at `now` is rejected with `InvalidInput`, leaves the
+/// state untouched and the log still replays.
+fn assert_invalid(log: &mut Log, now: Timestamp, command: Command) {
+    let (seq, last_now) = (log.state.seq, log.state.last_now);
+    let env = CommandEnvelope {
+        actor: Some(ActorId::new("alice")),
+        now,
+        command,
+    };
+    match log.state.execute(env, &log.resolver) {
+        Err(CommandRejected::InvalidInput { .. }) => {}
+        other => panic!("expected InvalidInput, got {other:?}"),
+    }
+    assert_eq!(log.state.seq, seq);
+    assert_eq!(log.state.last_now, last_now);
+    assert!(replay(&log.bodies, &log.resolver).is_ok());
+}
+
+fn check_of(volume: Shape, window: TimeWindow) -> Command {
+    Command::Check {
+        work_type: WorkTypeId::new("facility-maintenance/hot-work"),
+        volume,
+        window,
+    }
+}
+
+#[test]
+fn sr_aud_007_non_finite_volume_rejected_without_event() {
+    let mut log = staffed();
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let volume = far_box(bad);
+        assert_invalid(&mut log, at(8, 0), check_of(volume.clone(), win(9, 10)));
+        assert_invalid(
+            &mut log,
+            at(8, 0),
+            Command::CreatePermit {
+                permit: PermitId::new("p"),
+                permit_type: "facility-maintenance/hot-work".into(),
+                holder: ActorId::new("alice"),
+                volume: volume.clone(),
+                window: win(9, 10),
+            },
+        );
+        assert_invalid(
+            &mut log,
+            at(8, 0),
+            Command::CloseArea {
+                area: ActivityId::new("closure"),
+                label: "x".into(),
+                volume,
+                window: win(9, 10),
+            },
+        );
+    }
+}
+
+#[test]
+fn sr_aud_007_deep_union_rejected_without_event() {
+    let mut log = staffed();
+    // 16 levels are accepted and recorded.
+    let ok = log.run(
+        Some("alice"),
+        at(8, 0),
+        check_of(nested_union(16), win(9, 10)),
+    );
+    assert!(matches!(ok, EventBody::CheckRecorded { .. }));
+    for depth in [17, 130] {
+        assert_invalid(
+            &mut log,
+            at(8, 5),
+            check_of(nested_union(depth), win(9, 10)),
+        );
+    }
+}
+
+#[test]
+fn sr_aud_007_out_of_range_year_rejected_without_event() {
+    let mut log = staffed();
+    let y10000 = Utc.with_ymd_and_hms(10000, 1, 1, 0, 0, 0).unwrap();
+    let y1969 = Utc.with_ymd_and_hms(1969, 12, 31, 0, 0, 0).unwrap();
+    let far = TimeWindow::new(at(9, 0), Some(y10000)).unwrap();
+    assert_invalid(&mut log, at(8, 0), check_of(far_box(21.0), far));
+    let early = TimeWindow::new(y1969, Some(at(9, 0))).unwrap();
+    assert_invalid(&mut log, at(8, 0), check_of(far_box(21.0), early));
+    assert_invalid(&mut log, y10000, check_of(far_box(21.0), win(9, 10)));
+    let (seq, last_now) = (log.state.seq, log.state.last_now);
+    let tick = CommandEnvelope {
+        actor: None,
+        now: y10000,
+        command: Command::Tick,
+    };
+    assert!(matches!(
+        log.state.execute(tick, &log.resolver),
+        Err(CommandRejected::InvalidInput { .. })
+    ));
+    assert_eq!((log.state.seq, log.state.last_now), (seq, last_now));
+    // Year 9999 is still recordable.
+    let y9999 = Utc.with_ymd_and_hms(9999, 12, 31, 23, 0, 0).unwrap();
+    log.run(None, y9999, Command::Tick);
+    assert!(replay(&log.bodies, &log.resolver).is_ok());
+}

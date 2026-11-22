@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc bd2615e5e886340e3e4b3dfcfcecd893bb06574ee9b13860ac222620854dfce7 # shrinks to volume = Box(Aabb { min: Vec3 { x: 0.0, y: 0.0, z: 0.0 }, max: Vec3 { x: 0.0, y: 6.756024095935588e-21, z: 0.0 } })

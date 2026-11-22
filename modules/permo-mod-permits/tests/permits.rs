@@ -757,3 +757,103 @@ fn cancel_reject_suspend_and_handover() {
         }
     );
 }
+
+#[test]
+fn recheck_conditional_attaches_control_and_suspends_active() {
+    let mut w = world();
+    let plant = space(&w, "L2-plant-room");
+    approved(&mut w, "a", "hot-work", plant, win(8, 18));
+    go(&mut w, &ivan(), "a", Transition::Issue, at(8, 0)).unwrap();
+    assert!(w.book.get(&pid("a")).unwrap().controls.is_empty());
+
+    create(&mut w, "b", "hot-work", near_plant_room(), win(8, 18));
+    go(&mut w, &alice(), "b", Transition::Request, at(8, 30)).unwrap();
+    go(&mut w, &bob(), "b", Transition::Approve, at(8, 45)).unwrap();
+    let changed = w.site.activity(&activity_id("b")).unwrap().reach_bounds;
+    let outcomes = w.engine.recheck_affected(&w.site, &changed, at(9, 0));
+    let for_a: Vec<_> = outcomes
+        .iter()
+        .filter(|o| o.activity == activity_id("a"))
+        .cloned()
+        .collect();
+    assert_eq!(for_a.len(), 1);
+    assert!(matches!(for_a[0].decision.verdict, Verdict::Conditional(_)));
+    w.book.apply_recheck(&outcomes);
+
+    let p = w.book.get(&pid("a")).unwrap();
+    let kinds: Vec<&str> = p.controls.iter().map(|c| c.control.kind.as_str()).collect();
+    assert_eq!(kinds, ["fire-watch"]);
+    assert!(p.controls[0].confirmed_by.is_none());
+    let PermitState::Suspended { by_system, reason } = state(&w, "a") else {
+        panic!("expected Suspended, got {:?}", state(&w, "a"));
+    };
+    assert!(by_system);
+    assert!(reason.contains("fire-watch"), "{reason}");
+    // The approved permit keeps its single fire watch and stays approved.
+    assert_eq!(state(&w, "b"), PermitState::Approved { blocked: false });
+    assert_eq!(w.book.get(&pid("b")).unwrap().controls.len(), 1);
+
+    let err = go(&mut w, &ivan(), "a", Transition::Resume, at(9, 5)).unwrap_err();
+    assert_eq!(
+        err,
+        PermitError::ControlsNotConfirmed(vec![ControlKindId::new("fire-watch")])
+    );
+    w.book
+        .confirm_control(
+            &fran(),
+            &pid("a"),
+            &ControlKindId::new("fire-watch"),
+            w.site.packs(),
+            at(9, 10),
+        )
+        .unwrap();
+    assert_eq!(
+        go(&mut w, &ivan(), "a", Transition::Resume, at(9, 15)).unwrap(),
+        PermitState::Active
+    );
+}
+
+#[test]
+fn issue_and_resume_refused_after_window_end() {
+    let mut w = world();
+    let office = space(&w, "L2-office");
+    approved(&mut w, "late", "hot-work", office.clone(), win(8, 12));
+    let err = go(&mut w, &ivan(), "late", Transition::Issue, at(12, 0)).unwrap_err();
+    assert_eq!(
+        err,
+        PermitError::InvalidTransition {
+            from: "Approved".into(),
+            transition: TransitionName::Issue
+        }
+    );
+    assert_eq!(state(&w, "late"), PermitState::Approved { blocked: false });
+
+    // Free the space so the second permit needs no fire watch.
+    go(&mut w, &bob(), "late", Transition::Cancel, at(12, 1)).unwrap();
+    let plant = space(&w, "L2-plant-room");
+    approved(&mut w, "p1", "hot-work", plant, win(8, 12));
+    go(&mut w, &ivan(), "p1", Transition::Issue, at(8, 0)).unwrap();
+    go(
+        &mut w,
+        &bob(),
+        "p1",
+        Transition::Suspend {
+            reason: "break".into(),
+        },
+        at(11, 0),
+    )
+    .unwrap();
+    let err = go(&mut w, &ivan(), "p1", Transition::Resume, at(12, 0)).unwrap_err();
+    assert_eq!(
+        err,
+        PermitError::InvalidTransition {
+            from: "Suspended".into(),
+            transition: TransitionName::Resume
+        }
+    );
+    // Just before the end it is still allowed.
+    assert_eq!(
+        go(&mut w, &ivan(), "p1", Transition::Resume, at(11, 59)).unwrap(),
+        PermitState::Active
+    );
+}

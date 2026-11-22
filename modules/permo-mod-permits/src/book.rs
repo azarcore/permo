@@ -182,7 +182,9 @@ impl PermitBook {
         let Some(role) = needed.iter().find(|r| actor.roles.contains(*r)).cloned() else {
             return Err(PermitError::Forbidden { needed });
         };
-        if !is_valid(&permit.state, &t) {
+        let ended =
+            matches!(t, Transition::Issue | Transition::Resume) && permit.window.has_ended_at(now);
+        if ended || !is_valid(&permit.state, &t) {
             return Err(PermitError::InvalidTransition {
                 from: permit.state.name().to_string(),
                 transition: name,
@@ -316,7 +318,11 @@ impl PermitBook {
 
     /// Applies engine re-check outcomes (spec §15.4). Red suspends Active
     /// permits (by system) and blocks Approved ones; non-Red unblocks Approved.
-    /// System-suspended permits stay suspended: resuming is a human act.
+    /// A Conditional outcome attaches new controls (unconfirmed) to Approved
+    /// and Active permits; an Active permit with any control not confirmed
+    /// and valid at the decision's `evaluated_at` is suspended by the system
+    /// (ruling R16). System-suspended permits stay suspended: resuming is a
+    /// human act.
     pub fn apply_recheck(&mut self, outcomes: &[RecheckOutcome]) {
         for o in outcomes {
             let Some(permit) = self
@@ -344,8 +350,26 @@ impl PermitBook {
                 (PermitState::Approved { .. }, true) => {
                     permit.state = PermitState::Approved { blocked: true };
                 }
-                (PermitState::Approved { blocked: true }, false) => {
-                    permit.state = PermitState::Approved { blocked: false };
+                (PermitState::Approved { blocked }, false) => {
+                    if *blocked {
+                        permit.state = PermitState::Approved { blocked: false };
+                    }
+                    attach_controls(permit, &o.decision);
+                }
+                (PermitState::Active, false) => {
+                    attach_controls(permit, &o.decision);
+                    let missing = unconfirmed_kinds(permit, o.decision.evaluated_at);
+                    if !missing.is_empty() {
+                        let kinds = missing
+                            .iter()
+                            .map(ControlKindId::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        permit.state = PermitState::Suspended {
+                            by_system: true,
+                            reason: format!("control missing: {kinds}"),
+                        };
+                    }
                 }
                 _ => {}
             }

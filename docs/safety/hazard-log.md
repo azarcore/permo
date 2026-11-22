@@ -9,10 +9,10 @@ where plan N is the implementation plan that delivers or will deliver the mitiga
 |----|--------|---------------------------|--------|
 | H1 | False green from geometry under-approximation (effect region smaller than the real one) | SR-GEO-001, SR-GEO-002, SR-GEO-003 | mitigated (plan 1) |
 | H2 | A module error, panic or absence yields green | SR-ENG-006, SR-ENG-007, SR-ENG-008 | mitigated (plan 1) |
-| H3 | Unknown or invalid input is treated as allowed | SR-ENG-004, SR-ENG-005, SR-CNF-005 (plan-mandated mapping; unknown-input evidence is SR-ENG-004/005 plus the pack validation tests below, SR-CNF-005 covers the implicit closure case) | mitigated (plan 1) |
+| H3 | Unknown or invalid input is treated as allowed | SR-ENG-004, SR-ENG-005, SR-CNF-005, SR-CNF-006, SR-PCK-001, SR-PCK-002, SR-PCK-003 (plan-mandated mapping; unknown-input evidence is SR-ENG-004/005 plus the pack validation tests below, SR-CNF-005 covers the implicit closure case) | mitigated (plan 1) |
 | H4 | Conflicting approvals both succeed | SR-PMT-002, SR-PMT-003 | mitigated (plan 1) |
-| H5 | Stale or expired controls and permits are trusted | SR-PMT-004, Review Focus 5 (plan-mandated mapping). SR-PMT-004 covers only unconfirmed controls; staleness evidence rests on the unnumbered tests `control_expiring_exactly_now_is_expired`, `window_end_expires_permit_but_keeps_activity`, `issue_and_resume_refused_after_window_end` | mitigated (plan 1) |
-| H6 | A change after approval goes unnoticed | SR-PMT-005 | mitigated (plan 1) |
+| H5 | Stale or expired controls and permits are trusted | SR-PMT-004, SR-ENG-010, Review Focus 5 (plan-mandated mapping). SR-PMT-004 covers only unconfirmed controls and SR-ENG-010 ended permit windows before a tick; further staleness evidence rests on the unnumbered tests `control_expiring_exactly_now_is_expired`, `window_end_expires_permit_but_keeps_activity`, `issue_and_resume_refused_after_window_end` | mitigated (plan 1) |
+| H6 | A change after approval goes unnoticed | SR-PMT-005, SR-PMT-006 | mitigated (plan 1) |
 | H7 | Clock skew across server instances | none yet | open (plan 3) |
 | H8 | Lost or tampered audit events | none yet | open (plan 2) |
 
@@ -30,8 +30,11 @@ Tests are referenced by name.
 | H3 | Reach definitions reject unknown fields, so a misspelt reach cannot silently become zero. | `reach_rejects_unknown_fields` (spatial), `unknown_field_rejected` (pack load) |
 | H3, H1 | A hazard rule without a reach, and a conflict matrix rule without a verdict, are rejected at pack load. | `missing_reach_rejected`, `missing_matrix_verdict_rejected` (pack load) |
 | H3 | Hazard tags that are unknown, or created without a definition, are rejected at pack validation; a missing hazard definition at evaluation time is Red. | `unknown_hazard_tag_is_error`, `created_hazard_without_def_is_error` (pack validate), `missing_hazard_def_at_evaluation_is_red` (conflicts) |
-| H3 | A missing same-pack matrix entry is Red rather than allowed. | `missing_same_pack_matrix_entry_is_red` (conflicts) |
 | H3 | `area-closed` is implicitly in every work type's `sensitive_to`, so a closure blocks work even if a pack omits the tag. | `work_typed_candidate_is_implicitly_sensitive_to_area_closed` (conflicts) |
 | H3 | An invalid time window is Red. | `invalid_window_is_red` (engine) |
+| H3 | A permit window whose end is not after its start is rejected at creation. | `inverted_or_empty_window_rejected` (permits) |
+| H2 | A constraint whose `id()` panics makes the decision Red (`ConstraintFailure` for `unknown-constraint`). | `constraint_id_panic_is_red` (engine) |
+| H6 | A gated activity without a work type re-checks Red (`InvalidInput`) instead of being skipped. | `recheck_all_covers_every_gated_sorted_and_sees_neighbours` (engine) |
+| H5 | An ended permit blocks its area through the runtime before any tick. | `ended_permit_blocks_before_any_tick` (runtime) |
 | H3 | Site model rejects unknown fields, missing parents, parent cycles and invalid shapes. | `unknown_fields_rejected`, `missing_parent_rejected`, `parent_cycle_rejected`, `invalid_shape_and_duplicate_rejected` (zones) |
-| H1-H6 | Canonical scenarios in `scenarios/*.toml` (gas leak blocks hot work, sparks to floor below, area closure suspends, concurrent requests, fire watch, expired permit keeps area, suspended resume re-check, missing matrix entry) are run end to end by the CLI. | `all_shipped_scenarios_pass`, `broken_matrix_scenario_errors`, `scenario_step_failure_is_reported` (permo-cli) |
+| H1-H6 | Canonical scenarios in `scenarios/*.toml` (gas leak blocks hot work, sparks to floor below, area closure suspends, concurrent requests, fire watch, expired permit keeps area, suspended resume re-check, completion re-checks neighbours, missing matrix entry) are run end to end by the CLI. | `all_shipped_scenarios_pass`, `broken_matrix_scenario_errors`, `scenario_step_failure_is_reported` (permo-cli) |

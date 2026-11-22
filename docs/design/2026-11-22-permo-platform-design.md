@@ -163,7 +163,7 @@ Used both for "can I work here?" (read-only) and as the gate inside state transi
 
 ### 7.2 Evaluation
 
-1. **Validate inputs.** Unknown work type, missing geometry, unknown site, inactive pack version → `Red` with reason `InvalidInput`.
+1. **Validate inputs.** Unknown work type → `Red` with reason `UnknownWorkType`; missing geometry, unknown site, inactive pack version → `Red` with reason `InvalidInput`.
 2. **Compute effect volumes** of the requested work from its hazard rules (inflate work volume). Approximations must be conservative (superset).
 3. **Query the spatial-temporal index** for activities whose effect volumes intersect the request's volume (and vice-versa — the request may be *sensitive* to existing hazards, or *create* hazards that existing activities are sensitive to) and whose time windows overlap.
 4. **Ask every enabled module's constraints** for a verdict. Each module receives the request and the candidate activities and returns `Verdict + reasons`. Example: `mod-conflicts` looks up the conflict matrix for each (requested type, existing activity type) pair.

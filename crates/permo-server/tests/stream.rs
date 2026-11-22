@@ -578,3 +578,84 @@ async fn quarantine_ends_open_streams(pool: PgPool) {
         .collect();
     assert_eq!(running, [SiteId::new("demo")]);
 }
+
+/// SR-SRV-012: live streams cannot starve commands. Streams take a slot of
+/// their own (`max_streams`), never one of the general request slots; when
+/// every stream slot is taken the next stream is refused at once with
+/// `503 too_many_streams`, and commands and reads still go through.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn sr_srv_012_streams_cannot_starve_commands(pool: PgPool) {
+    let w = world(pool, 1024).await;
+    let app = router(AppState {
+        store: w.store.clone(),
+        registry: w.registry.clone(),
+        clock: Arc::new(ManualClock::new(at(7, 0))),
+        config: ServerConfig::from_toml(
+            "database_url = \"postgres://unused\"\nrequest_timeout_secs = 5\n\
+             max_concurrent_requests = 3\nmax_streams = 2",
+            &BTreeMap::new(),
+        )
+        .unwrap(),
+    });
+    let open = || {
+        let req = Request::get("/api/sites/demo/stream")
+            .header(header::AUTHORIZATION, w.auth("alice"))
+            .body(Body::empty())
+            .unwrap();
+        app.clone().oneshot(req)
+    };
+    let first = open().await.unwrap();
+    let second = open().await.unwrap();
+    assert_eq!(
+        (first.status(), second.status()),
+        (StatusCode::OK, StatusCode::OK)
+    );
+
+    // Every stream slot is taken: refused immediately, not queued.
+    let started = std::time::Instant::now();
+    let refused = tokio::time::timeout(Duration::from_secs(1), open())
+        .await
+        .expect("the extra stream waited for a slot")
+        .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(1));
+    let (status, body) = json_of(refused).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["error"], "too_many_streams", "{body}");
+
+    // Commands still get every general slot: three at once all succeed.
+    let close = |area: &'static str| {
+        let req = Request::post("/api/sites/demo/areas")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, w.auth("bob"))
+            .body(Body::from(
+                json!({
+                    "area": area,
+                    "label": "spill",
+                    "volume": {
+                        "type": "box",
+                        "min": {"x": 0.0, "y": 0.0, "z": 0.0},
+                        "max": {"x": 1.0, "y": 1.0, "z": 1.0},
+                    },
+                    "window": {"start": at(7, 0), "end": at(9, 0)},
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let app = app.clone();
+        async move { json_of(app.oneshot(req).await.unwrap()).await }
+    };
+    let (a, b, c) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(close("s1"), close("s2"), close("s3"))
+    })
+    .await
+    .expect("commands starved by open streams");
+    for (status, body) in [a, b, c] {
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+
+    // A stream that ends frees its slot.
+    drop(first);
+    let again = open().await.unwrap();
+    assert_eq!(again.status(), StatusCode::OK);
+    drop((second, again));
+}

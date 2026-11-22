@@ -18,9 +18,9 @@ use axum::{Json, Router};
 use futures::{FutureExt, StreamExt};
 use permo_core::{ActivityId, ActorId, Clock, PermitId, RoleId, SiteId, SystemClock};
 use permo_events::dto::DecisionDto;
-use permo_events::{Command, SITE_ADMIN, decode};
+use permo_events::{Command, RoleBook, SITE_ADMIN, decode};
 use permo_service::SiteService;
-use permo_store::{Principal, Store};
+use permo_store::{Principal, Store, StoreError};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -307,19 +307,23 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
 
 /// The API router with its tower layers (outermost first): tracing (method
 /// and path only — no headers or bodies), JSON error bodies for responses
-/// the layers and the router produce themselves, the request timeout, the
-/// server-wide concurrency limit and the body limit.
+/// the layers and the router produce themselves, the request timeout and
+/// the body limit; per route, one of the two server-wide limits.
 ///
-/// The concurrency limit (`max_concurrent_requests`) counts every request
-/// until its response body ends, so an open live stream holds its slot for
-/// as long as it is open. A request waiting for a slot is bounded by the
-/// request timeout.
+/// Every route except the live stream takes a general slot
+/// (`max_concurrent_requests`) for as long as its handler runs; a request
+/// waiting for one is bounded by the request timeout. The live stream
+/// takes only a stream slot (`max_streams`), held until the stream ends,
+/// and never waits for one: when none is free it is refused at once with
+/// `503 too_many_streams`. Open streams therefore cannot starve commands
+/// and reads.
 pub fn router(state: AppState) -> Router {
     let timeout = Duration::from_secs(state.config.request_timeout_secs);
     let max_body = state.config.max_body_bytes;
     let permits = Arc::new(tokio::sync::Semaphore::new(
         state.config.max_concurrent_requests,
     ));
+    let streams = Arc::new(tokio::sync::Semaphore::new(state.config.max_streams));
     let mut by_path: BTreeMap<&'static str, MethodRouter<AppState>> = BTreeMap::new();
     for route in ROUTES {
         let Some(mut handler) = handler_of(route) else {
@@ -328,6 +332,17 @@ pub fn router(state: AppState) -> Router {
         if records_command(route) {
             handler = handler.route_layer(axum::middleware::from_fn(mark_command));
         }
+        handler = if route.path == STREAM_PATH {
+            handler.route_layer(axum::middleware::from_fn_with_state(
+                streams.clone(),
+                limit_streams,
+            ))
+        } else {
+            handler.route_layer(axum::middleware::from_fn_with_state(
+                permits.clone(),
+                limit_concurrency,
+            ))
+        };
         let merged = match by_path.remove(route.path) {
             Some(existing) => existing.merge(handler),
             None => handler,
@@ -345,10 +360,6 @@ pub fn router(state: AppState) -> Router {
         // The limit above applies; axum's own default (2 MiB) would not
         // follow the configuration.
         .layer(DefaultBodyLimit::disable())
-        .layer(axum::middleware::from_fn_with_state(
-            permits,
-            limit_concurrency,
-        ))
         // 503: a timed-out request may have queued a command.
         .layer(TimeoutLayer::with_status_code(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -369,27 +380,36 @@ async fn mark_command(req: Request, next: Next) -> Response {
     next.run(req).await
 }
 
-/// Waits for one of the server-wide request slots and holds it until the
-/// response is complete — for a live stream, until the stream ends.
+/// The live stream route: limited by [`limit_streams`], not by the
+/// general request limit.
+const STREAM_PATH: &str = "/api/sites/{site}/stream";
+
+/// Waits for one of the server-wide general request slots and holds it
+/// while the handler runs.
 async fn limit_concurrency(
     State(permits): State<Arc<tokio::sync::Semaphore>>,
     req: Request,
     next: Next,
 ) -> Response {
-    let Ok(permit) = permits.acquire_owned().await else {
+    let Ok(_permit) = permits.acquire_owned().await else {
         // The semaphore is never closed.
         return ApiError::ShuttingDown.into_response();
     };
-    let resp = next.run(req).await;
-    let streaming = resp
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.starts_with("text/event-stream"));
-    if !streaming {
-        return resp;
-    }
-    let (parts, body) = resp.into_parts();
+    next.run(req).await
+}
+
+/// Takes one of the server-wide stream slots without waiting (`503
+/// too_many_streams` when none is free) and holds it until the response
+/// body — the stream — ends or is dropped.
+async fn limit_streams(
+    State(streams): State<Arc<tokio::sync::Semaphore>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let Ok(permit) = streams.try_acquire_owned() else {
+        return ApiError::TooManyStreams.into_response();
+    };
+    let (parts, body) = next.run(req).await.into_parts();
     let held = body.into_data_stream().map(move |chunk| {
         let _slot = &permit;
         chunk
@@ -497,13 +517,38 @@ fn create_site_error(e: crate::registry::RegistryError) -> ApiError {
 
 /// `POST /api/sites/{site}/release`: site admins only (`403` for other
 /// roles, `404` for none). Takes the site out of quarantine; `204`, whether
-/// or not it was quarantined. Membership is read by replaying the log
-/// here, since a quarantined site has no running actor.
+/// or not it was quarantined. Membership is read from the running actor's
+/// snapshot when the site is running; otherwise (quarantined, restarting
+/// or idle: no running actor) by replaying the log, once the site is known
+/// to exist.
 async fn release_site(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
     Path(site): Path<SiteId>,
 ) -> Result<StatusCode, ApiError> {
+    let roles = match state.registry.running(&site).await {
+        Some(handle) => handle.snapshot().await?.state.roles,
+        None => replayed_roles(&state, &site).await?,
+    };
+    if roles.roles_of(&principal.actor).is_empty() {
+        return Err(ApiError::NotFound);
+    }
+    if !roles.has(&principal.actor, SITE_ADMIN) {
+        return Err(ApiError::Forbidden);
+    }
+    let was_quarantined = state.registry.release(&site).await;
+    tracing::info!(site = %site, actor = %principal.actor, was_quarantined, "site release requested");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The roles of a site that has no running actor, by replaying its log
+/// (`404` for a site that does not exist; nothing is replayed then).
+async fn replayed_roles(state: &AppState, site: &SiteId) -> Result<RoleBook, ApiError> {
+    match state.store.head(site).await {
+        Ok(_) => {}
+        Err(StoreError::SiteNotFound) => return Err(ApiError::NotFound),
+        Err(e) => return Err(e.into()),
+    }
     let opened = AssertUnwindSafe(SiteService::open(
         state.store.clone(),
         state.clock.clone(),
@@ -512,22 +557,11 @@ async fn release_site(
     .catch_unwind()
     .await
     .map_err(|_| ApiError::Internal("replaying the site panicked".into()))?;
-    let service = match opened {
-        Ok(service) => service,
-        Err(e) if is_unknown_site(&e) => return Err(ApiError::NotFound),
-        Err(e) => return Err(e.into()),
-    };
-    let roles = &service.state().roles;
-    if roles.roles_of(&principal.actor).is_empty() {
-        return Err(ApiError::NotFound);
+    match opened {
+        Ok(service) => Ok(service.state().roles.clone()),
+        Err(e) if is_unknown_site(&e) => Err(ApiError::NotFound),
+        Err(e) => Err(e.into()),
     }
-    if !roles.has(&principal.actor, SITE_ADMIN) {
-        return Err(ApiError::Forbidden);
-    }
-    drop(service);
-    let was_quarantined = state.registry.release(&site).await;
-    tracing::info!(site = %site, actor = %principal.actor, was_quarantined, "site release requested");
-    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Runs `command` on `site`'s actor as the authenticated caller; the actor
@@ -878,7 +912,9 @@ const ACTOR_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 /// takes the single-instance lock, migrates, opens every site, serves, then
 /// drains in-flight connections (for at most `shutdown_grace_secs`; the
 /// rest are abandoned) and stops every site actor (for at most 10 s;
-/// abandoned actors are logged). A client that does not finish sending its
+/// abandoned actors are logged, and the single-instance lock is then kept
+/// until the process exits: an abandoned actor may still write, so no
+/// second instance may start meanwhile). A client that does not finish sending its
 /// request headers within 10 s is disconnected.
 pub async fn serve_on(
     listener: tokio::net::TcpListener,
@@ -917,11 +953,17 @@ pub async fn serve_on(
     };
     serve_connections(listener, app, grace, shutdown).await;
     let abandoned = registry.shutdown_within(ACTOR_SHUTDOWN_TIMEOUT).await;
-    if !abandoned.is_empty() {
+    if abandoned.is_empty() {
+        drop(lock);
+    } else {
         let sites: Vec<String> = abandoned.iter().map(|s| s.as_str().to_string()).collect();
-        tracing::error!(?sites, "site actors did not stop in time; abandoned");
+        tracing::error!(
+            ?sites,
+            "site actors did not stop in time; abandoned — keeping the instance lock until the process exits"
+        );
+        // Never released by this process: its session ends with the process.
+        std::mem::forget(lock);
     }
-    drop(lock);
     tracing::info!("permo server stopped");
     Ok(())
 }
@@ -986,9 +1028,10 @@ async fn serve_connections(
 
 /// Opens every site at startup, one after another, so each actor's startup
 /// tick applies whatever fell due while the server was down without waiting
-/// for a request. A site that fails to open is logged and left to
-/// [`SiteRegistry::get`]'s normal path (retried by the next request); it
-/// does not stop the server.
+/// for a request. A site that fails to open — including one whose replay
+/// panics — is logged and left to [`SiteRegistry::get`]'s normal path
+/// (retried by the next request, toward quarantine); it does not stop the
+/// server.
 async fn open_every_site(store: &Store, registry: &SiteRegistry) -> anyhow::Result<()> {
     for site in store.list_sites().await? {
         if let Err(error) = registry.get(&site).await {

@@ -157,6 +157,10 @@ impl Store {
         expected_head: i64,
         events: &[NewEvent],
     ) -> Result<Vec<StoredEvent>, StoreError> {
+        #[cfg(feature = "test-faults")]
+        if crate::faults::contains(&crate::faults::HANG_ON_APPEND, site) {
+            std::future::pending::<()>().await;
+        }
         let mut tx = self.pool.begin().await?;
         let row =
             sqlx::query("SELECT head_seq, head_hash FROM sites WHERE site_id = $1 FOR UPDATE")
@@ -203,6 +207,11 @@ impl Store {
 
     /// Every event of `site`, ordered by `seq` (empty for an unknown site).
     pub async fn read_events(&self, site: &SiteId) -> Result<Vec<StoredEvent>, StoreError> {
+        #[cfg(feature = "test-faults")]
+        #[allow(clippy::panic)]
+        if crate::faults::contains(&crate::faults::PANIC_ON_READ, site) {
+            panic!("injected fault: reading the events of {site} panicked");
+        }
         fetch_events(&self.pool, site).await
     }
 

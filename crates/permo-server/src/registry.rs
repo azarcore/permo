@@ -11,7 +11,8 @@
 //! actor's memory is discarded. Restarts back off 100 ms, 200 ms, 400 ms …
 //! (capped at 10 s); the fifth failure within 60 s (by the injected clock)
 //! quarantines the site until [`SiteRegistry::release`]. `get` waits while a
-//! restart is pending.
+//! restart is pending. A replay that panics while `get` opens an idle site
+//! is caught (it never unwinds into the caller) and counts as a failure too.
 //!
 //! The registry owns one live broadcast sender per site and hands a clone
 //! to every actor incarnation, so subscribers survive restarts. Next to it,
@@ -65,6 +66,10 @@ pub enum RegistryError {
     /// The site could not be opened (or created).
     #[error("cannot open the site: {0}")]
     Open(ServiceError),
+    /// Opening the site (replaying its log) panicked. Counts as a failure
+    /// toward quarantine.
+    #[error("cannot open the site: replaying its log panicked")]
+    OpenPanicked,
     /// The site failed repeatedly and is out of service until released.
     #[error("the site is quarantined after repeated failures")]
     Quarantined,
@@ -161,22 +166,33 @@ impl SiteRegistry {
                     changed.await;
                 }
                 Phase::Idle => {
-                    let opened = SiteService::open(
+                    // A panicking replay must not unwind into the caller
+                    // (at startup that would stop the whole server).
+                    let opened = AssertUnwindSafe(SiteService::open(
                         self.inner.store.clone(),
                         self.inner.clock.clone(),
                         site.clone(),
-                    )
+                    ))
+                    .catch_unwind()
                     .await;
                     return match opened {
-                        Ok(service) => Ok(self.inner.start(&slot, &mut st, service).await),
-                        Err(e) if is_unknown_site(&e) => {
+                        Ok(Ok(service)) => Ok(self.inner.start(&slot, &mut st, service).await),
+                        Ok(Err(e)) if is_unknown_site(&e) => {
                             if st.failures.is_empty() {
                                 st.removed = true;
                                 self.inner.forget(&slot).await;
                             }
                             Err(RegistryError::UnknownSite)
                         }
-                        Err(e) => Err(RegistryError::Open(e)),
+                        Ok(Err(e)) => Err(RegistryError::Open(e)),
+                        Err(_) => {
+                            tracing::error!(site = %site, "opening the site panicked");
+                            if self.inner.note_failure(&slot, &mut st) {
+                                Err(RegistryError::Quarantined)
+                            } else {
+                                Err(RegistryError::OpenPanicked)
+                            }
+                        }
                     };
                 }
             }
@@ -236,6 +252,17 @@ impl SiteRegistry {
     /// The availability signal of `site` (created with its slot).
     pub async fn status(&self, site: &SiteId) -> watch::Receiver<SlotStatus> {
         self.inner.slot(site).await.status.subscribe()
+    }
+
+    /// The handle of `site`'s actor if it is running now. Never opens the
+    /// site (nor creates its slot).
+    pub async fn running(&self, site: &SiteId) -> Option<SiteHandle> {
+        let slot = self.inner.slots.lock().await.get(site).cloned()?;
+        let st = slot.state.lock().await;
+        match &st.phase {
+            Phase::Running(handle) if !handle.tx.is_closed() => Some(handle.clone()),
+            _ => None,
+        }
     }
 
     /// The handles of every site whose actor is running now. Never opens a
@@ -396,6 +423,23 @@ impl Inner {
         (handle, join)
     }
 
+    /// Records one failure of `slot` (the caller holds its state lock); the
+    /// fifth within the window quarantines the site. Returns whether it is
+    /// now quarantined.
+    fn note_failure(&self, slot: &Slot, st: &mut SlotState) -> bool {
+        let now = self.clock.now();
+        st.failures.retain(|t| now - *t < QUARANTINE_WINDOW);
+        st.failures.push_back(now);
+        if st.failures.len() < QUARANTINE_FAILURES {
+            return false;
+        }
+        tracing::error!(site = %slot.site, failures = st.failures.len(), "site quarantined");
+        st.phase = Phase::Quarantined;
+        slot.status.send_replace(SlotStatus::Quarantined);
+        slot.changed.notify_waiters();
+        true
+    }
+
     /// After the actor whose channel is `own` failed: back off, then reopen
     /// the site from the log. Returns the new actor, or `None` once the site
     /// is quarantined, released, taken over by someone else, or the registry
@@ -421,14 +465,7 @@ impl Inner {
                     slot.changed.notify_waiters();
                     return None;
                 }
-                let now = self.clock.now();
-                st.failures.retain(|t| now - *t < QUARANTINE_WINDOW);
-                st.failures.push_back(now);
-                if st.failures.len() >= QUARANTINE_FAILURES {
-                    tracing::error!(site = %slot.site, failures = st.failures.len(), "site quarantined");
-                    st.phase = Phase::Quarantined;
-                    slot.status.send_replace(SlotStatus::Quarantined);
-                    slot.changed.notify_waiters();
+                if self.note_failure(slot, &mut st) {
                     return None;
                 }
                 st.phase = Phase::Restarting;

@@ -61,6 +61,7 @@ const KEYS: &[&str] = &[
     "max_body_bytes",
     "shutdown_grace_secs",
     "max_concurrent_requests",
+    "max_streams",
 ];
 
 impl TomlError {
@@ -84,7 +85,9 @@ impl TomlError {
 
 /// `message` with every `"…"` value removed, and every `` `…` `` segment
 /// removed unless it is a configuration key or a short token (punctuation,
-/// an escape letter).
+/// an escape letter). Inside `"…"` a backslash escapes the next character
+/// (values are printed with Rust's string escapes), so an escaped quote
+/// never ends the value early.
 fn redact(message: &str) -> String {
     let mut out = String::with_capacity(message.len());
     let mut rest = message;
@@ -93,7 +96,7 @@ fn redact(message: &str) -> String {
         out.push_str(head);
         let quote = tail.chars().next().unwrap_or('"');
         let body = tail.get(1..).unwrap_or("");
-        let Some(end) = body.find(quote) else {
+        let Some(end) = closing(body, quote) else {
             // Unterminated: drop everything after the quote.
             out.push(quote);
             out.push_str("<redacted>");
@@ -108,6 +111,22 @@ fn redact(message: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// Byte index of the `quote` that closes `body` (which starts right after
+/// the opening quote); for `"`, a backslash escapes the character after it.
+fn closing(body: &str, quote: char) -> Option<usize> {
+    let mut escaped = false;
+    for (i, c) in body.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if quote == '"' && c == '\\' {
+            escaped = true;
+        } else if c == quote {
+            return Some(i);
+        }
+    }
+    None
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -129,9 +148,14 @@ pub struct ServerConfig {
     /// before abandoning them (default 30).
     pub shutdown_grace_secs: u64,
     /// Requests processed at once, server-wide (default 512); further
-    /// requests wait (bounded by the request timeout). An open live stream
-    /// holds its slot until it ends.
+    /// requests wait (bounded by the request timeout). Live streams do not
+    /// count here (see `max_streams`).
     pub max_concurrent_requests: usize,
+    /// Live streams open at once, server-wide (default 256; must be less
+    /// than `max_concurrent_requests`). Each open stream holds one of these
+    /// slots until it ends; a stream beyond them is refused at once with
+    /// `503 too_many_streams`.
+    pub max_streams: usize,
 }
 
 impl fmt::Debug for ServerConfig {
@@ -145,6 +169,7 @@ impl fmt::Debug for ServerConfig {
             .field("max_body_bytes", &self.max_body_bytes)
             .field("shutdown_grace_secs", &self.shutdown_grace_secs)
             .field("max_concurrent_requests", &self.max_concurrent_requests)
+            .field("max_streams", &self.max_streams)
             .finish()
     }
 }
@@ -161,6 +186,7 @@ struct FileConfig {
     max_body_bytes: Option<usize>,
     shutdown_grace_secs: Option<u64>,
     max_concurrent_requests: Option<usize>,
+    max_streams: Option<usize>,
 }
 
 /// Replaces `slot` with the parsed value of `env[var]`, if set.
@@ -233,10 +259,22 @@ impl ServerConfig {
             "PERMO_MAX_CONCURRENT_REQUESTS",
             "count",
         )?;
+        env_override(&mut file.max_streams, env, "PERMO_MAX_STREAMS", "count")?;
         let database_url = file
             .database_url
             .filter(|u| !u.trim().is_empty())
             .ok_or(ConfigError::Missing("database_url"))?;
+        let max_concurrent_requests = positive(
+            file.max_concurrent_requests.unwrap_or(512),
+            "max_concurrent_requests",
+        )?;
+        let max_streams = positive(file.max_streams.unwrap_or(256), "max_streams")?;
+        if max_streams >= max_concurrent_requests {
+            return Err(ConfigError::Invalid {
+                field: "max_streams",
+                reason: "must be less than max_concurrent_requests",
+            });
+        }
         Ok(ServerConfig {
             bind: file
                 .bind
@@ -259,10 +297,8 @@ impl ServerConfig {
                 file.shutdown_grace_secs.unwrap_or(30),
                 "shutdown_grace_secs",
             )?,
-            max_concurrent_requests: positive(
-                file.max_concurrent_requests.unwrap_or(512),
-                "max_concurrent_requests",
-            )?,
+            max_concurrent_requests,
+            max_streams,
         })
     }
 

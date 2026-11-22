@@ -5,6 +5,7 @@
     clippy::indexing_slicing
 )]
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,10 +16,13 @@ use permo_core::{ActorId, ManualClock, RoleId, SiteId, Timestamp};
 use permo_events::{Command, EventBody, PackPin, decode};
 use permo_pack::read_pack_sources;
 use permo_server::{
-    ActorConfig, ActorError, HandleError, HookAction, RegistryError, SiteHandle, SiteRegistry,
+    ActorConfig, ActorError, HandleError, HookAction, RegistryError, ServerConfig, SiteHandle,
+    SiteRegistry, serve_on,
 };
 use permo_store::{Store, StoreError};
-use sqlx::PgPool;
+use serde_json::{Value, json};
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{ConnectOptions, PgPool};
 
 const VOCAB: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -386,4 +390,193 @@ async fn no_new_actor_after_shutdown(pool: PgPool) {
     assert!(store.read_events(&other()).await.unwrap().is_empty());
     let r = handle.snapshot().await.err();
     assert!(matches!(r, Some(HandleError::Stopped)), "{r:?}");
+}
+
+// ---------------------------------------------------------------------------
+// Plan 3a residuals: startup panic isolation, lock kept on abandon
+// ---------------------------------------------------------------------------
+
+const PASSWORD: &str = "correct horse battery";
+
+/// A login and token for `actor` (one of [`ACTORS`]).
+async fn token_of(store: &Store, actor: &str) -> String {
+    let account = store
+        .create_account(&ActorId::new(actor), actor, PASSWORD, at(6, 0))
+        .await
+        .unwrap();
+    store
+        .issue_token(&account, "test", at(6, 0))
+        .await
+        .unwrap()
+        .1
+}
+
+/// A `serve_on` incarnation against the test database on an ephemeral
+/// port, once it answers `/api/health`: (base URL, stop, server task).
+async fn serve(
+    opts: &PgConnectOptions,
+    file: &str,
+) -> (
+    String,
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<anyhow::Result<()>>,
+) {
+    let cfg = ServerConfig::from_toml(
+        file,
+        &BTreeMap::from([(
+            "PERMO_DATABASE_URL".to_string(),
+            opts.to_url_lossy().to_string(),
+        )]),
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(serve_on(
+        listener,
+        cfg,
+        Arc::new(ManualClock::new(at(7, 0))),
+        async {
+            let _ = stopped.await;
+        },
+    ));
+    let http = reqwest::Client::new();
+    for _ in 0..250 {
+        if let Ok(resp) = http.get(format!("{base}/api/health")).send().await
+            && resp.status() == reqwest::StatusCode::OK
+        {
+            return (base, stop, server);
+        }
+        if server.is_finished() {
+            panic!("server exited during startup: {:?}", server.await);
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("server did not become healthy");
+}
+
+async fn http_get(base: &str, token: &str, path: &str) -> (u16, Value) {
+    let resp = reqwest::Client::new()
+        .get(format!("{base}{path}"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    let text = resp.text().await.unwrap();
+    (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+/// A site whose replay panics does not take the server down at startup:
+/// the other sites are served, and the panicking site counts its failures
+/// toward quarantine like any other.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn replay_panic_does_not_abort_startup(pool_opts: PgPoolOptions, opts: PgConnectOptions) {
+    let store = store_of(pool_opts.connect_with(opts.clone()).await.unwrap()).await;
+    let token = token_of(&store, "root").await;
+    let doomed = SiteId::new("replay-panics-at-startup");
+    let setup = registry(&store, cfg());
+    create(&setup, &store, SiteId::new("fine")).await;
+    create(&setup, &store, doomed.clone()).await;
+    setup.shutdown().await;
+    Store::panic_reading_events_of(&doomed);
+
+    let (base, stop, server) = serve(&opts, "request_timeout_secs = 30").await;
+    let (status, body) = http_get(&base, &token, "/api/sites/fine").await;
+    assert_eq!(status, 200, "{body}");
+    // Every attempt to open the doomed site fails (500, the panic is not
+    // shown) until it is quarantined (503).
+    let mut seen = Vec::new();
+    for _ in 0..10 {
+        let (status, body) = http_get(&base, &token, &format!("/api/sites/{doomed}")).await;
+        seen.push((status, body["error"].clone()));
+        if status == 503 {
+            break;
+        }
+        assert_eq!(
+            (status, &body["error"]),
+            (500, &json!("internal")),
+            "{body}"
+        );
+    }
+    assert_eq!(
+        seen.last(),
+        Some(&(503, json!("quarantined"))),
+        "never quarantined: {seen:?}"
+    );
+    // Startup counted as one failure: quarantined on the 4th request.
+    assert_eq!(seen.len(), 4, "{seen:?}");
+    let (status, body) = http_get(&base, &token, "/api/sites/fine").await;
+    assert_eq!(status, 200, "{body}");
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(15), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+/// When a site actor does not stop in time at shutdown it is abandoned
+/// (it may still write); the server keeps the single-instance lock until
+/// the process exits, so no second instance can start a writer for the
+/// same site meanwhile.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn abandoned_actor_keeps_instance_lock(pool_opts: PgPoolOptions, opts: PgConnectOptions) {
+    let pool = pool_opts.connect_with(opts.clone()).await.unwrap();
+    let store = store_of(pool.clone()).await;
+    let token = token_of(&store, "root").await;
+    let stuck = SiteId::new("append-hangs-at-shutdown");
+    let setup = registry(&store, cfg());
+    create(&setup, &store, stuck.clone()).await;
+    setup.shutdown().await;
+    Store::hang_appends_to(&stuck);
+
+    let (base, stop, server) =
+        serve(&opts, "request_timeout_secs = 1\nshutdown_grace_secs = 1").await;
+    // The actor is stuck in an append that never completes.
+    let resp = reqwest::Client::new()
+        .post(format!("{base}/api/sites/{stuck}/roles"))
+        .bearer_auth(&token)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .body(json!({"actor": "alice", "role": "requester"}).to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 503);
+    stop.send(()).unwrap();
+    // Connections drain (1 s), the actor is abandoned after 10 s.
+    tokio::time::timeout(Duration::from_secs(30), server)
+        .await
+        .expect("server did not stop")
+        .unwrap()
+        .unwrap();
+
+    let refused = Store::from_pool(pool.clone()).acquire_instance_lock().await;
+    assert!(
+        matches!(refused, Err(StoreError::InstanceLocked)),
+        "the lock was released with an abandoned actor: {refused:?}"
+    );
+    // Cleanup: end the session that holds the kept lock (as process exit
+    // would); then the lock is free again.
+    sqlx::query(
+        "SELECT pg_terminate_backend(pid) FROM pg_locks \
+         WHERE locktype = 'advisory' AND pid <> pg_backend_pid() \
+         AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut reacquired = false;
+    for _ in 0..100 {
+        if Store::from_pool(pool.clone())
+            .acquire_instance_lock()
+            .await
+            .is_ok()
+        {
+            reacquired = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(reacquired);
 }

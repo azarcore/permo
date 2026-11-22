@@ -55,6 +55,9 @@ pub enum ApiError {
     Quarantined,
     #[error("the server is shutting down")]
     ShuttingDown,
+    /// Every live-stream slot (`max_streams`) is taken (`503`).
+    #[error("too many live streams are open; retry later")]
+    TooManyStreams,
     #[error("the site changed concurrently; the command was not executed")]
     Conflict,
     #[error("the site already exists")]
@@ -95,7 +98,8 @@ impl ApiError {
             | ApiError::Timeout
             | ApiError::OutcomeUnknown(_)
             | ApiError::Quarantined
-            | ApiError::ShuttingDown => StatusCode::SERVICE_UNAVAILABLE,
+            | ApiError::ShuttingDown
+            | ApiError::TooManyStreams => StatusCode::SERVICE_UNAVAILABLE,
             ApiError::Conflict | ApiError::SiteExists | ApiError::ChainBroken { .. } => {
                 StatusCode::CONFLICT
             }
@@ -126,6 +130,7 @@ impl ApiError {
             ApiError::OutcomeUnknown(_) => "outcome_unknown",
             ApiError::Quarantined => "quarantined",
             ApiError::ShuttingDown => "shutting_down",
+            ApiError::TooManyStreams => "too_many_streams",
             ApiError::Conflict => "conflict",
             ApiError::SiteExists => "site_exists",
             ApiError::ChainBroken { .. } => "chain_broken",
@@ -240,6 +245,7 @@ impl From<RegistryError> for ApiError {
             RegistryError::Quarantined => ApiError::Quarantined,
             RegistryError::Closed => ApiError::ShuttingDown,
             RegistryError::Open(e) => ApiError::from(e),
+            RegistryError::OpenPanicked => ApiError::Internal("replaying the site panicked".into()),
         }
     }
 }

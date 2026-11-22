@@ -1567,9 +1567,11 @@ fn config_shutdown_and_concurrency_fields() {
     let cfg = ServerConfig::from_toml("database_url = \"x\"", &BTreeMap::new()).unwrap();
     assert_eq!(cfg.shutdown_grace_secs, 30);
     assert_eq!(cfg.max_concurrent_requests, 512);
+    assert_eq!(cfg.max_streams, 256);
     let env: BTreeMap<String, String> = [
         ("PERMO_SHUTDOWN_GRACE_SECS", "5"),
         ("PERMO_MAX_CONCURRENT_REQUESTS", "16"),
+        ("PERMO_MAX_STREAMS", "8"),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -1577,11 +1579,63 @@ fn config_shutdown_and_concurrency_fields() {
     let cfg = ServerConfig::from_toml("database_url = \"x\"", &env).unwrap();
     assert_eq!(cfg.shutdown_grace_secs, 5);
     assert_eq!(cfg.max_concurrent_requests, 16);
-    for zero in ["shutdown_grace_secs = 0", "max_concurrent_requests = 0"] {
+    assert_eq!(cfg.max_streams, 8);
+    for zero in [
+        "shutdown_grace_secs = 0",
+        "max_concurrent_requests = 0",
+        "max_streams = 0",
+    ] {
         assert!(matches!(
             ServerConfig::from_toml(&format!("database_url = \"x\"\n{zero}"), &BTreeMap::new()),
             Err(ConfigError::Invalid { .. })
         ));
+    }
+    // Streams must leave room for commands and reads.
+    for (limits, ok) in [
+        ("max_concurrent_requests = 16\nmax_streams = 16", false),
+        ("max_concurrent_requests = 16\nmax_streams = 17", false),
+        ("max_concurrent_requests = 16", false),
+        ("max_concurrent_requests = 16\nmax_streams = 15", true),
+    ] {
+        let parsed =
+            ServerConfig::from_toml(&format!("database_url = \"x\"\n{limits}"), &BTreeMap::new());
+        if ok {
+            assert!(parsed.is_ok(), "{limits}: {parsed:?}");
+        } else {
+            assert!(
+                matches!(
+                    parsed,
+                    Err(ConfigError::Invalid {
+                        field: "max_streams",
+                        ..
+                    })
+                ),
+                "{limits}: {parsed:?}"
+            );
+        }
+    }
+}
+
+/// Redaction understands escaped quotes inside a quoted value: no part of
+/// the value is ever printed.
+#[test]
+fn redaction_handles_escaped_quotes() {
+    for file in [
+        r#"tick_interval_secs = "ab\"SECRETPW""#,
+        r#"tick_interval_secs = "\"SECRETPW\"""#,
+        r#"tick_interval_secs = 'a"SECRETPW'"#,
+        r#"tick_interval_secs = 'a\"SECRETPW'"#,
+        r#"tick_interval_secs = "a\\\"SECRETPW""#,
+        r#"bind = "x\"SECRETPW\"y""#,
+        r#"bind = 'SECRETPW\'"#,
+    ] {
+        let file = format!("database_url = \"x\"\n{file}");
+        let err = ServerConfig::from_toml(&file, &BTreeMap::new()).unwrap_err();
+        assert!(matches!(err, ConfigError::Toml(_)), "{file:?}: {err}");
+        for text in [err.to_string(), format!("{err:?}")] {
+            assert!(!text.contains("SECRETPW"), "{file:?} printed: {text}");
+            assert!(!text.contains("SECRET"), "{file:?} printed: {text}");
+        }
     }
 }
 
@@ -1733,9 +1787,9 @@ async fn timeouts_and_concurrency_limit(pool: PgPool) {
     );
     release.notify_one();
 
-    // One request slot, held by an open stream: a health probe waits for it
-    // and times out with the plain message.
-    let app = app_with("max_concurrent_requests = 1");
+    // An open stream holds no general request slot (only a stream slot):
+    // with two general slots and one stream open, both stay free.
+    let app = app_with("max_concurrent_requests = 2\nmax_streams = 1");
     let stream = app
         .clone()
         .oneshot(
@@ -1747,16 +1801,12 @@ async fn timeouts_and_concurrency_limit(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(stream.status(), StatusCode::OK);
-    let (status, body) = send(&app, get("/api/health", None)).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-    assert_eq!(
-        body,
-        json!({"error": "timeout", "message": "the request timed out"})
+    let (first, second) = tokio::join!(
+        send(&app, get("/api/health", None)),
+        send(&app, get("/api/health", None))
     );
-    // The stream ends: its slot is free again.
+    assert_eq!((first.0, second.0), (StatusCode::OK, StatusCode::OK));
     drop(stream);
-    let (status, _) = send(&app, get("/api/health", None)).await;
-    assert_eq!(status, StatusCode::OK);
 }
 
 /// `GET /api/sites` lists only running sites and never opens one: a site
@@ -1898,4 +1948,50 @@ async fn release_is_site_admin_only(pool: PgPool) {
         .unwrap();
     let resp = w.app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+}
+
+/// `POST /release` checks the caller's role on the running actor's snapshot
+/// when the site is running (no replay: here a replay would panic), and
+/// replays the log only for a site that is not running.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn release_role_check_uses_snapshot(pool: PgPool) {
+    let w = world(pool, ActorConfig::default()).await;
+    w.site("release-from-snapshot").await;
+    w.site("release-by-replay").await;
+    permo_store::Store::panic_reading_events_of(&permo_core::SiteId::new("release-from-snapshot"));
+    let release = |app: &Router, who: &str, site: &str| {
+        let req = Request::post(format!("/api/sites/{site}/release"))
+            .header(header::AUTHORIZATION, w.auth(who))
+            .body(Body::empty())
+            .unwrap();
+        let app = app.clone();
+        async move { app.oneshot(req).await.unwrap().status() }
+    };
+    let site = "release-from-snapshot";
+    assert_eq!(
+        release(&w.app, "mallory", site).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(release(&w.app, "alice", site).await, StatusCode::FORBIDDEN);
+    assert_eq!(release(&w.app, "root", site).await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        release(&w.app, "root", "release-nowhere").await,
+        StatusCode::NOT_FOUND
+    );
+    // A server where nothing is running: the role check replays the log.
+    let clock: Arc<dyn Clock> = w.clock.clone();
+    let idle = router(AppState {
+        store: w.store.clone(),
+        registry: SiteRegistry::new(w.store.clone(), clock.clone(), ActorConfig::default()),
+        clock,
+        config: config(),
+    });
+    let site = "release-by-replay";
+    assert_eq!(release(&idle, "mallory", site).await, StatusCode::NOT_FOUND);
+    assert_eq!(release(&idle, "alice", site).await, StatusCode::FORBIDDEN);
+    assert_eq!(release(&idle, "root", site).await, StatusCode::NO_CONTENT);
+    assert_eq!(
+        release(&idle, "root", "release-nowhere").await,
+        StatusCode::NOT_FOUND
+    );
 }

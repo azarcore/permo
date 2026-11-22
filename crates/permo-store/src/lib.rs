@@ -116,6 +116,23 @@ impl Store {
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// **Test-only** (feature `test-faults`), **process-wide**: from now on
+    /// every [`Store::read_events`] of `site` (on any store, including one a
+    /// server connects itself) panics, so replaying the site panics. Use a
+    /// site id no other test uses.
+    #[cfg(feature = "test-faults")]
+    pub fn panic_reading_events_of(site: &permo_core::SiteId) {
+        faults::insert(&faults::PANIC_ON_READ, site);
+    }
+
+    /// **Test-only** (feature `test-faults`), **process-wide**: from now on
+    /// every [`Store::append`] to `site` (on any store) never completes, as
+    /// if the database stalled. Use a site id no other test uses.
+    #[cfg(feature = "test-faults")]
+    pub fn hang_appends_to(site: &permo_core::SiteId) {
+        faults::insert(&faults::HANG_ON_APPEND, site);
+    }
+
     /// Takes the single-instance advisory lock on a connection detached
     /// from the pool, held by the returned guard; `InstanceLocked` if another
     /// session holds it.
@@ -137,5 +154,32 @@ impl Store {
     pub async fn migrate(&self) -> Result<(), StoreError> {
         sqlx::migrate!("./migrations").run(&self.pool).await?;
         Ok(())
+    }
+}
+
+/// Process-wide fault switches (feature `test-faults`), keyed by site id:
+/// a server under test connects its own store, so per-store switches would
+/// not reach it.
+#[cfg(feature = "test-faults")]
+pub(crate) mod faults {
+    use std::collections::BTreeSet;
+    use std::sync::Mutex;
+
+    use permo_core::SiteId;
+
+    pub(crate) static PANIC_ON_READ: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    pub(crate) static HANG_ON_APPEND: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+    pub(crate) fn insert(set: &Mutex<BTreeSet<String>>, site: &SiteId) {
+        let mut set = set
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        set.insert(site.as_str().to_string());
+    }
+
+    pub(crate) fn contains(set: &Mutex<BTreeSet<String>>, site: &SiteId) -> bool {
+        set.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(site.as_str())
     }
 }

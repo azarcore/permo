@@ -9,3 +9,4 @@ if command -v cargo-deny >/dev/null 2>&1; then
 else
   echo "warning: cargo-deny not installed; skipping licence/advisory checks" >&2
 fi
+scripts/trace.sh

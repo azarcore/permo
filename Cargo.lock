@@ -380,6 +380,13 @@ version = "0.1.0"
 [[package]]
 name = "permo-module"
 version = "0.1.0"
+dependencies = [
+ "permo-core",
+ "permo-engine",
+ "permo-pack",
+ "semver",
+ "thiserror",
+]
 
 [[package]]
 name = "permo-pack"

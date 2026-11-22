@@ -7,3 +7,7 @@
         clippy::indexing_slicing
     )
 )]
+
+mod registry;
+
+pub use registry::{Module, ModuleManifest, ModuleRegistry, RegistryError};

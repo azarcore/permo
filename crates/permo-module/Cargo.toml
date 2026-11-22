@@ -7,3 +7,10 @@ license.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+permo-core = { path = "../permo-core" }
+permo-engine = { path = "../permo-engine" }
+permo-pack = { path = "../permo-pack" }
+semver = { workspace = true }
+thiserror = { workspace = true }

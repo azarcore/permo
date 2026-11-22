@@ -8,13 +8,19 @@ use permo_core::{
     ActorId, ControlKindId, Decision, ModuleId, PermitId, TimeWindow, Timestamp, Verdict,
 };
 use permo_engine::{Activity, CheckRequest, Engine, RecheckOutcome, Site};
-use permo_pack::PackSet;
+use permo_pack::{OverrideRules, PackSet};
 use permo_spatial::Shape;
 
 use crate::model::{
-    ActorContext, AttachedControl, PendingHandover, Permit, PermitError, PermitState, Signature,
-    Transition,
+    ActorContext, AttachedControl, Override, PendingHandover, Permit, PermitError, PermitState,
+    Signature, Transition,
 };
+
+/// Pack role allowed to override a Red verdict (spec §15.9).
+const OVERRIDE_AUTHORITY: &str = "override-authority";
+
+/// Longest override reason, in characters.
+const MAX_REASON_CHARS: usize = 500;
 
 /// All permits of one site, keyed by id.
 #[derive(Clone, Debug, Default)]
@@ -43,6 +49,8 @@ fn is_valid(state: &PermitState, t: &Transition) -> bool {
                 S::Suspended { .. },
                 T::Resume | T::Handover { .. } | T::AcceptHandover | T::WithdrawHandover
             )
+            // An overridden permit can always be stopped or finished.
+            | (S::ActiveOverridden { .. }, T::Suspend { .. } | T::Complete)
             | (S::AwaitingClose | S::Expired, T::Close)
     )
 }
@@ -100,6 +108,16 @@ fn attach_controls(permit: &mut Permit, decision: &Decision) {
     }
 }
 
+/// The messages of the decision's reasons, joined.
+fn reasons_text(decision: &Decision) -> String {
+    decision
+        .reasons
+        .iter()
+        .map(|r| r.message.as_str())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 fn unconfirmed_kinds(permit: &Permit, now: Timestamp) -> Vec<ControlKindId> {
     permit
         .controls
@@ -155,6 +173,7 @@ impl PermitBook {
             ));
         }
         let permit = Permit {
+            overrides: Vec::new(),
             id: id.clone(),
             permit_type: permit_type.to_string(),
             work_type: pt.work_type.clone(),
@@ -318,6 +337,85 @@ impl PermitBook {
         Ok(next)
     }
 
+    /// Emergency override (spec §15.9): puts an `Approved` (also blocked) or
+    /// `Suspended` permit into `ActiveOverridden` for `duration_minutes`.
+    /// The engine's verdict is not changed (it is recorded as the permit's
+    /// `last_decision`, typically Red); controls are not required to be
+    /// confirmed but are still attached. Order: role `override-authority`
+    /// (`Forbidden`), state and window (`InvalidOverride`), reason
+    /// (1..=500 characters, not blank), category (one of `rules`), duration
+    /// (1..=`max_override_minutes`). The permit's activity is (re-)added to
+    /// the site if missing. Nothing changes on error.
+    #[allow(clippy::too_many_arguments)]
+    pub fn override_permit(
+        &mut self,
+        site: &mut Site,
+        engine: &Engine,
+        actor: &ActorContext,
+        id: &PermitId,
+        reason: String,
+        category: String,
+        duration_minutes: u32,
+        rules: &OverrideRules,
+        now: Timestamp,
+    ) -> Result<PermitState, PermitError> {
+        let permit = self.permits.get_mut(id).ok_or(PermitError::UnknownPermit)?;
+        let role = permo_core::RoleId::new(OVERRIDE_AUTHORITY);
+        if !actor.roles.contains(&role) {
+            return Err(PermitError::Forbidden {
+                needed: BTreeSet::from([role]),
+            });
+        }
+        let invalid = |m: String| Err(PermitError::InvalidOverride(m));
+        if !matches!(
+            permit.state,
+            PermitState::Approved { .. } | PermitState::Suspended { .. }
+        ) {
+            return invalid(format!("not allowed from state {}", permit.state.name()));
+        }
+        if permit.window.has_ended_at(now) {
+            return invalid("the permit's window has ended".into());
+        }
+        if reason.trim().is_empty() || reason.chars().count() > MAX_REASON_CHARS {
+            return invalid(format!(
+                "reason must be 1 to {MAX_REASON_CHARS} characters and not blank"
+            ));
+        }
+        if !rules.categories.contains(&category) {
+            return invalid(format!("unknown category {category:?}"));
+        }
+        if duration_minutes == 0 || duration_minutes > rules.max_override_minutes {
+            return invalid(format!(
+                "duration must be 1 to {} minutes",
+                rules.max_override_minutes
+            ));
+        }
+        let Some(expires_at) = TimeDelta::try_minutes(i64::from(duration_minutes))
+            .and_then(|d| now.checked_add_signed(d))
+        else {
+            return invalid("expiry time out of range".into());
+        };
+        if site.activity(&permit.activity_id()).is_none() {
+            site.add_activity(permit_activity(site, permit)?)
+                .map_err(PermitError::Site)?;
+        }
+        let decision = engine.check(site, &check_request(permit), now);
+        attach_controls(permit, &decision);
+        let override_ = Override {
+            by: actor.id.clone(),
+            reason,
+            category,
+            signed_at: now,
+            expires_at,
+        };
+        permit.overrides.push(override_.clone());
+        permit.state = PermitState::ActiveOverridden { override_ };
+        // An offer only lives while the permit is Active or Suspended.
+        permit.pending_handover = None;
+        permit.last_decision = Some(decision);
+        Ok(permit.state.clone())
+    }
+
     /// Records confirmation of every attached control of `kind` (attaching
     /// one if none is). The actor must hold the pack's `confirm_role`; an
     /// undefined kind can be confirmed by nobody.
@@ -376,8 +474,24 @@ impl PermitBook {
     /// and valid at the decision's `evaluated_at` is suspended by the system
     /// (ruling R16). System-suspended permits stay suspended: resuming is a
     /// human act.
+    ///
+    /// An `ActiveOverridden` permit is not suspended by Red while the
+    /// decision's `evaluated_at` is before its `expires_at`; at or after it,
+    /// Red suspends it with reason `"override expired: …"`. An Active permit
+    /// suspended by Red because of a current override names it in its
+    /// reason: `"override of permit <id> by <actor> (<category>): …"`.
     pub fn apply_recheck(&mut self, outcomes: &[RecheckOutcome]) {
         for o in outcomes {
+            // The current overrides this decision's reasons relate to.
+            let overridden: Option<(PermitId, Override)> = self.permits.values().find_map(|p| {
+                let PermitState::ActiveOverridden { override_ } = &p.state else {
+                    return None;
+                };
+                let aid = p.activity_id();
+                let related = o.decision.reasons.iter().any(|r| r.related.contains(&aid));
+                (related && o.decision.evaluated_at < override_.expires_at)
+                    .then(|| (p.id.clone(), override_.clone()))
+            });
             let Some(permit) = self
                 .permits
                 .values_mut()
@@ -388,17 +502,28 @@ impl PermitBook {
             let red = o.decision.verdict.is_red();
             match (&permit.state, red) {
                 (PermitState::Active, true) => {
-                    let reason = o
-                        .decision
-                        .reasons
-                        .iter()
-                        .map(|r| r.message.as_str())
-                        .collect::<Vec<_>>()
-                        .join("; ");
+                    let reasons = reasons_text(&o.decision);
+                    let reason = match &overridden {
+                        Some((pid, ov)) => format!(
+                            "override of permit {pid} by {} ({}): {reasons}",
+                            ov.by, ov.category
+                        ),
+                        None => reasons,
+                    };
                     permit.state = PermitState::Suspended {
                         by_system: true,
                         reason,
                     };
+                }
+                (PermitState::ActiveOverridden { override_ }, red) => {
+                    if red && o.decision.evaluated_at >= override_.expires_at {
+                        permit.state = PermitState::Suspended {
+                            by_system: true,
+                            reason: format!("override expired: {}", reasons_text(&o.decision)),
+                        };
+                    } else {
+                        attach_controls(permit, &o.decision);
+                    }
                 }
                 (PermitState::Approved { .. }, true) => {
                     permit.state = PermitState::Approved { blocked: true };
@@ -430,21 +555,63 @@ impl PermitBook {
         }
     }
 
-    /// Time-driven changes: ended windows expire Approved/Active/Suspended
-    /// permits (their activity stays, open-ended, until `Close`); an expired
-    /// control (`valid_until <= now`) suspends an Active permit. Returns the
-    /// permits whose state changed, in id order.
-    pub fn tick(&mut self, site: &mut Site, now: Timestamp) -> Result<Vec<PermitId>, PermitError> {
+    /// Time-driven changes: ended windows expire Approved/Active/
+    /// ActiveOverridden/Suspended permits (their activity stays, open-ended,
+    /// until `Close`); an override at or after its `expires_at` re-checks the
+    /// permit: Red → `Suspended { by_system: true, reason: "override expired:
+    /// …" }`, otherwise `Active` (or system-suspended if a control is not
+    /// confirmed, ruling R16); an expired control (`valid_until <= now`)
+    /// suspends an Active permit. Returns the permits whose state changed, in
+    /// id order.
+    pub fn tick(
+        &mut self,
+        site: &mut Site,
+        engine: &Engine,
+        now: Timestamp,
+    ) -> Result<Vec<PermitId>, PermitError> {
         let mut changed = Vec::new();
         for permit in self.permits.values_mut() {
             let live = matches!(
                 permit.state,
-                PermitState::Approved { .. } | PermitState::Active | PermitState::Suspended { .. }
+                PermitState::Approved { .. }
+                    | PermitState::Active
+                    | PermitState::ActiveOverridden { .. }
+                    | PermitState::Suspended { .. }
             );
             if live && permit.window.has_ended_at(now) {
                 keep_open_ended(site, permit)?;
                 permit.state = PermitState::Expired;
                 permit.pending_handover = None;
+                changed.push(permit.id.clone());
+                continue;
+            }
+            if let PermitState::ActiveOverridden { override_ } = &permit.state
+                && now >= override_.expires_at
+            {
+                let d = engine.check(site, &check_request(permit), now);
+                permit.state = if d.verdict.is_red() {
+                    PermitState::Suspended {
+                        by_system: true,
+                        reason: format!("override expired: {}", reasons_text(&d)),
+                    }
+                } else {
+                    attach_controls(permit, &d);
+                    let missing = unconfirmed_kinds(permit, now);
+                    if missing.is_empty() {
+                        PermitState::Active
+                    } else {
+                        let kinds = missing
+                            .iter()
+                            .map(ControlKindId::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        PermitState::Suspended {
+                            by_system: true,
+                            reason: format!("override expired: control missing: {kinds}"),
+                        }
+                    }
+                };
+                permit.last_decision = Some(d);
                 changed.push(permit.id.clone());
                 continue;
             }

@@ -39,8 +39,9 @@ impl SignatureInput {
     }
 }
 
-/// Signable commands (`Transition`, `ConfirmControl`, `ActivatePacks`) carry
-/// `signature`; without a valid one they are recorded as errors.
+/// Signable commands (`Transition`, `ConfirmControl`, `ActivatePacks`,
+/// `Override`) carry `signature`; without a valid one they are recorded as
+/// errors.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     ActivatePacks {
@@ -81,6 +82,15 @@ pub enum Command {
         control: ControlKindId,
         signature: Option<SignatureInput>,
     },
+    /// Emergency override of a Red verdict (spec §15.9). `reason` is free
+    /// text and must not contain personal data.
+    Override {
+        permit: PermitId,
+        reason: String,
+        category: String,
+        duration_minutes: u32,
+        signature: Option<SignatureInput>,
+    },
     Tick,
     Check {
         work_type: WorkTypeId,
@@ -98,6 +108,7 @@ impl Command {
             Command::Transition { transition, .. } => Some(SignableAction::from(transition.name())),
             Command::ConfirmControl { .. } => Some(SignableAction::ConfirmControl),
             Command::ActivatePacks { .. } => Some(SignableAction::ActivatePacks),
+            Command::Override { .. } => Some(SignableAction::Override),
             Command::GrantRole { .. }
             | Command::RevokeRole { .. }
             | Command::CloseArea { .. }
@@ -113,7 +124,8 @@ impl Command {
         match self {
             Command::Transition { signature, .. }
             | Command::ConfirmControl { signature, .. }
-            | Command::ActivatePacks { signature, .. } => signature.as_ref(),
+            | Command::ActivatePacks { signature, .. }
+            | Command::Override { signature, .. } => signature.as_ref(),
             _ => None,
         }
     }

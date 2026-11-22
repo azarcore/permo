@@ -22,8 +22,8 @@ use semver::{Comparator, Op, Prerelease, VersionReq};
 
 pub use book::PermitBook;
 pub use model::{
-    ActorContext, AttachedControl, PendingHandover, Permit, PermitError, PermitState, Signature,
-    Transition, permit_activity_id,
+    ActorContext, AttachedControl, Override, PendingHandover, Permit, PermitError, PermitState,
+    Signature, Transition, permit_activity_id,
 };
 
 /// Module id; also the `source` of every permit activity.

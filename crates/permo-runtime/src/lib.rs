@@ -18,7 +18,7 @@ use permo_core::{
 use permo_engine::{CheckRequest, Engine, EngineError, RecheckOutcome, Site, SiteError};
 use permo_mod_conflicts::ConflictsModule;
 use permo_mod_permits::{
-    ActorContext, PermitBook, PermitError, PermitState, PermitsModule, Transition,
+    ActorContext, Override, PermitBook, PermitError, PermitState, PermitsModule, Transition,
     permit_activity_id,
 };
 use permo_mod_zones::{SiteModel, ZonesModule, closure_activity};
@@ -219,8 +219,54 @@ impl SiteRuntime {
             .confirm_control(actor, id, kind, self.site.packs(), now)?)
     }
 
+    /// Emergency override of permit `id` (spec §15.9) under the active packs'
+    /// override rules (`InvalidOverride` when they define none). The engine's
+    /// verdict is unchanged; every gated activity within the permit's reach
+    /// is re-checked, so conflicting Active neighbours are suspended by the
+    /// system with the override named in their reason.
+    pub fn override_permit(
+        &mut self,
+        actor: &ActorContext,
+        id: &PermitId,
+        reason: String,
+        category: String,
+        duration_minutes: u32,
+        now: Timestamp,
+    ) -> Result<PermitState, RuntimeError> {
+        let rules = self.site.packs().override_rules().ok_or_else(|| {
+            PermitError::InvalidOverride("the active packs define no override rules".into())
+        })?;
+        let state = self.permits.override_permit(
+            &mut self.site,
+            &self.engine,
+            actor,
+            id,
+            reason,
+            category,
+            duration_minutes,
+            &rules,
+            now,
+        )?;
+        let bounds = self
+            .site
+            .activity(&permit_activity_id(id))
+            .map(|a| a.reach_bounds);
+        if let Some(bounds) = bounds {
+            self.recheck_over(&bounds, now);
+        }
+        Ok(state)
+    }
+
+    /// Every override, current and expired, by permit id then in order.
+    pub fn overrides(&self) -> Vec<(PermitId, Override)> {
+        self.permits
+            .permits()
+            .flat_map(|p| p.overrides.iter().map(|o| (p.id.clone(), o.clone())))
+            .collect()
+    }
+
     pub fn tick(&mut self, now: Timestamp) -> Result<Vec<PermitId>, RuntimeError> {
-        let expired = self.permits.tick(&mut self.site, now)?;
+        let expired = self.permits.tick(&mut self.site, &self.engine, now)?;
         self.recheck_everything(now);
         Ok(expired)
     }
@@ -839,5 +885,225 @@ mod tests {
             panic!("expected Suspended, got {:?}", gm(&rt));
         };
         assert!(by_system);
+    }
+
+    fn plant(rt: &SiteRuntime) -> Shape {
+        rt.model
+            .space_shape(&SpaceId::new("L2-plant-room"))
+            .unwrap()
+            .clone()
+    }
+
+    fn oscar() -> ActorContext {
+        actor("oscar", "override-authority")
+    }
+
+    fn state_of(rt: &SiteRuntime, id: &str) -> PermitState {
+        rt.permits.get(&pid(id)).unwrap().state.clone()
+    }
+
+    /// Gas-line work in the plant room, Active 08:00-10:00; hot work next to
+    /// it approved for 10:00-12:00 (no overlap at approval).
+    fn gas_then_hot(rt: &mut SiteRuntime) {
+        let (alice, bob, ivan) = (
+            actor("alice", "requester"),
+            actor("bob", "area-authority"),
+            actor("ivan", "issuer"),
+        );
+        let plant = plant(rt);
+        rt.permit_create(
+            pid("gas"),
+            "facility-maintenance/gas-line-work",
+            ActorId::new("alice"),
+            plant,
+            win(8, 10),
+        )
+        .unwrap();
+        rt.permit_create(
+            pid("hot"),
+            "facility-maintenance/hot-work",
+            ActorId::new("alice"),
+            near_plant_room(),
+            win(10, 12),
+        )
+        .unwrap();
+        for id in ["gas", "hot"] {
+            rt.permit_transition(&alice, &pid(id), Transition::Request, at(7, 0))
+                .unwrap();
+            let s = rt
+                .permit_transition(&bob, &pid(id), Transition::Approve, at(7, 30))
+                .unwrap();
+            assert_eq!(s, PermitState::Approved { blocked: false });
+        }
+        rt.permit_transition(&ivan, &pid("gas"), Transition::Issue, at(8, 0))
+            .unwrap();
+    }
+
+    #[test]
+    fn sr_ovr_001_override_activates_blocked_permit() {
+        let mut rt = runtime();
+        gas_then_hot(&mut rt);
+        // Completing early leaves the gas work open-ended: it now overlaps
+        // the hot work, which is blocked.
+        rt.permit_transition(
+            &actor("alice", "requester"),
+            &pid("gas"),
+            Transition::Complete,
+            at(9, 0),
+        )
+        .unwrap();
+        assert_eq!(
+            state_of(&rt, "hot"),
+            PermitState::Approved { blocked: true }
+        );
+        // An issuer cannot override; the override authority can.
+        let err = rt
+            .override_permit(
+                &actor("ivan", "issuer"),
+                &pid("hot"),
+                "fire in the riser".into(),
+                "life-safety".into(),
+                60,
+                at(9, 30),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, RuntimeError::Permit(PermitError::Forbidden { .. })),
+            "{err:?}"
+        );
+        let s = rt
+            .override_permit(
+                &oscar(),
+                &pid("hot"),
+                "fire in the riser".into(),
+                "life-safety".into(),
+                60,
+                at(9, 30),
+            )
+            .unwrap();
+        let expected = Override {
+            by: ActorId::new("oscar"),
+            reason: "fire in the riser".into(),
+            category: "life-safety".into(),
+            signed_at: at(9, 30),
+            expires_at: at(10, 30),
+        };
+        assert_eq!(
+            s,
+            PermitState::ActiveOverridden {
+                override_: expected.clone()
+            }
+        );
+        assert_eq!(state_of(&rt, "hot"), s);
+        // The engine's verdict is unchanged: the work is still Red.
+        let d = rt.check(
+            &WorkTypeId::new("facility-maintenance/hot-work"),
+            near_plant_room(),
+            win(10, 12),
+            at(9, 31),
+        );
+        assert!(d.verdict.is_red(), "{d:?}");
+        let last = rt.permits.get(&pid("hot")).unwrap().last_decision.clone();
+        assert!(last.unwrap().verdict.is_red());
+        // Its own Red re-check keeps it running until the override expires.
+        rt.tick(at(10, 0)).unwrap();
+        assert_eq!(state_of(&rt, "hot"), s);
+        assert_eq!(rt.overrides(), vec![(pid("hot"), expected.clone())]);
+        // At expiry it is re-checked: still Red, so suspended by the system.
+        assert_eq!(rt.tick(at(10, 30)).unwrap(), vec![pid("hot")]);
+        let PermitState::Suspended { by_system, reason } = state_of(&rt, "hot") else {
+            panic!("expected Suspended, got {:?}", state_of(&rt, "hot"));
+        };
+        assert!(by_system);
+        assert!(reason.starts_with("override expired: "), "{reason}");
+        // Expired overrides stay in the report.
+        assert_eq!(rt.overrides(), vec![(pid("hot"), expected)]);
+    }
+
+    #[test]
+    fn sr_ovr_002_override_suspends_neighbours() {
+        let mut rt = runtime();
+        gas_then_hot(&mut rt);
+        // 10:05, before any tick: the gas work's window has ended, so it
+        // reaches open-ended into the hot work's window while still Active.
+        let now = at(10, 5);
+        assert_eq!(state_of(&rt, "gas"), PermitState::Active);
+        let d = rt.check(
+            &WorkTypeId::new("facility-maintenance/hot-work"),
+            near_plant_room(),
+            win(10, 12),
+            now,
+        );
+        assert!(d.verdict.is_red(), "{d:?}");
+        rt.take_recheck_log();
+        rt.override_permit(
+            &oscar(),
+            &pid("hot"),
+            "fire in the riser".into(),
+            "life-safety".into(),
+            60,
+            now,
+        )
+        .unwrap();
+        // The conflicting Active neighbour is suspended at once, naming the
+        // override; the overridden permit keeps running.
+        let PermitState::Suspended { by_system, reason } = state_of(&rt, "gas") else {
+            panic!("expected Suspended, got {:?}", state_of(&rt, "gas"));
+        };
+        assert!(by_system);
+        assert!(
+            reason.starts_with("override of permit hot by oscar (life-safety): "),
+            "{reason}"
+        );
+        assert!(matches!(
+            state_of(&rt, "hot"),
+            PermitState::ActiveOverridden { .. }
+        ));
+        // The override's re-checks are logged.
+        let log = rt.take_recheck_log();
+        let ids: Vec<&str> = log.iter().map(|o| o.activity.as_str()).collect();
+        assert_eq!(ids, ["permit:gas", "permit:hot"]);
+        assert!(log.iter().all(|o| o.decision.verdict.is_red()));
+    }
+
+    #[test]
+    fn override_needs_pack_rules() {
+        let mut rt = runtime();
+        gas_then_hot(&mut rt);
+        // A pack set without overrides.toml (and so without the role).
+        let mut sources = permo_pack::read_pack_sources(Path::new(FACILITY)).unwrap();
+        sources.remove("overrides.toml");
+        let roles = sources["roles.toml"].replace(
+            "[[role]]\nid = \"override-authority\"\nname = \"Override authority\"\n",
+            "",
+        );
+        assert_ne!(roles, sources["roles.toml"]);
+        sources.insert("roles.toml".into(), roles);
+        let vocab = load_vocabulary(Path::new(VOCAB)).unwrap();
+        let packs = PackSet::new(
+            vec![permo_pack::load_pack_from_sources(&sources).unwrap()],
+            &vocab,
+            vec![],
+        )
+        .unwrap();
+        rt.activate_packs(packs, at(7, 45)).unwrap();
+        let err = rt
+            .override_permit(
+                &oscar(),
+                &pid("hot"),
+                "fire".into(),
+                "life-safety".into(),
+                60,
+                at(9, 0),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err, RuntimeError::Permit(PermitError::InvalidOverride(_))),
+            "{err:?}"
+        );
+        assert_eq!(
+            state_of(&rt, "hot"),
+            PermitState::Approved { blocked: false }
+        );
     }
 }

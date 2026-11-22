@@ -205,7 +205,8 @@ fn signed(state: &SiteState, mut command: Command, at: Timestamp) -> Command {
     match &mut command {
         Command::Transition { signature, .. }
         | Command::ConfirmControl { signature, .. }
-        | Command::ActivatePacks { signature, .. } => *signature = sig,
+        | Command::ActivatePacks { signature, .. }
+        | Command::Override { signature, .. } => *signature = sig,
         _ => {}
     }
     command
@@ -1217,5 +1218,174 @@ fn signature_replays_exactly() {
             replay(&bodies, &log.resolver),
             Err(ReplayError::Divergence { .. })
         ));
+    }
+}
+
+fn override_cmd(id: &str, reason: &str, category: &str, minutes: u32) -> Command {
+    Command::Override {
+        permit: PermitId::new(id),
+        reason: reason.into(),
+        category: category.into(),
+        duration_minutes: minutes,
+        signature: None,
+    }
+}
+
+#[test]
+fn override_replays_exactly() {
+    let mut log = staffed();
+    log.grant(at(7, 0), "oscar", "override-authority");
+    log.create(at(7, 5), "hot", "hot-work", near_plant_room());
+    log.transition(at(7, 10), "alice", "hot", Transition::Request);
+    log.transition(at(7, 20), "bob", "hot", Transition::Approve);
+    let closed = log.run(
+        Some("bob"),
+        at(8, 0),
+        Command::CloseArea {
+            area: ActivityId::new("closure"),
+            label: "Survey".into(),
+            volume: near_plant_room(),
+            window: win(8, 12),
+        },
+    );
+    assert_eq!(outcome(&closed), OutcomeDto::Ok);
+    assert_eq!(log.state_of("hot"), "approved_blocked");
+
+    // Beyond the limits, unsigned, or without the role: recorded errors,
+    // the permit unchanged.
+    for (actor, command, expected) in [
+        (
+            "bob",
+            override_cmd("hot", "fire", "life-safety", 30),
+            "Forbidden",
+        ),
+        (
+            "oscar",
+            override_cmd("hot", " ", "life-safety", 30),
+            "InvalidOverride",
+        ),
+        (
+            "oscar",
+            override_cmd("hot", "fire", "convenience", 30),
+            "InvalidOverride",
+        ),
+        (
+            "oscar",
+            override_cmd("hot", "fire", "life-safety", 121),
+            "InvalidOverride",
+        ),
+    ] {
+        let body = log.run(Some(actor), at(9, 0), command);
+        assert_eq!(outcome_of_override(&body), err(expected), "{body:?}");
+        assert_eq!(log.state_of("hot"), "approved_blocked");
+    }
+    let unsigned = log.run_unsigned(
+        Some("oscar"),
+        at(9, 0),
+        override_cmd("hot", "fire", "life-safety", 30),
+    );
+    assert_eq!(outcome_of_override(&unsigned), err("SignatureRequired"));
+
+    let body = log.run(
+        Some("oscar"),
+        at(9, 0),
+        override_cmd("hot", "fire in the riser", "life-safety", 30),
+    );
+    let EventBody::PermitOverridden {
+        by,
+        permit,
+        reason,
+        category,
+        duration_minutes,
+        outcome,
+        signature,
+        rechecks,
+        ..
+    } = &body
+    else {
+        panic!("{body:?}");
+    };
+    assert_eq!(
+        (
+            by.as_str(),
+            permit.as_str(),
+            reason.as_str(),
+            category.as_str()
+        ),
+        ("oscar", "hot", "fire in the riser", "life-safety")
+    );
+    assert_eq!(*duration_minutes, 30);
+    assert_eq!(*outcome, state("active_overridden"));
+    assert_eq!(signature.as_ref().unwrap().statement_id, "override");
+    assert!(
+        rechecks
+            .iter()
+            .any(|r| r.activity == "permit:hot" && r.decision.verdict == "red"),
+        "{rechecks:?}"
+    );
+    assert_eq!(body.kind(), "permit_overridden");
+    assert_eq!(body.now(), Some(at(9, 0)));
+
+    // Before expiry nothing changes; at expiry the tick re-suspends it.
+    let quiet = log.run(None, at(9, 15), Command::Tick);
+    let EventBody::Ticked { changed, .. } = &quiet else {
+        panic!("{quiet:?}");
+    };
+    assert!(changed.is_empty(), "{changed:?}");
+    let expired = log.run(None, at(9, 30), Command::Tick);
+    let EventBody::Ticked { changed, .. } = &expired else {
+        panic!("{expired:?}");
+    };
+    assert_eq!(changed, &["hot".to_string()]);
+    assert_eq!(log.state_of("hot"), "suspended_system");
+    assert_eq!(log.state.runtime.overrides().len(), 1);
+
+    let replayed = replay(&log.bodies, &log.resolver).unwrap();
+    assert_eq!(replayed.seq, log.state.seq);
+    assert_eq!(replayed.runtime.overrides(), log.state.runtime.overrides());
+    assert_eq!(log.state_of("hot"), "suspended_system");
+
+    // An edit that changes the outcome diverges (the inputs themselves are
+    // protected by the hash chain).
+    let i = log.bodies.iter().position(|b| b == &body).unwrap();
+    let edits: [fn(&mut EventBody); 3] = [
+        |b| {
+            if let EventBody::PermitOverridden {
+                duration_minutes, ..
+            } = b
+            {
+                *duration_minutes = 121;
+            }
+        },
+        |b| {
+            if let EventBody::PermitOverridden { category, .. } = b {
+                *category = "convenience".into();
+            }
+        },
+        |b| {
+            if let EventBody::PermitOverridden { outcome, .. } = b {
+                *outcome = OutcomeDto::State {
+                    state: "active".into(),
+                };
+            }
+        },
+    ];
+    for edit in edits {
+        let mut bodies = log.bodies.clone();
+        edit(&mut bodies[i]);
+        assert!(
+            matches!(
+                replay(&bodies, &log.resolver),
+                Err(ReplayError::Divergence { .. })
+            ),
+            "edit replayed"
+        );
+    }
+}
+
+fn outcome_of_override(body: &EventBody) -> OutcomeDto {
+    match body {
+        EventBody::PermitOverridden { outcome, .. } => outcome.clone(),
+        other => panic!("not an override: {other:?}"),
     }
 }

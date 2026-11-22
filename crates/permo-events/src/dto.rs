@@ -284,6 +284,7 @@ pub fn state_name(state: &PermitState) -> &'static str {
         PermitState::Approved { blocked: false } => "approved",
         PermitState::Approved { blocked: true } => "approved_blocked",
         PermitState::Active => "active",
+        PermitState::ActiveOverridden { .. } => "active_overridden",
         PermitState::Suspended {
             by_system: false, ..
         } => "suspended",
@@ -311,6 +312,7 @@ pub fn error_name(e: &RuntimeError) -> &'static str {
             PermitError::ControlsNotConfirmed(_) => "ControlsNotConfirmed",
             PermitError::WindowTooLong => "WindowTooLong",
             PermitError::InvalidWindow => "InvalidWindow",
+            PermitError::InvalidOverride(_) => "InvalidOverride",
             PermitError::Site(_) => "Site",
         },
         RuntimeError::Site(_) => "Site",

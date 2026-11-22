@@ -15,7 +15,8 @@ use permo_core::{
 use permo_engine::{CheckRequest, Engine, Site};
 use permo_mod_conflicts::ConflictsModule;
 use permo_mod_permits::{
-    ActorContext, PendingHandover, PermitBook, PermitError, PermitState, PermitsModule, Transition,
+    ActorContext, Override, PendingHandover, PermitBook, PermitError, PermitState, PermitsModule,
+    Transition,
 };
 use permo_mod_zones::{SiteModel, closure_activity, load_site_model};
 use permo_module::{Module, ModuleRegistry};
@@ -476,10 +477,13 @@ fn control_expiring_exactly_now_is_expired() {
         )
         .unwrap();
     go(&mut w, &ivan(), "hot2", Transition::Issue, at(8, 0)).unwrap();
-    assert_eq!(w.book.tick(&mut w.site, at(11, 59)).unwrap(), vec![]);
+    assert_eq!(
+        w.book.tick(&mut w.site, &w.engine, at(11, 59)).unwrap(),
+        vec![]
+    );
     assert_eq!(state(&w, "hot2"), PermitState::Active);
     assert_eq!(
-        w.book.tick(&mut w.site, at(12, 0)).unwrap(),
+        w.book.tick(&mut w.site, &w.engine, at(12, 0)).unwrap(),
         vec![pid("hot2")]
     );
     assert_eq!(
@@ -614,14 +618,20 @@ fn window_end_expires_permit_but_keeps_activity() {
     approved(&mut w, "hot", "hot-work", plant, win(8, 12));
     go(&mut w, &ivan(), "hot", Transition::Issue, at(8, 0)).unwrap();
 
-    assert_eq!(w.book.tick(&mut w.site, at(11, 59)).unwrap(), vec![]);
     assert_eq!(
-        w.book.tick(&mut w.site, at(12, 0)).unwrap(),
+        w.book.tick(&mut w.site, &w.engine, at(11, 59)).unwrap(),
+        vec![]
+    );
+    assert_eq!(
+        w.book.tick(&mut w.site, &w.engine, at(12, 0)).unwrap(),
         vec![pid("hot")]
     );
     assert_eq!(state(&w, "hot"), PermitState::Expired);
     // Idempotent: nothing more changes.
-    assert_eq!(w.book.tick(&mut w.site, at(12, 30)).unwrap(), vec![]);
+    assert_eq!(
+        w.book.tick(&mut w.site, &w.engine, at(12, 30)).unwrap(),
+        vec![]
+    );
 
     let a = &w.site.activity(&activity_id("hot")).unwrap().activity;
     assert_eq!(a.window, TimeWindow::new(at(8, 0), None).unwrap());
@@ -852,7 +862,7 @@ fn offer_cleared_on_complete_and_expiry() {
     let mut w = world();
     active_permit(&mut w, "p2");
     offer(&mut w, "p2", "carol", at(9, 0));
-    w.book.tick(&mut w.site, at(13, 0)).unwrap();
+    w.book.tick(&mut w.site, &w.engine, at(13, 0)).unwrap();
     let p = w.book.get(&pid("p2")).unwrap();
     assert_eq!(p.state, PermitState::Expired);
     assert_eq!(p.pending_handover, None);
@@ -1082,4 +1092,157 @@ fn issue_and_resume_refused_after_window_end() {
         go(&mut w, &ivan(), "p1", Transition::Resume, at(11, 59)).unwrap(),
         PermitState::Active
     );
+}
+
+fn oscar() -> ActorContext {
+    actor("oscar", "override-authority")
+}
+
+/// Approved hot work near the plant room, blocked by a closure over it.
+fn blocked_hot(w: &mut World) {
+    approved(w, "hot", "hot-work", near_plant_room(), win(8, 12));
+    w.site
+        .add_activity(closure_activity(
+            ActivityId::new("closure"),
+            "Closed".into(),
+            near_plant_room(),
+            win(8, 12),
+        ))
+        .unwrap();
+    let outcomes = w.engine.recheck_all(&w.site, at(8, 0));
+    w.book.apply_recheck(&outcomes);
+    assert_eq!(state(w, "hot"), PermitState::Approved { blocked: true });
+}
+
+fn override_hot(
+    w: &mut World,
+    who: &ActorContext,
+    reason: &str,
+    category: &str,
+    minutes: u32,
+    now: Timestamp,
+) -> Result<PermitState, PermitError> {
+    let rules = w.site.packs().override_rules().unwrap();
+    w.book.override_permit(
+        &mut w.site,
+        &w.engine,
+        who,
+        &pid("hot"),
+        reason.into(),
+        category.into(),
+        minutes,
+        &rules,
+        now,
+    )
+}
+
+#[test]
+fn override_limits_enforced() {
+    let mut w = world();
+    blocked_hot(&mut w);
+    let before = w.book.get(&pid("hot")).unwrap().clone();
+    let activity = w.site.activity(&activity_id("hot")).cloned();
+    let invalid = |e: &PermitError| matches!(e, PermitError::InvalidOverride(_));
+
+    let err = override_hot(&mut w, &ivan(), "fire", "life-safety", 30, at(9, 0)).unwrap_err();
+    assert_eq!(
+        err,
+        PermitError::Forbidden {
+            needed: BTreeSet::from([RoleId::new("override-authority")])
+        }
+    );
+    let long = "x".repeat(501);
+    for (reason, category, minutes) in [
+        ("", "life-safety", 30),
+        ("   ", "life-safety", 30),
+        (long.as_str(), "life-safety", 30),
+        ("fire", "convenience", 30),
+        ("fire", "life-safety", 121),
+        ("fire", "life-safety", 0),
+    ] {
+        let err = override_hot(&mut w, &oscar(), reason, category, minutes, at(9, 0)).unwrap_err();
+        assert!(invalid(&err), "{reason:?} {category} {minutes}: {err:?}");
+    }
+    // Only from Approved or Suspended.
+    create(&mut w, "draft", "hot-work", near_plant_room(), win(8, 12));
+    let rules = w.site.packs().override_rules().unwrap();
+    let err = w
+        .book
+        .override_permit(
+            &mut w.site,
+            &w.engine,
+            &oscar(),
+            &pid("draft"),
+            "fire".into(),
+            "life-safety".into(),
+            30,
+            &rules,
+            at(9, 0),
+        )
+        .unwrap_err();
+    assert!(invalid(&err), "{err:?}");
+    // Nothing changed.
+    assert_eq!(w.book.get(&pid("hot")).unwrap(), &before);
+    assert_eq!(w.site.activity(&activity_id("hot")).cloned(), activity);
+
+    // At the limits it is allowed: 500 characters, the pack maximum.
+    let reason = "x".repeat(500);
+    let s = override_hot(&mut w, &oscar(), &reason, "life-safety", 120, at(9, 0)).unwrap();
+    assert_eq!(
+        s,
+        PermitState::ActiveOverridden {
+            override_: Override {
+                by: ActorId::new("oscar"),
+                reason,
+                category: "life-safety".into(),
+                signed_at: at(9, 0),
+                expires_at: at(11, 0),
+            }
+        }
+    );
+    assert_eq!(state(&w, "hot"), s);
+    // The engine's verdict is unchanged: still Red.
+    let last = w.book.get(&pid("hot")).unwrap().last_decision.clone();
+    assert!(last.unwrap().verdict.is_red());
+}
+
+#[test]
+fn override_expiry_resuspends_or_reactivates() {
+    for conflict_gone in [false, true] {
+        let mut w = world();
+        blocked_hot(&mut w);
+        override_hot(&mut w, &oscar(), "fire", "life-safety", 30, at(9, 0)).unwrap();
+        // A Red re-check before expiry does not suspend the overridden permit.
+        let outcomes = w.engine.recheck_all(&w.site, at(9, 10));
+        assert!(outcomes[0].decision.verdict.is_red());
+        w.book.apply_recheck(&outcomes);
+        assert!(matches!(
+            state(&w, "hot"),
+            PermitState::ActiveOverridden { .. }
+        ));
+        if conflict_gone {
+            w.site.remove_activity(&ActivityId::new("closure"));
+        }
+        assert_eq!(
+            w.book.tick(&mut w.site, &w.engine, at(9, 29)).unwrap(),
+            vec![]
+        );
+        assert_eq!(
+            w.book.tick(&mut w.site, &w.engine, at(9, 30)).unwrap(),
+            vec![pid("hot")]
+        );
+        if conflict_gone {
+            assert_eq!(state(&w, "hot"), PermitState::Active);
+        } else {
+            let PermitState::Suspended { by_system, reason } = state(&w, "hot") else {
+                panic!("expected Suspended, got {:?}", state(&w, "hot"));
+            };
+            assert!(by_system);
+            assert!(reason.starts_with("override expired: "), "{reason}");
+        }
+        // The override stays on record after it expired.
+        let p = w.book.get(&pid("hot")).unwrap();
+        assert_eq!(p.overrides.len(), 1);
+        assert_eq!(p.overrides[0].expires_at, at(9, 30));
+    }
 }

@@ -9,8 +9,8 @@ use crate::dto::{
     DecisionDto, OutcomeDto, PackPin, RecheckDto, SignatureDto, TransitionDto, WindowDto,
 };
 
-/// `signature` (on `PacksActivated`, `PermitTransitioned` and
-/// `ControlConfirmed`) is the signature presented with the command, recorded
+/// `signature` (on `PacksActivated`, `PermitTransitioned`,
+/// `ControlConfirmed` and `PermitOverridden`) is the signature presented with the command, recorded
 /// as given (also when the command failed because of it); `None` when none
 /// was presented (outcome `SignatureRequired`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -96,6 +96,19 @@ pub enum EventBody {
         outcome: OutcomeDto,
         signature: Option<SignatureDto>,
     },
+    /// An emergency override (spec §15.9); `outcome` is
+    /// `active_overridden` on success. `reason` is free text.
+    PermitOverridden {
+        by: String,
+        permit: String,
+        reason: String,
+        category: String,
+        duration_minutes: u32,
+        now: Timestamp,
+        outcome: OutcomeDto,
+        signature: Option<SignatureDto>,
+        rechecks: Vec<RecheckDto>,
+    },
     Ticked {
         now: Timestamp,
         changed: Vec<String>,
@@ -125,6 +138,7 @@ impl EventBody {
             EventBody::PermitCreated { .. } => "permit_created",
             EventBody::PermitTransitioned { .. } => "permit_transitioned",
             EventBody::ControlConfirmed { .. } => "control_confirmed",
+            EventBody::PermitOverridden { .. } => "permit_overridden",
             EventBody::Ticked { .. } => "ticked",
             EventBody::CheckRecorded { .. } => "check_recorded",
         }
@@ -142,6 +156,7 @@ impl EventBody {
             | EventBody::PermitCreated { now, .. }
             | EventBody::PermitTransitioned { now, .. }
             | EventBody::ControlConfirmed { now, .. }
+            | EventBody::PermitOverridden { now, .. }
             | EventBody::Ticked { now, .. }
             | EventBody::CheckRecorded { now, .. } => Some(*now),
         }

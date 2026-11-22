@@ -501,6 +501,26 @@ fn envelope_of(body: &EventBody, seq: i64) -> Result<CommandEnvelope, ReplayErro
                 signature: sig(signature),
             },
         ),
+        EventBody::PermitOverridden {
+            by,
+            permit,
+            reason,
+            category,
+            duration_minutes,
+            now,
+            signature,
+            ..
+        } => (
+            actor(by),
+            *now,
+            Command::Override {
+                permit: PermitId::new(permit.clone()),
+                reason: reason.clone(),
+                category: category.clone(),
+                duration_minutes: *duration_minutes,
+                signature: sig(signature),
+            },
+        ),
         EventBody::Ticked { now, .. } => (None, *now, Command::Tick),
         EventBody::CheckRecorded {
             by,
@@ -991,6 +1011,44 @@ impl SiteState {
                     now,
                     outcome,
                     signature: recorded,
+                }
+            }
+            Command::Override {
+                permit,
+                reason,
+                category,
+                duration_minutes,
+                ..
+            } => {
+                let outcome = match unsigned {
+                    Some(e) => error(e),
+                    None => {
+                        let ctx = self.ctx(&by);
+                        match self.runtime.override_permit(
+                            &ctx,
+                            &permit,
+                            reason.clone(),
+                            category.clone(),
+                            duration_minutes,
+                            now,
+                        ) {
+                            Ok(state) => OutcomeDto::State {
+                                state: state_name(&state).to_string(),
+                            },
+                            Err(e) => error(error_name(&e)),
+                        }
+                    }
+                };
+                EventBody::PermitOverridden {
+                    by: by_name,
+                    permit: permit.as_str().to_string(),
+                    reason,
+                    category,
+                    duration_minutes,
+                    now,
+                    outcome,
+                    signature: recorded,
+                    rechecks: self.rechecks(),
                 }
             }
             Command::Check {

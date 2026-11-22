@@ -19,6 +19,11 @@ pub enum PermitState {
         blocked: bool,
     },
     Active,
+    /// Active under an emergency override (spec §15.9): the engine's verdict
+    /// stays Red; Red re-checks do not suspend it until `expires_at`.
+    ActiveOverridden {
+        override_: Override,
+    },
     Suspended {
         by_system: bool,
         reason: String,
@@ -38,6 +43,7 @@ impl PermitState {
             PermitState::Requested => "Requested",
             PermitState::Approved { .. } => "Approved",
             PermitState::Active => "Active",
+            PermitState::ActiveOverridden { .. } => "ActiveOverridden",
             PermitState::Suspended { .. } => "Suspended",
             PermitState::AwaitingClose => "AwaitingClose",
             PermitState::Expired => "Expired",
@@ -123,6 +129,19 @@ pub struct Signature {
     pub at: Timestamp,
 }
 
+/// An emergency override of a Red verdict (spec §15.9), by a holder of the
+/// pack role `override-authority`, valid in `[signed_at, expires_at)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Override {
+    pub by: ActorId,
+    /// Free text; must not contain personal data.
+    pub reason: String,
+    /// One of the pack's override categories.
+    pub category: String,
+    pub signed_at: Timestamp,
+    pub expires_at: Timestamp,
+}
+
 /// An offer to hand the permit to `to`, awaiting their acceptance.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingHandover {
@@ -145,6 +164,8 @@ pub struct Permit {
     pub pack: PackRef,
     pub controls: Vec<AttachedControl>,
     pub signatures: Vec<Signature>,
+    /// Every override of this permit, current and expired, in order.
+    pub overrides: Vec<Override>,
     pub last_decision: Option<Decision>,
 }
 
@@ -187,6 +208,8 @@ pub enum PermitError {
     WindowTooLong,
     #[error("window end must be after its start")]
     InvalidWindow,
+    #[error("invalid override: {0}")]
+    InvalidOverride(String),
     #[error(transparent)]
     Site(SiteError),
 }

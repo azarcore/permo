@@ -589,3 +589,117 @@ async fn sr_aud_007_unrecordable_input_rejected_and_site_reopens(pool: PgPool) {
     assert_eq!(store.head(&site()).await.unwrap().0, 1);
     assert_eq!(open(&store).await.state().seq, 1);
 }
+
+/// The facility pack republished as `version` (different content hash).
+async fn publish_as(store: &Store, version: &str) -> PackPin {
+    let mut sources = facility();
+    let v1 = "version = \"0.1.0\"";
+    assert!(sources["pack.toml"].contains(v1));
+    let manifest = sources["pack.toml"].replace(v1, &format!("version = \"{version}\""));
+    sources.insert("pack.toml".into(), manifest);
+    store.publish_pack(&sources, at(6, 0)).await.unwrap()
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn sr_aud_008_non_admin_activation_with_bogus_pin_rejected(pool: PgPool) {
+    let store = Store::from_pool(pool);
+    let mut svc = created(&store).await;
+    let nope = PackPin {
+        id: "nope".into(),
+        version: "9.9.9".into(),
+        content_hash: "0".repeat(64),
+    };
+    let r = run(
+        &mut svc,
+        Some("bob"),
+        at(7, 0),
+        Command::ActivatePacks { packs: vec![nope] },
+    )
+    .await;
+    assert!(
+        matches!(
+            r,
+            Err(ServiceError::Rejected(
+                permo_events::CommandRejected::PackUnavailable { .. }
+            ))
+        ),
+        "{r:?}"
+    );
+    assert_eq!(store.head(&site()).await.unwrap().0, 1);
+
+    // A valid published pin by a non-admin is recorded as Forbidden and the
+    // site still reopens.
+    let v2 = publish_as(&store, "0.2.0").await;
+    let body = run(
+        &mut svc,
+        Some("bob"),
+        at(7, 5),
+        Command::ActivatePacks { packs: vec![v2] },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        outcome(&body),
+        OutcomeDto::Error {
+            error: "Forbidden".into()
+        }
+    );
+    assert_eq!(open(&store).await.state().seq, 2);
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn failed_admin_activation_reopens(pool: PgPool) {
+    let store = Store::from_pool(pool);
+    let mut svc = created(&store).await;
+    let v2 = publish_as(&store, "0.2.0").await;
+    // The same pack twice: an invalid pack set, recorded as InvalidPack.
+    let body = run(
+        &mut svc,
+        Some("root"),
+        at(7, 0),
+        Command::ActivatePacks {
+            packs: vec![v2.clone(), v2],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        outcome(&body),
+        OutcomeDto::Error {
+            error: "InvalidPack".into()
+        }
+    );
+    assert_eq!(open(&store).await.state().seq, 2);
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn tampered_pack_files_surface_as_store_error(pool: PgPool) {
+    let store = Store::from_pool(pool.clone());
+    let mut svc = created(&store).await;
+    let v2 = publish_as(&store, "0.2.0").await;
+    for sql in [
+        "ALTER TABLE pack_files DISABLE TRIGGER ALL",
+        "UPDATE pack_files SET content = content || ' ' \
+         WHERE version = '0.2.0' AND file_name = 'matrix.toml'",
+        "ALTER TABLE pack_files ENABLE TRIGGER ALL",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    let r = run(
+        &mut svc,
+        Some("root"),
+        at(7, 0),
+        Command::ActivatePacks { packs: vec![v2] },
+    )
+    .await;
+    assert!(
+        matches!(
+            r,
+            Err(ServiceError::Store(
+                permo_store::StoreError::PackHashMismatch { .. }
+            ))
+        ),
+        "{r:?}"
+    );
+    assert_eq!(store.head(&site()).await.unwrap().0, 1);
+}

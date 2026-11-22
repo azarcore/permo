@@ -578,15 +578,61 @@ fn pack_unavailable_rejected_without_event() {
     assert_eq!(log.state.seq, seq);
     assert_eq!(log.state.packs, vec![pin()]);
 
-    // A non-admin is refused before any resolution: a recorded Forbidden.
+    // Pins are resolved for every actor before authorisation: a non-admin
+    // naming an unavailable pin is rejected too, without an event.
+    let by_bob = CommandEnvelope {
+        actor: Some(ActorId::new("bob")),
+        ..activate(vec![unknown.clone()])
+    };
+    match log.state.execute(by_bob, &log.resolver) {
+        Err(CommandRejected::PackUnavailable { pin: p, .. }) => assert_eq!(p, unknown),
+        other => panic!("expected PackUnavailable, got {other:?}"),
+    }
+    assert_eq!(log.state.seq, seq);
+}
+
+#[test]
+fn sr_aud_008_non_admin_activation_resolves_pins_first() {
+    let mut log = Log::new();
+    let nope = PackPin {
+        id: "nope".into(),
+        version: "9.9.9".into(),
+        content_hash: "00".repeat(32),
+    };
+    let env = CommandEnvelope {
+        actor: Some(ActorId::new("bob")),
+        now: at(7, 0),
+        command: Command::ActivatePacks {
+            packs: vec![nope.clone()],
+        },
+    };
+    match log.state.execute(env, &log.resolver) {
+        Err(CommandRejected::PackUnavailable { pin, .. }) => assert_eq!(pin, nope),
+        other => panic!("expected PackUnavailable, got {other:?}"),
+    }
+    assert_eq!(log.state.seq, 1);
+    assert_eq!(log.state.last_now, None);
+
+    // A valid published pin by a non-admin: a recorded Forbidden.
+    let renamed_src = renamed_sources();
+    let renamed = pin_of(&renamed_src);
+    log.resolver.0.insert(renamed.clone(), renamed_src);
     let forbidden = log.run(
         Some("bob"),
         at(7, 5),
         Command::ActivatePacks {
-            packs: vec![unknown],
+            packs: vec![renamed],
         },
     );
     assert_eq!(outcome(&forbidden), err("Forbidden"));
+    assert_eq!(log.state.packs, vec![pin()]);
+    // Replaying a forbidden activation needs no pack beyond the site's own
+    // (the store's resolver loads no pins from forbidden activations).
+    let replayed = match replay(&log.bodies, &resolver()) {
+        Ok(s) => s,
+        Err(e) => panic!("replay: {e}"),
+    };
+    assert_eq!(replayed.seq, 2);
 }
 
 #[test]

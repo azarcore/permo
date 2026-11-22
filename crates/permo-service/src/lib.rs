@@ -144,9 +144,11 @@ impl SiteService {
                     Ok(sources) => {
                         resolver.0.insert(pin.clone(), sources);
                     }
-                    // Not obtainable as pinned: `execute` rejects it with
-                    // `PackUnavailable`, without an event.
-                    Err(StoreError::PackNotFound { .. } | StoreError::PackHashMismatch { .. }) => {}
+                    // Not published: `execute` rejects it with
+                    // `PackUnavailable`, without an event. A hash mismatch
+                    // (stored files altered) is a tamper signal and is
+                    // reported as a store error, never as "not found".
+                    Err(StoreError::PackNotFound { .. }) => {}
                     Err(e) => return Err(e.into()),
                 }
             }

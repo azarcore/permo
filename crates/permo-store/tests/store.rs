@@ -418,3 +418,46 @@ async fn pack_pin_looks_up_published_hash(pool: PgPool) {
         Err(StoreError::PackNotFound { .. })
     ));
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn sr_aud_008_resolver_skips_forbidden_activation_pins(pool: PgPool) {
+    let store = Store::from_pool(pool);
+    let pin = store.publish_pack(&facility(), at(8, 0)).await.unwrap();
+    let bogus = PackPin {
+        id: "nope".into(),
+        version: "9.9.9".into(),
+        content_hash: "0".repeat(64),
+    };
+    let activation = |packs: Vec<PackPin>, outcome: OutcomeDto| EventBody::PacksActivated {
+        by: "bob".into(),
+        packs,
+        now: at(9, 0),
+        outcome,
+        rechecks: vec![],
+    };
+    let forbidden = OutcomeDto::Error {
+        error: "Forbidden".into(),
+    };
+    // A forbidden activation's pins are never loaded (they decide nothing).
+    let resolver = store
+        .resolver_for(&[
+            site_created(None),
+            activation(vec![bogus.clone()], forbidden),
+        ])
+        .await
+        .unwrap();
+    assert!(resolver.0.is_empty());
+    // Successful (and other failed) activations' pins are.
+    for outcome in [
+        OutcomeDto::Ok,
+        OutcomeDto::Error {
+            error: "InvalidPack".into(),
+        },
+    ] {
+        let resolver = store
+            .resolver_for(&[site_created(None), activation(vec![pin.clone()], outcome)])
+            .await
+            .unwrap();
+        assert_eq!(resolver.0.len(), 1);
+    }
+}

@@ -511,22 +511,26 @@ impl SiteState {
         resolver: &dyn SourceResolver,
     ) -> Result<EventBody, CommandRejected> {
         let mut next = self.clone();
-        let body = next.execute_inner(env, resolver).map_err(|r| match r {
-            Refusal::Rejected(c) => c,
-            Refusal::Unavailable(u) => CommandRejected::PackUnavailable {
-                reason: u.error.to_string(),
-                pin: u.pin,
-            },
-        })?;
+        let body = next
+            .execute_inner(env, resolver, false)
+            .map_err(|r| match r {
+                Refusal::Rejected(c) => c,
+                Refusal::Unavailable(u) => CommandRejected::PackUnavailable {
+                    reason: u.error.to_string(),
+                    pin: u.pin,
+                },
+            })?;
         ensure_recordable(&body)?;
         *self = next;
         Ok(body)
     }
 
+    /// `replaying`: re-executing a recorded event (see `apply`).
     fn execute_inner(
         &mut self,
         env: CommandEnvelope,
         resolver: &dyn SourceResolver,
+        replaying: bool,
     ) -> Result<EventBody, Refusal> {
         validate_input(&env).map_err(Refusal::Rejected)?;
         let CommandEnvelope {
@@ -546,12 +550,22 @@ impl SiteState {
             Command::Tick => self.tick(now),
             command => {
                 let by = actor.ok_or(Refusal::Rejected(CommandRejected::MissingActor))?;
-                // Packs are obtained before anything changes, so an
-                // unavailable pack rejects the command without an event.
+                // Packs are obtained before anything changes, and for every
+                // actor before authorisation: an unavailable pack rejects the
+                // command without an event, so a recorded activation (even a
+                // forbidden one) only names packs obtainable as pinned. On
+                // replay a non-admin's activation is not resolved again: its
+                // outcome (`Forbidden`) does not depend on the sources, and
+                // the store loads no pins from forbidden activations.
                 let loaded = match &command {
-                    Command::ActivatePacks { packs } if self.roles.has(&by, SITE_ADMIN) => Some(
-                        load_all(packs, resolver, self.seq + 1).map_err(Refusal::Unavailable)?,
-                    ),
+                    Command::ActivatePacks { packs }
+                        if !replaying || self.roles.has(&by, SITE_ADMIN) =>
+                    {
+                        Some(
+                            load_all(packs, resolver, self.seq + 1)
+                                .map_err(Refusal::Unavailable)?,
+                        )
+                    }
                     _ => None,
                 };
                 self.run(by, now, command, loaded)
@@ -576,10 +590,12 @@ impl SiteState {
     ) -> Result<(), ReplayError> {
         let seq = self.seq + 1;
         let env = envelope_of(body, seq)?;
-        let produced = self.execute_inner(env, resolver).map_err(|r| match r {
-            Refusal::Rejected(source) => ReplayError::Rejected { seq, source },
-            Refusal::Unavailable(u) => u.error,
-        })?;
+        let produced = self
+            .execute_inner(env, resolver, true)
+            .map_err(|r| match r {
+                Refusal::Rejected(source) => ReplayError::Rejected { seq, source },
+                Refusal::Unavailable(u) => u.error,
+            })?;
         let expected = encode(body)?;
         let produced = encode(&produced)?;
         if expected != produced {

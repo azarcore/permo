@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use permo_core::Timestamp;
-use permo_events::{EventBody, MemoryResolver, PackPin, content_hash, truncate_micros};
+use permo_events::{EventBody, MemoryResolver, OutcomeDto, PackPin, content_hash, truncate_micros};
 use permo_pack::{PackSources, load_pack_from_sources};
 use sqlx::Row;
 
@@ -128,13 +128,21 @@ impl Store {
         Ok(sources)
     }
 
-    /// A resolver holding every pack pinned by the `SiteCreated` and
-    /// `PacksActivated` bodies in `bodies`.
+    /// A resolver holding every pack pinned by the `SiteCreated` body and
+    /// the `PacksActivated` bodies of `bodies` whose outcome is not
+    /// `Forbidden`. A forbidden activation's outcome does not depend on its
+    /// packs (replay does not resolve them), so its pins are never loaded;
+    /// every other recorded activation was resolved, hash-checked and loaded
+    /// when it was executed, and replay needs its sources to reproduce the
+    /// outcome (`Ok`, or a deterministic failure such as `InvalidPack`).
     pub async fn resolver_for(&self, bodies: &[EventBody]) -> Result<MemoryResolver, StoreError> {
         let pins: BTreeSet<&PackPin> = bodies
             .iter()
             .flat_map(|b| match b {
-                EventBody::SiteCreated { packs, .. } | EventBody::PacksActivated { packs, .. } => {
+                EventBody::SiteCreated { packs, .. } => packs.as_slice(),
+                EventBody::PacksActivated { packs, outcome, .. }
+                    if !matches!(outcome, OutcomeDto::Error { error } if error == "Forbidden") =>
+                {
                     packs.as_slice()
                 }
                 _ => &[],

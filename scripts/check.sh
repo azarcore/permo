@@ -24,10 +24,26 @@ if command -v cargo-deny >/dev/null 2>&1; then
 else
   echo "warning: cargo-deny not installed; skipping licence/advisory checks" >&2
 fi
+scripts/trace.sh --self-test
 scripts/trace.sh
 # Web UI: lint, strict typecheck and unit tests (lockfile must be current).
 if [ -d web ]; then
   pnpm -C web install --frozen-lockfile
+  # The committed API types must match the server's OpenAPI document.
+  schema_dir="$(mktemp -d)"
+  if ! web/scripts/gen-api.sh "$schema_dir/schema.d.ts" >"$schema_dir/log" 2>&1; then
+    cat "$schema_dir/log" >&2
+    rm -rf "$schema_dir"
+    echo "error: could not generate the API schema (web/scripts/gen-api.sh)." >&2
+    exit 1
+  fi
+  if ! diff -u web/src/api/schema.d.ts "$schema_dir/schema.d.ts"; then
+    rm -rf "$schema_dir"
+    echo "error: web/src/api/schema.d.ts is out of date with the server's OpenAPI document." >&2
+    echo "       Regenerate it with: (cd web && scripts/gen-api.sh), then commit the result." >&2
+    exit 1
+  fi
+  rm -rf "$schema_dir"
   pnpm -C web lint
   pnpm -C web typecheck
   pnpm -C web test

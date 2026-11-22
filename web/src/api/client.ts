@@ -42,6 +42,11 @@ export function configureApi(next: ClientConfig): void {
   config = next;
 }
 
+/** A 401 seen outside this client (the live stream): ends the session. */
+export function reportUnauthorized(): void {
+  config.onUnauthorized();
+}
+
 function parseRetryAfter(value: string | null): number | undefined {
   if (value === null) return undefined;
   const secs = Number(value);

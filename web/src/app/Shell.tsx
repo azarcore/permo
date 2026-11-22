@@ -6,7 +6,10 @@ import { Link, NavLink, Outlet, useParams } from "react-router";
 
 import { useAuth } from "../api/auth";
 import { api, apiPath, userMessage, type SiteListItem, type SiteView } from "../api/client";
+import { keys } from "../api/keys";
 import { copy } from "../copy";
+import { LiveIndicator, NotLiveBanner } from "../live/LiveIndicator";
+import { LiveProvider } from "../live/LiveProvider";
 import { paths } from "./paths";
 
 /** Roles that may read the overrides report (the server re-checks). */
@@ -14,20 +17,9 @@ const OVERRIDE_READERS = ["site-admin", "area-authority"];
 
 export function useSites() {
   return useQuery({
-    queryKey: ["sites"],
+    queryKey: keys.sites(),
     queryFn: ({ signal }) => api.get<SiteListItem[]>("/api/sites", { signal }),
   });
-}
-
-function LiveIndicator() {
-  // Placeholder until the site stream exists: honest "not live", never green.
-  return (
-    <span className="live live--off" title={copy.shell.notLiveHint}>
-      <span className="live__dot" aria-hidden="true" />
-      {copy.shell.notLive}
-      <span className="visually-hidden">. {copy.shell.notLiveHint}</span>
-    </span>
-  );
 }
 
 function AccountMenu() {
@@ -47,8 +39,17 @@ function AccountMenu() {
 
 export function Shell() {
   const { site = "" } = useParams();
+  // One live connection per open site; a new site gets a fresh one.
+  return (
+    <LiveProvider key={site} site={site}>
+      <SiteFrame site={site} />
+    </LiveProvider>
+  );
+}
+
+function SiteFrame({ site }: { site: string }) {
   const siteQuery = useQuery({
-    queryKey: ["site", site],
+    queryKey: keys.site(site),
     queryFn: ({ signal }) => api.get<SiteView>(apiPath`/api/sites/${site}`, { signal }),
   });
   const sites = useSites();
@@ -86,6 +87,7 @@ export function Shell() {
         </div>
       </header>
       <main id="main" className="shell__main" tabIndex={-1}>
+        <NotLiveBanner />
         {siteQuery.isPending && <p className="muted">{copy.shell.loadingSite}</p>}
         {siteQuery.isError && (
           <div className="notice" role="alert">

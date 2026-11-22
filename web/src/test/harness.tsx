@@ -24,7 +24,18 @@ export function json(status: number, body: unknown, headers: Record<string, stri
   });
 }
 
-/** Stubs global fetch; `routes` are tried in order, unmatched → 404. */
+/** A site stream the server keeps open without sending anything. */
+function silentStream(): Response {
+  return new Response(new ReadableStream<Uint8Array>(), {
+    status: 200,
+    headers: { "Content-Type": "text/event-stream" },
+  });
+}
+
+/**
+ * Stubs global fetch; `routes` are tried in order. An unmatched site stream
+ * (`/api/sites/{site}/stream`) stays open and silent; anything else → 404.
+ */
 export function mockFetch(...routes: Route[]) {
   const seen: SeenRequest[] = [];
   const fn = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -39,6 +50,7 @@ export function mockFetch(...routes: Route[]) {
       const res = r(req);
       if (res !== undefined) return res;
     }
+    if (/^\/api\/sites\/[^/]+\/stream(\?|$)/.test(req.url)) return silentStream();
     return json(404, { error: "not_found", message: "not found" });
   });
   vi.stubGlobal("fetch", fn);

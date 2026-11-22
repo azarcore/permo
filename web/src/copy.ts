@@ -48,6 +48,7 @@ export const copy = {
     none: "You are not a member of any site yet. Ask a site admin to add you.",
     rolesLabel: "Your roles",
     noRoles: "Member",
+    noAccess: "You no longer have access to this site.",
   },
 
   shell: {
@@ -62,9 +63,22 @@ export const copy = {
     account: "Account",
     signedInAs: (actor: string) => `Signed in as ${actor}`,
     signOut: "Sign out",
-    notLive: "Not live",
-    notLiveHint: "Live updates are not connected. What you see may not be current.",
     loadingSite: "Loading site…",
+  },
+
+  live: {
+    live: "Live",
+    liveHint: "Live updates are connected.",
+    connecting: "Connecting…",
+    updating: "Updating…",
+    notLive: "Not live",
+    unavailable: "Site unavailable",
+    notLiveHint: "Live updates are not connected. What you see may not be current.",
+    bannerConnecting: "Connecting to live updates. What you see may not be current.",
+    bannerUpdating: "Getting the latest data. What you see may not be current.",
+    bannerStale: "Not live: no updates for a while. What you see may not be current. Reconnecting…",
+    bannerUnavailable:
+      "This site is unavailable right now. What you see may not be current. Permo keeps trying to reconnect.",
   },
 
   placeholder: {

@@ -1,0 +1,245 @@
+// One live stream per open site. Events never change state here: they
+// invalidate the matching queries and the screens re-fetch the server's
+// views. `current` says whether what the screens show may be called current;
+// when it is false every verdict renders grey "not current" (SR-WEB-001).
+
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import { useNavigate } from "react-router";
+
+import { useAuth } from "../api/auth";
+import { ApiError, reportUnauthorized } from "../api/client";
+import { forSite, keys } from "../api/keys";
+import { paths } from "../app/paths";
+import { openSiteStream } from "./stream";
+
+export type LiveStatus = "live" | "connecting" | "stale" | "unavailable" | "revoked";
+
+export interface Live {
+  status: LiveStatus;
+  /** Seq of the last event received (null before the first). */
+  lastSeq: number | null;
+  /** Live, a frame within the last 20 s, and every shown query re-fetched since connecting. */
+  current: boolean;
+}
+
+/** No frame for this long (keep-alives come every 15 s): not current. */
+export const STALE_AFTER_MS = 20_000;
+/** No frame for this long: the connection is dropped and reopened. */
+export const STALL_RECONNECT_MS = 30_000;
+const BACKOFF_MIN_MS = 1_000;
+const BACKOFF_MAX_MS = 30_000;
+
+/** Location state for the site picker after leaving a site. */
+export interface LeftSiteState {
+  notice: "noAccess";
+}
+
+const LiveContext = createContext<Live | null>(null);
+
+function backoff(attempt: number): number {
+  return Math.min(BACKOFF_MIN_MS * 2 ** attempt, BACKOFF_MAX_MS);
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done, { once: true });
+    function done() {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    }
+  });
+}
+
+function lastSeqOf(data: unknown): number | null {
+  if (typeof data !== "object" || data === null) return null;
+  const seq = (data as Record<string, unknown>).last_seq;
+  return typeof seq === "number" && Number.isSafeInteger(seq) && seq >= 0 ? seq : null;
+}
+
+/** Invalidates the queries an event of `kind` can change. */
+function invalidateFor(client: QueryClient, site: string, kind: string): void {
+  const invalidate = (...queryKeys: (readonly unknown[])[]) => {
+    for (const queryKey of queryKeys) void client.invalidateQueries({ queryKey });
+  };
+  if (kind === "check_recorded" || kind === "site_created") return;
+  if (kind.startsWith("permit_") || kind === "control_confirmed" || kind === "ticked") {
+    invalidate(keys.permits(site), keys.verdictMap(site), keys.overrides(site));
+  } else if (kind.startsWith("area_")) {
+    // Re-checks in an area event can suspend permits.
+    invalidate(keys.areas(site), keys.verdictMap(site), keys.permits(site));
+  } else {
+    // role_*, packs_activated, and any kind this client does not know.
+    void client.invalidateQueries({ predicate: forSite(site) });
+  }
+}
+
+/**
+ * True when no shown query of the site holds data older than the current
+ * connection (so the reload after (re)connecting has finished).
+ */
+function useFreshSince(client: QueryClient, site: string, connectedAt: number | null): boolean {
+  const cache = client.getQueryCache();
+  const subscribe = useCallback((onChange: () => void) => cache.subscribe(onChange), [cache]);
+  const snapshot = () => {
+    if (connectedAt === null) return false;
+    return cache.findAll({ predicate: forSite(site) }).every((q) => {
+      if (!q.isActive() || q.state.data === undefined) return true;
+      const at = q.state.dataUpdatedAt;
+      return at > connectedAt || (at === connectedAt && !q.state.isInvalidated);
+    });
+  };
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
+type Link = "connecting" | "live" | "unavailable" | "revoked";
+
+export function LiveProvider({ site, children }: { site: string; children: ReactNode }) {
+  const { token } = useAuth();
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  const navigateRef = useRef(navigate);
+  useEffect(() => {
+    navigateRef.current = navigate;
+  }, [navigate]);
+
+  const [link, setLink] = useState<Link>("connecting");
+  const [stale, setStale] = useState(false);
+  const [lastSeq, setLastSeq] = useState<number | null>(null);
+  const [connectedAt, setConnectedAt] = useState<number | null>(null);
+  const fresh = useFreshSince(client, site, connectedAt);
+
+  useEffect(() => {
+    if (token === null) return;
+    const stop = new AbortController();
+    let seq: number | null = null;
+
+    const leave = () => {
+      setLink("revoked");
+      const state: LeftSiteState = { notice: "noAccess" };
+      navigateRef.current(paths.sites, { replace: true, state });
+      client.removeQueries({ predicate: forSite(site) });
+      void client.invalidateQueries({ queryKey: keys.sites() });
+    };
+
+    const run = async () => {
+      let attempt = 0;
+      let down: "connecting" | "unavailable" = "connecting";
+      while (!stop.signal.aborted) {
+        const conn = new AbortController();
+        const abortConn = () => conn.abort();
+        stop.signal.addEventListener("abort", abortConn, { once: true });
+        let staleTimer: ReturnType<typeof setTimeout> | undefined;
+        let stallTimer: ReturnType<typeof setTimeout> | undefined;
+        const watch = () => {
+          clearTimeout(staleTimer);
+          clearTimeout(stallTimer);
+          setStale(false);
+          staleTimer = setTimeout(() => setStale(true), STALE_AFTER_MS);
+          stallTimer = setTimeout(abortConn, STALL_RECONNECT_MS);
+        };
+        const end = { revoked: false, unauthorized: false };
+
+        try {
+          await openSiteStream({
+            site,
+            token,
+            from: seq ?? undefined,
+            signal: conn.signal,
+            onOpen: () => {
+              attempt = 0;
+              down = "connecting";
+              watch();
+              setLink("live");
+              // Reload everything shown: events may have been missed while
+              // disconnected. Not current until every shown query is back.
+              setConnectedAt(Date.now());
+              void client.invalidateQueries({ predicate: forSite(site) });
+            },
+            onFrame: watch,
+            onEvent: (e) => {
+              seq = e.seq;
+              setLastSeq(e.seq);
+              invalidateFor(client, site, e.kind);
+            },
+            onControl: (c) => {
+              const last = lastSeqOf(c.data);
+              if (last !== null) {
+                seq = last;
+                setLastSeq(last);
+              }
+              if (c.kind === "revoked") end.revoked = true;
+              if (c.kind === "unavailable") down = "unavailable";
+              // resync: reconnect from `last_seq`; the reload after
+              // reconnecting refetches everything.
+              setConnectedAt(null);
+              setLink(down);
+            },
+          });
+        } catch (e) {
+          if (e instanceof ApiError) {
+            if (e.status === 401) end.unauthorized = true;
+            // 404: no longer a member (or no such site).
+            else if (e.status === 404) end.revoked = true;
+            // 422: `from` is beyond the head (the log was reset): start live.
+            else if (e.status === 422) seq = null;
+            else if (e.status === 503 && e.code === "quarantined") down = "unavailable";
+          }
+          // Anything else is a dropped connection: reconnect.
+        } finally {
+          clearTimeout(staleTimer);
+          clearTimeout(stallTimer);
+          stop.signal.removeEventListener("abort", abortConn);
+        }
+
+        if (stop.signal.aborted) return;
+        setStale(false);
+        setConnectedAt(null);
+        if (end.revoked) {
+          leave();
+          return;
+        }
+        if (end.unauthorized) {
+          setLink("connecting");
+          reportUnauthorized();
+          return;
+        }
+        setLink(down);
+        await sleep(backoff(attempt), stop.signal);
+        attempt += 1;
+      }
+    };
+    void run();
+    return () => {
+      stop.abort();
+      setLink("connecting");
+      setStale(false);
+      setConnectedAt(null);
+    };
+  }, [site, token, client]);
+
+  const status: LiveStatus = link === "live" && stale ? "stale" : link;
+  const value = useMemo<Live>(
+    () => ({ status, lastSeq, current: status === "live" && fresh }),
+    [status, lastSeq, fresh],
+  );
+  return <LiveContext.Provider value={value}>{children}</LiveContext.Provider>;
+}
+
+export function useLive(): Live {
+  const live = useContext(LiveContext);
+  if (live === null) throw new Error("useLive outside LiveProvider");
+  return live;
+}

@@ -137,7 +137,7 @@ describe("sign in", () => {
     const nav = await screen.findByRole("navigation", { name: "Site sections" });
     expect(await within(nav).findByRole("link", { name: "Permits" })).toBeInTheDocument();
     expect(within(nav).queryByRole("link", { name: "Overrides" })).toBeNull();
-    // Live status is honest until the stream exists: never shown as live.
-    expect(screen.getByText("Not live")).toBeInTheDocument();
+    // Live only once the stream is open and the site data re-fetched.
+    expect(await screen.findByText("Live")).toBeInTheDocument();
   });
 });

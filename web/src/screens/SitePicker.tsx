@@ -1,12 +1,20 @@
-import { Link, Navigate } from "react-router";
+import { Link, Navigate, useLocation } from "react-router";
 
 import { userMessage } from "../api/client";
 import { paths } from "../app/paths";
 import { useSites } from "../app/Shell";
 import { copy, roleLabel } from "../copy";
+import type { LeftSiteState } from "../live/LiveProvider";
+
+/** Why the user was sent here from a site, if they were. */
+function useLeftSiteNotice(): string | null {
+  const state = useLocation().state as Partial<LeftSiteState> | null;
+  return state?.notice === "noAccess" ? copy.sites.noAccess : null;
+}
 
 export function SitePicker() {
   const sites = useSites();
+  const notice = useLeftSiteNotice();
 
   if (sites.isPending) {
     return (
@@ -30,7 +38,8 @@ export function SitePicker() {
     );
   }
   const only = sites.data.length === 1 ? sites.data[0] : undefined;
-  if (only !== undefined) return <Navigate to={paths.map(only.site)} replace />;
+  // With a notice, stay so it can be read.
+  if (only !== undefined && notice === null) return <Navigate to={paths.map(only.site)} replace />;
 
   return (
     <main className="page" id="main">
@@ -38,6 +47,11 @@ export function SitePicker() {
         <span className="brand">{copy.appName}</span>
         <h1>{copy.sites.title}</h1>
       </header>
+      {notice !== null && (
+        <p className="notice" role="alert">
+          {notice}
+        </p>
+      )}
       {sites.data.length === 0 ? (
         <p className="notice">{copy.sites.none}</p>
       ) : (

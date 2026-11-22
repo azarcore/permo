@@ -353,6 +353,17 @@ a {
 .live--off {
   color: var(--text-muted);
 }
+/* Live is shown in the accent colour: green is reserved for verdicts. */
+.live--on .live__dot {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.live-banner {
+  margin-top: 0;
+}
+.live-banner p {
+  margin: 0;
+}
 
 .account {
   position: relative;

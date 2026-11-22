@@ -93,3 +93,65 @@ expect = "green"
         failing.detail
     );
 }
+
+fn passing_scenarios() -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(scenarios_dir())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "toml"))
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n != "missing-matrix-entry.toml")
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[sqlx::test]
+async fn sr_aud_005_all_scenarios_record_and_replay(pool: sqlx::PgPool) {
+    let store = permo_store::Store::from_pool(pool);
+    store.migrate().await.unwrap();
+    let files = passing_scenarios();
+    assert_eq!(files.len(), 8, "{files:?}");
+    for f in files {
+        let report = permo_cli::scenario::run_scenario_recorded(&f, &store)
+            .await
+            .unwrap_or_else(|e| panic!("{}: {e}", f.display()));
+        let failures: Vec<_> = report.steps.iter().filter(|s| !s.ok).collect();
+        assert!(report.passed(), "{}: {failures:?}", f.display());
+        let last = report.steps.last().unwrap();
+        assert!(
+            last.detail.starts_with("replay"),
+            "{}: {last:?}",
+            f.display()
+        );
+        // Every in-memory step plus the final replay step.
+        let in_memory = run_scenario(&f).unwrap();
+        assert_eq!(report.steps.len(), in_memory.steps.len() + 1);
+        let stem = f.file_stem().unwrap().to_str().unwrap();
+        let chain = store
+            .verify_chain(&permo_core::SiteId::new(stem))
+            .await
+            .unwrap_or_else(|e| panic!("{stem}: {e}"));
+        assert!(chain.events > 1, "{stem}: {chain:?}");
+    }
+    let err = permo_cli::scenario::run_scenario_recorded(
+        &scenarios_dir().join("missing-matrix-entry.toml"),
+        &store,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("matrix.toml"), "{err}");
+    assert!(
+        store
+            .verify_chain(&permo_core::SiteId::new("missing-matrix-entry"))
+            .await
+            .is_err(),
+        "no site may be created for a pack that does not load"
+    );
+    assert!(
+        store.pack_pin("broken-matrix", "0.1.0").await.is_err(),
+        "a pack that does not load is never published"
+    );
+}

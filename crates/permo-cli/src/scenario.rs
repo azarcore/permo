@@ -1,5 +1,10 @@
-//! Scenario files: a site, packs, actors and a list of steps run against a
-//! [`SiteRuntime`], each with an expected outcome (spec §13).
+//! Scenario files: a site, packs, actors and a list of steps run against an
+//! executor, each with an expected outcome (spec §13).
+//!
+//! One interpretation path serves two executors: the in-memory
+//! [`SiteRuntime`] ([`run_scenario`]) and a recorded [`SiteService`] whose
+//! every command is appended to the event store ([`run_scenario_recorded`]).
+//! Step parsing and expectation checking are shared; only execution differs.
 //!
 //! Errors in the scenario itself (unreadable file, broken pack, unknown
 //! actor, missing field, time going backwards) are a [`ScenarioError`];
@@ -7,19 +12,31 @@
 //! failing [`StepResult`].
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 
 use permo_core::{
-    ActivityId, ActorId, ControlKindId, Decision, PermitId, RoleId, SpaceId, TimeWindow, Timestamp,
-    Verdict, WorkTypeId,
+    ActivityId, ActorId, Clock, ControlKindId, Decision, ManualClock, PermitId, RoleId, SiteId,
+    SpaceId, TimeWindow, Timestamp, Verdict, WorkTypeId,
 };
 use permo_events::dto::{error_name, reason_code_short, state_name};
+use permo_events::{Command, CommandEnvelope, DecisionDto, EventBody, OutcomeDto, ReplayError};
 use permo_mod_permits::{ActorContext, PermitError, PermitState, Transition};
 use permo_mod_zones::load_site_model;
-use permo_pack::{PackSet, load_pack, load_vocabulary};
+use permo_pack::{
+    Pack, PackSet, Vocabulary, load_pack, load_pack_from_sources, load_vocabulary,
+    read_pack_sources,
+};
 use permo_runtime::{RuntimeError, SiteRuntime};
+use permo_service::{ServiceError, SiteService};
 use permo_spatial::Shape;
+use permo_store::{Store, StoreError};
 use serde::Deserialize;
+
+/// Admin of every recorded scenario site; grants the `[[actor]]` roles.
+pub const SCENARIO_ADMIN: &str = "scenario-admin";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ScenarioError {
@@ -38,6 +55,9 @@ pub enum ScenarioError {
     Runtime(RuntimeError),
     #[error("step {index}: {message}")]
     InvalidStep { index: usize, message: String },
+    /// The recorded executor failed (store, service or rejected command).
+    #[error("execution failed: {0}")]
+    Execution(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -149,27 +169,33 @@ fn verdict_name(v: &Verdict) -> &'static str {
     }
 }
 
-fn reasons_text(d: &Decision) -> String {
-    let codes: Vec<String> = d
-        .reasons
+/// Short reason codes of a decision.
+fn decision_codes(d: &Decision) -> Vec<String> {
+    d.reasons
         .iter()
         .map(|r| reason_code_short(&r.code))
-        .collect();
+        .collect()
+}
+
+/// Short reason codes of a recorded decision (already short).
+fn dto_codes(d: &DecisionDto) -> Vec<String> {
+    d.reasons.iter().map(|r| r.code.clone()).collect()
+}
+
+fn reasons_text(codes: &[String]) -> String {
     format!("[{}]", codes.join(", "))
 }
 
-/// Checks `expect_reason` against a decision's reasons (if given).
-fn reason_check(expect: Option<&str>, decision: Option<&Decision>) -> Result<String, String> {
+/// Checks `expect_reason` against a decision's reason codes (if given).
+fn reason_check(expect: Option<&str>, codes: Option<&[String]>) -> Result<String, String> {
     let Some(want) = expect else {
         return Ok(String::new());
     };
-    match decision {
-        Some(d) if d.reasons.iter().any(|r| reason_code_short(&r.code) == want) => {
-            Ok(format!(" reasons {}", reasons_text(d)))
-        }
-        Some(d) => Err(format!(
+    match codes {
+        Some(c) if c.iter().any(|r| r == want) => Ok(format!(" reasons {}", reasons_text(c))),
+        Some(c) => Err(format!(
             "expected reason {want}, got reasons {}",
-            reasons_text(d)
+            reasons_text(c)
         )),
         None => Err(format!("expected reason {want}, but no decision")),
     }
@@ -182,13 +208,303 @@ fn read_text(path: &Path) -> Result<String, ScenarioError> {
     })
 }
 
-struct Runner {
+/// A validated, executor-independent operation derived from a step.
+enum Op {
+    Tick,
+    Check {
+        work_type: WorkTypeId,
+        volume: Shape,
+        window: TimeWindow,
+    },
+    CreatePermit {
+        permit: PermitId,
+        permit_type: String,
+        holder: ActorId,
+        volume: Shape,
+        window: TimeWindow,
+    },
+    Transition {
+        actor: ActorContext,
+        permit: PermitId,
+        transition: Transition,
+    },
+    ConfirmControl {
+        actor: ActorContext,
+        permit: PermitId,
+        control: ControlKindId,
+    },
+    CloseArea {
+        area: ActivityId,
+        volume: Shape,
+        window: TimeWindow,
+    },
+    ReopenArea {
+        area: ActivityId,
+    },
+}
+
+/// A failed mutating operation: `name` is the `error:<Variant>` name.
+struct Failure {
+    name: String,
+    /// Human-readable error (in-memory executor only).
+    message: Option<String>,
+    /// Reason codes of the decision that blocked a gated transition.
+    blocked: Option<Vec<String>>,
+}
+
+impl Failure {
+    fn from_runtime(e: &RuntimeError) -> Failure {
+        let blocked = match e {
+            RuntimeError::Permit(PermitError::Blocked(d)) => Some(decision_codes(d)),
+            _ => None,
+        };
+        Failure {
+            name: error_name(e).to_string(),
+            message: Some(e.to_string()),
+            blocked,
+        }
+    }
+
+    fn named(name: &str, blocked: Option<Vec<String>>) -> Failure {
+        Failure {
+            name: name.to_string(),
+            message: None,
+            blocked,
+        }
+    }
+
+    /// `Name` or `Name (message)`.
+    fn text(&self) -> String {
+        match &self.message {
+            Some(m) => format!("{} ({m})", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
+/// What an executor observed for one operation.
+enum Observed {
+    Check {
+        verdict: String,
+        codes: Vec<String>,
+    },
+    /// `Ok(None)`: succeeded; `Ok(Some(state))`: transition result state.
+    Done(Result<Option<String>, Failure>),
+}
+
+fn done<T>(r: Result<T, RuntimeError>, state: impl FnOnce(T) -> Option<String>) -> Observed {
+    Observed::Done(r.map(state).map_err(|e| Failure::from_runtime(&e)))
+}
+
+/// Executes operations; the only part that differs between the in-memory
+/// and the recorded run.
+trait Executor {
+    /// The current site runtime (space lookup, `expect_state`).
+    fn runtime(&self) -> &SiteRuntime;
+
+    async fn execute(&mut self, now: Timestamp, op: Op) -> Result<Observed, ScenarioError>;
+}
+
+/// In-memory executor: calls the runtime directly.
+struct Memory {
     rt: SiteRuntime,
-    actors: BTreeMap<String, ActorContext>,
+}
+
+impl Executor for Memory {
+    fn runtime(&self) -> &SiteRuntime {
+        &self.rt
+    }
+
+    async fn execute(&mut self, now: Timestamp, op: Op) -> Result<Observed, ScenarioError> {
+        let rt = &mut self.rt;
+        Ok(match op {
+            Op::Tick => done(rt.tick(now), |_| None),
+            Op::Check {
+                work_type,
+                volume,
+                window,
+            } => {
+                let d = rt.check(&work_type, volume, window, now);
+                Observed::Check {
+                    verdict: verdict_name(&d.verdict).to_string(),
+                    codes: decision_codes(&d),
+                }
+            }
+            Op::CreatePermit {
+                permit,
+                permit_type,
+                holder,
+                volume,
+                window,
+            } => done(
+                rt.permit_create(permit, &permit_type, holder, volume, window),
+                |()| None,
+            ),
+            Op::Transition {
+                actor,
+                permit,
+                transition,
+            } => done(
+                rt.permit_transition(&actor, &permit, transition, now),
+                |s: PermitState| Some(state_name(&s).to_string()),
+            ),
+            Op::ConfirmControl {
+                actor,
+                permit,
+                control,
+            } => done(rt.confirm_control(&actor, &permit, &control, now), |()| {
+                None
+            }),
+            Op::CloseArea {
+                area,
+                volume,
+                window,
+            } => {
+                let label = area.as_str().to_string();
+                done(rt.close_area(area, label, volume, window, now), |_| None)
+            }
+            Op::ReopenArea { area } => done(rt.reopen_area(&area, now), |_| None),
+        })
+    }
+}
+
+/// Recorded executor: every operation is a command executed (and appended
+/// to the event log) by a [`SiteService`]. The clock follows command time.
+struct Recorded {
+    svc: SiteService,
+    clock: Arc<ManualClock>,
+}
+
+fn execution(e: impl std::fmt::Display) -> ScenarioError {
+    ScenarioError::Execution(e.to_string())
+}
+
+/// Maps a recorded outcome to the shared result shape.
+fn recorded_outcome(outcome: &OutcomeDto, decision: Option<&DecisionDto>) -> Observed {
+    Observed::Done(match outcome {
+        OutcomeDto::Ok => Ok(None),
+        OutcomeDto::State { state } => Ok(Some(state.clone())),
+        OutcomeDto::Error { error } => {
+            let blocked = decision.filter(|_| error == "Blocked").map(dto_codes);
+            Err(Failure::named(error, blocked))
+        }
+    })
+}
+
+impl Recorded {
+    async fn command(
+        &mut self,
+        actor: Option<ActorId>,
+        now: Timestamp,
+        command: Command,
+    ) -> Result<EventBody, ScenarioError> {
+        self.clock.set(now);
+        self.svc
+            .execute(CommandEnvelope {
+                actor,
+                now,
+                command,
+            })
+            .await
+            .map_err(execution)
+    }
+}
+
+impl Executor for Recorded {
+    fn runtime(&self) -> &SiteRuntime {
+        &self.svc.state().runtime
+    }
+
+    async fn execute(&mut self, now: Timestamp, op: Op) -> Result<Observed, ScenarioError> {
+        let admin = Some(ActorId::new(SCENARIO_ADMIN));
+        let (actor, command) = match op {
+            Op::Tick => (None, Command::Tick),
+            Op::Check {
+                work_type,
+                volume,
+                window,
+            } => (
+                admin,
+                Command::Check {
+                    work_type,
+                    volume,
+                    window,
+                },
+            ),
+            Op::CreatePermit {
+                permit,
+                permit_type,
+                holder,
+                volume,
+                window,
+            } => (
+                admin,
+                Command::CreatePermit {
+                    permit,
+                    permit_type,
+                    holder,
+                    volume,
+                    window,
+                },
+            ),
+            Op::Transition {
+                actor,
+                permit,
+                transition,
+            } => (Some(actor.id), Command::Transition { permit, transition }),
+            Op::ConfirmControl {
+                actor,
+                permit,
+                control,
+            } => (Some(actor.id), Command::ConfirmControl { permit, control }),
+            Op::CloseArea {
+                area,
+                volume,
+                window,
+            } => (
+                admin,
+                Command::CloseArea {
+                    label: area.as_str().to_string(),
+                    area,
+                    volume,
+                    window,
+                },
+            ),
+            Op::ReopenArea { area } => (admin, Command::ReopenArea { area }),
+        };
+        let body = self.command(actor, now, command).await?;
+        Ok(match &body {
+            EventBody::CheckRecorded { decision, .. } => Observed::Check {
+                verdict: decision.verdict.clone(),
+                codes: dto_codes(decision),
+            },
+            EventBody::PermitTransitioned {
+                outcome, decision, ..
+            } => recorded_outcome(outcome, decision.as_ref()),
+            EventBody::Ticked { outcome, .. }
+            | EventBody::PermitCreated { outcome, .. }
+            | EventBody::ControlConfirmed { outcome, .. }
+            | EventBody::AreaClosed { outcome, .. }
+            | EventBody::AreaReopened { outcome, .. } => recorded_outcome(outcome, None),
+            other => {
+                return Err(ScenarioError::Execution(format!(
+                    "unexpected event {}",
+                    other.kind()
+                )));
+            }
+        })
+    }
+}
+
+/// Shared step interpretation: validation, execution through `E`, and
+/// expectation checking.
+struct Runner<'a, E> {
+    exec: E,
+    actors: &'a BTreeMap<String, ActorContext>,
     now: Timestamp,
 }
 
-impl Runner {
+impl<E: Executor> Runner<'_, E> {
     fn actor(&self, index: usize, step: &Step) -> Result<ActorContext, ScenarioError> {
         let id = need(index, "actor", step.actor.as_ref())?;
         self.actors
@@ -200,7 +516,8 @@ impl Runner {
     fn volume(&self, index: usize, step: &Step) -> Result<Shape, ScenarioError> {
         match (&step.space, &step.shape) {
             (Some(space), None) => self
-                .rt
+                .exec
+                .runtime()
                 .model
                 .space_shape(&SpaceId::new(space.as_str()))
                 .cloned()
@@ -249,8 +566,123 @@ impl Runner {
         })
     }
 
+    /// Validates a step (other than `expect_state`) into an operation,
+    /// including its `expect` value, before anything is executed.
+    fn op(&self, index: usize, step: &Step) -> Result<Op, ScenarioError> {
+        let expect = step.expect.as_deref();
+        Ok(match step.action {
+            Action::ExpectState => return Err(invalid(index, "expect_state is not an operation")),
+            Action::Check => {
+                let want = expect.unwrap_or("green");
+                if !["green", "conditional", "red"].contains(&want) {
+                    return Err(invalid(
+                        index,
+                        format!("check expects green|conditional|red, not {want:?}"),
+                    ));
+                }
+                Op::Check {
+                    work_type: WorkTypeId::new(
+                        need(index, "work_type", step.work_type.as_ref())?.as_str(),
+                    ),
+                    volume: self.volume(index, step)?,
+                    window: self.window(index, step, false)?,
+                }
+            }
+            action => {
+                let want = expect.unwrap_or("ok");
+                if !want.starts_with("error:") && want != "ok" {
+                    check_state_name(index, want)?;
+                }
+                match action {
+                    Action::CreatePermit => {
+                        let permit = need(index, "permit", step.permit.as_ref())?;
+                        let permit_type = need(index, "permit_type", step.permit_type.as_ref())?;
+                        let holder = need(index, "holder", step.holder.as_ref())?;
+                        Op::CreatePermit {
+                            permit: PermitId::new(permit.as_str()),
+                            permit_type: permit_type.clone(),
+                            holder: ActorId::new(holder.as_str()),
+                            volume: self.volume(index, step)?,
+                            window: self.window(index, step, false)?,
+                        }
+                    }
+                    Action::Transition => {
+                        let permit = need(index, "permit", step.permit.as_ref())?;
+                        Op::Transition {
+                            actor: self.actor(index, step)?,
+                            permit: PermitId::new(permit.as_str()),
+                            transition: self.transition(index, step)?,
+                        }
+                    }
+                    Action::ConfirmControl => {
+                        let permit = need(index, "permit", step.permit.as_ref())?;
+                        let actor = self.actor(index, step)?;
+                        let control = need(index, "control", step.control.as_ref())?;
+                        Op::ConfirmControl {
+                            actor,
+                            permit: PermitId::new(permit.as_str()),
+                            control: ControlKindId::new(control.as_str()),
+                        }
+                    }
+                    Action::CloseArea => {
+                        let area = need(index, "area", step.area.as_ref())?;
+                        Op::CloseArea {
+                            area: ActivityId::new(area.as_str()),
+                            volume: self.volume(index, step)?,
+                            window: self.window(index, step, false)?,
+                        }
+                    }
+                    Action::ReopenArea => {
+                        let area = need(index, "area", step.area.as_ref())?;
+                        Op::ReopenArea {
+                            area: ActivityId::new(area.as_str()),
+                        }
+                    }
+                    Action::Check | Action::ExpectState => {
+                        return Err(invalid(index, "unreachable action"));
+                    }
+                }
+            }
+        })
+    }
+
+    /// `expect_state`: a query, executed by neither executor.
+    fn expect_state(
+        &self,
+        index: usize,
+        step: &Step,
+    ) -> Result<Result<String, String>, ScenarioError> {
+        let pid = need(index, "permit", step.permit.as_ref())?;
+        let want = step
+            .state
+            .as_deref()
+            .or(step.expect.as_deref())
+            .ok_or_else(|| invalid(index, "missing field `state`"))?;
+        check_state_name(index, want)?;
+        Ok(
+            match self
+                .exec
+                .runtime()
+                .permits
+                .get(&PermitId::new(pid.as_str()))
+            {
+                None => Err(format!("unknown permit {pid}")),
+                Some(p) => {
+                    let got = state_name(&p.state);
+                    if got == want {
+                        let codes = p.last_decision.as_ref().map(decision_codes);
+                        reason_check(step.expect_reason.as_deref(), codes.as_deref())
+                            .map(|r| format!("{pid} is {got}{r}"))
+                    } else {
+                        Err(format!("expected {want}, got {got}"))
+                    }
+                }
+            },
+        )
+    }
+
     /// Runs one step; `Ok` carries the step result, `Err` a scenario bug.
-    fn step(&mut self, index: usize, step: &Step) -> Result<StepResult, ScenarioError> {
+    async fn step(&mut self, index: usize, step: &Step) -> Result<StepResult, ScenarioError> {
         if let Some(at) = step.at {
             if at < self.now {
                 return Err(invalid(
@@ -259,114 +691,21 @@ impl Runner {
                 ));
             }
             self.now = at;
-            if let Err(e) = self.rt.tick(at) {
+            if let Observed::Done(Err(f)) = self.exec.execute(at, Op::Tick).await? {
                 return Ok(StepResult {
                     index,
                     ok: false,
-                    detail: format!("tick({at}) failed: {e}"),
+                    detail: format!("tick({at}) failed: {}", f.text()),
                 });
             }
         }
-        let now = self.now;
-        let expect = step.expect.as_deref();
-        let expect_reason = step.expect_reason.as_deref();
         let label = format!("{:?}", step.action);
-
-        let outcome: Result<String, String> = match step.action {
-            Action::Check => {
-                let wt =
-                    WorkTypeId::new(need(index, "work_type", step.work_type.as_ref())?.as_str());
-                let volume = self.volume(index, step)?;
-                let window = self.window(index, step, false)?;
-                let d = self.rt.check(&wt, volume, window, now);
-                let got = verdict_name(&d.verdict);
-                let want = expect.unwrap_or("green");
-                if !["green", "conditional", "red"].contains(&want) {
-                    return Err(invalid(
-                        index,
-                        format!("check expects green|conditional|red, not {want:?}"),
-                    ));
-                }
-                if got == want {
-                    reason_check(expect_reason, Some(&d)).map(|r| format!("{got}{r}"))
-                } else {
-                    Err(format!("expected {want}, got {got} {}", reasons_text(&d)))
-                }
-            }
-            Action::ExpectState => {
-                let pid = need(index, "permit", step.permit.as_ref())?;
-                let want = step
-                    .state
-                    .as_deref()
-                    .or(expect)
-                    .ok_or_else(|| invalid(index, "missing field `state`"))?;
-                check_state_name(index, want)?;
-                match self.rt.permits.get(&PermitId::new(pid.as_str())) {
-                    None => Err(format!("unknown permit {pid}")),
-                    Some(p) => {
-                        let got = state_name(&p.state);
-                        if got == want {
-                            reason_check(expect_reason, p.last_decision.as_ref())
-                                .map(|r| format!("{pid} is {got}{r}"))
-                        } else {
-                            Err(format!("expected {want}, got {got}"))
-                        }
-                    }
-                }
-            }
-            Action::CreatePermit => {
-                let pid = need(index, "permit", step.permit.as_ref())?;
-                let pt = need(index, "permit_type", step.permit_type.as_ref())?;
-                let holder = need(index, "holder", step.holder.as_ref())?;
-                let volume = self.volume(index, step)?;
-                let window = self.window(index, step, false)?;
-                let r = self.rt.permit_create(
-                    PermitId::new(pid.as_str()),
-                    pt,
-                    ActorId::new(holder.as_str()),
-                    volume,
-                    window,
-                );
-                result_outcome(index, expect, expect_reason, r.map(|()| None))?
-            }
-            Action::Transition => {
-                let pid = need(index, "permit", step.permit.as_ref())?;
-                let actor = self.actor(index, step)?;
-                let t = self.transition(index, step)?;
-                let r = self
-                    .rt
-                    .permit_transition(&actor, &PermitId::new(pid.as_str()), t, now);
-                result_outcome(index, expect, expect_reason, r.map(Some))?
-            }
-            Action::ConfirmControl => {
-                let pid = need(index, "permit", step.permit.as_ref())?;
-                let actor = self.actor(index, step)?;
-                let kind = need(index, "control", step.control.as_ref())?;
-                let r = self.rt.confirm_control(
-                    &actor,
-                    &PermitId::new(pid.as_str()),
-                    &ControlKindId::new(kind.as_str()),
-                    now,
-                );
-                result_outcome(index, expect, expect_reason, r.map(|()| None))?
-            }
-            Action::CloseArea => {
-                let area = need(index, "area", step.area.as_ref())?;
-                let volume = self.volume(index, step)?;
-                let window = self.window(index, step, false)?;
-                let r = self.rt.close_area(
-                    ActivityId::new(area.as_str()),
-                    area.clone(),
-                    volume,
-                    window,
-                    now,
-                );
-                result_outcome(index, expect, expect_reason, r.map(|_| None))?
-            }
-            Action::ReopenArea => {
-                let area = need(index, "area", step.area.as_ref())?;
-                let r = self.rt.reopen_area(&ActivityId::new(area.as_str()), now);
-                result_outcome(index, expect, expect_reason, r.map(|_| None))?
+        let outcome = match step.action {
+            Action::ExpectState => self.expect_state(index, step)?,
+            _ => {
+                let op = self.op(index, step)?;
+                let observed = self.exec.execute(self.now, op).await?;
+                evaluate(index, step, observed)?
             }
         };
         Ok(match outcome {
@@ -381,6 +720,41 @@ impl Runner {
                 detail: format!("{label}: {d}"),
             },
         })
+    }
+
+    async fn run(&mut self, steps: &[Step]) -> Result<Vec<StepResult>, ScenarioError> {
+        let mut results = Vec::new();
+        for (i, step) in steps.iter().enumerate() {
+            results.push(self.step(i + 1, step).await?);
+        }
+        Ok(results)
+    }
+}
+
+/// Compares an observed result with the step's expectation.
+fn evaluate(
+    index: usize,
+    step: &Step,
+    observed: Observed,
+) -> Result<Result<String, String>, ScenarioError> {
+    let expect = step.expect.as_deref();
+    let expect_reason = step.expect_reason.as_deref();
+    match (step.action, observed) {
+        (Action::Check, Observed::Check { verdict, codes }) => {
+            let want = expect.unwrap_or("green");
+            Ok(if verdict == want {
+                reason_check(expect_reason, Some(&codes)).map(|r| format!("{verdict}{r}"))
+            } else {
+                Err(format!(
+                    "expected {want}, got {verdict} {}",
+                    reasons_text(&codes)
+                ))
+            })
+        }
+        (Action::Check, Observed::Done(_)) | (_, Observed::Check { .. }) => {
+            Err(invalid(index, "executor returned a mismatched result"))
+        }
+        (_, Observed::Done(r)) => Ok(result_outcome(expect, expect_reason, r)),
     }
 }
 
@@ -403,22 +777,19 @@ fn check_state_name(index: usize, s: &str) -> Result<(), ScenarioError> {
     }
 }
 
-/// Compares a mutating call's result with `expect` (`ok`, `error:<Variant>`
-/// or, for transitions, the resulting state name; default `ok`).
+/// Compares a mutating operation's result with `expect` (`ok`,
+/// `error:<Variant>` or, for transitions, the resulting state name; default
+/// `ok`). `expect` was validated before execution.
 fn result_outcome(
-    index: usize,
     expect: Option<&str>,
     expect_reason: Option<&str>,
-    r: Result<Option<PermitState>, RuntimeError>,
-) -> Result<Result<String, String>, ScenarioError> {
+    r: Result<Option<String>, Failure>,
+) -> Result<String, String> {
     let want = expect.unwrap_or("ok");
     let want_error = want.strip_prefix("error:");
-    if want_error.is_none() && want != "ok" {
-        check_state_name(index, want)?;
-    }
-    Ok(match (r, want_error) {
+    match (r, want_error) {
         (Ok(state), None) => {
-            let got = state.as_ref().map(state_name);
+            let got = state.as_deref();
             if want != "ok" && got != Some(want) {
                 Err(format!("expected {want}, got {}", got.unwrap_or("ok")))
             } else if let Some(r) = expect_reason {
@@ -429,61 +800,43 @@ fn result_outcome(
         }
         (Ok(state), Some(variant)) => Err(format!(
             "expected error:{variant}, got ok{}",
-            state
-                .map(|s| format!(" -> {}", state_name(&s)))
-                .unwrap_or_default()
+            state.map(|s| format!(" -> {s}")).unwrap_or_default()
         )),
-        (Err(e), None) => Err(format!(
-            "expected {want}, got error:{} ({e})",
-            error_name(&e)
-        )),
-        (Err(e), Some(variant)) => {
-            let got = error_name(&e);
-            if got != variant {
-                Err(format!("expected error:{variant}, got error:{got} ({e})"))
+        (Err(f), None) => Err(format!("expected {want}, got error:{}", f.text())),
+        (Err(f), Some(variant)) => {
+            if f.name != variant {
+                Err(format!("expected error:{variant}, got error:{}", f.text()))
             } else {
-                let decision = match &e {
-                    RuntimeError::Permit(PermitError::Blocked(d)) => Some(d),
-                    _ => None,
-                };
-                reason_check(expect_reason, decision).map(|r| format!("error:{got}{r}"))
+                reason_check(expect_reason, f.blocked.as_deref())
+                    .map(|r| format!("error:{}{r}", f.name))
             }
         }
-    })
+    }
 }
 
-/// Loads and runs one scenario file. Paths inside it are relative to it.
-pub fn run_scenario(path: &Path) -> Result<ScenarioReport, ScenarioError> {
+/// Polls a future that never waits (the in-memory executor) to completion.
+fn complete<F: Future>(f: F) -> Option<F::Output> {
+    let mut f = std::pin::pin!(f);
+    match f.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(v) => Some(v),
+        Poll::Pending => None,
+    }
+}
+
+/// A parsed scenario file with its directory (paths inside are relative).
+struct Loaded {
+    file: ScenarioFile,
+    base: PathBuf,
+    actors: BTreeMap<String, ActorContext>,
+}
+
+fn load(path: &Path) -> Result<Loaded, ScenarioError> {
     let text = read_text(path)?;
     let file: ScenarioFile = toml::from_str(&text).map_err(|e| ScenarioError::Parse {
         path: path.to_path_buf(),
         message: e.to_string(),
     })?;
-    let base = path.parent().unwrap_or(Path::new("."));
-    let h = &file.scenario;
-
-    let vocab_path = base.join(&h.vocabulary);
-    let vocab = load_vocabulary(&vocab_path).map_err(|e| ScenarioError::Pack(e.to_string()))?;
-    let mut packs = Vec::new();
-    for p in &h.packs {
-        packs.push(load_pack(&base.join(p)).map_err(|e| ScenarioError::Pack(e.to_string()))?);
-    }
-    let packs = PackSet::new(packs, &vocab, vec![]).map_err(|issues| {
-        ScenarioError::Pack(
-            issues
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("; "),
-        )
-    })?;
-    let site_path = base.join(&h.site);
-    let model = load_site_model(&site_path).map_err(|e| ScenarioError::Site {
-        path: site_path.clone(),
-        message: e.to_string(),
-    })?;
-    let rt = SiteRuntime::new(model, packs).map_err(ScenarioError::Runtime)?;
-
+    let base = path.parent().unwrap_or(Path::new(".")).to_path_buf();
     let actors = file
         .actor
         .iter()
@@ -501,15 +854,254 @@ pub fn run_scenario(path: &Path) -> Result<ScenarioReport, ScenarioError> {
             )
         })
         .collect();
+    Ok(Loaded { file, base, actors })
+}
+
+/// Validates `packs` as one pack set (every matrix pair covered, …).
+fn pack_set(packs: Vec<Pack>, vocab: &Vocabulary) -> Result<PackSet, ScenarioError> {
+    PackSet::new(packs, vocab, vec![]).map_err(|issues| {
+        ScenarioError::Pack(
+            issues
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
+    })
+}
+
+/// Loads and runs one scenario file in memory. Paths inside it are relative
+/// to it.
+pub fn run_scenario(path: &Path) -> Result<ScenarioReport, ScenarioError> {
+    let Loaded { file, base, actors } = load(path)?;
+    let h = &file.scenario;
+
+    let vocab_path = base.join(&h.vocabulary);
+    let vocab = load_vocabulary(&vocab_path).map_err(|e| ScenarioError::Pack(e.to_string()))?;
+    let mut packs = Vec::new();
+    for p in &h.packs {
+        packs.push(load_pack(&base.join(p)).map_err(|e| ScenarioError::Pack(e.to_string()))?);
+    }
+    let packs = pack_set(packs, &vocab)?;
+    let site_path = base.join(&h.site);
+    let model = load_site_model(&site_path).map_err(|e| ScenarioError::Site {
+        path: site_path.clone(),
+        message: e.to_string(),
+    })?;
+    let rt = SiteRuntime::new(model, packs).map_err(ScenarioError::Runtime)?;
+
     let mut runner = Runner {
-        rt,
-        actors,
+        exec: Memory { rt },
+        actors: &actors,
         now: h.start,
     };
-    let mut steps = Vec::new();
-    for (i, step) in file.step.iter().enumerate() {
-        steps.push(runner.step(i + 1, step)?);
+    let steps = complete(runner.run(&file.step))
+        .ok_or_else(|| ScenarioError::Execution("in-memory execution did not complete".into()))??;
+    Ok(ScenarioReport {
+        name: h.name.clone(),
+        steps,
+    })
+}
+
+/// The site model text with its site id replaced by `site`.
+fn with_site_id(path: &Path, text: &str, site: &str) -> Result<String, ScenarioError> {
+    let site_err = |message: String| ScenarioError::Site {
+        path: path.to_path_buf(),
+        message,
+    };
+    let mut table: toml::Table = text.parse().map_err(|e| site_err(format!("{e}")))?;
+    let header = table
+        .get_mut("site")
+        .and_then(toml::Value::as_table_mut)
+        .ok_or_else(|| site_err("missing [site] table".into()))?;
+    header.insert("id".into(), toml::Value::String(site.into()));
+    toml::to_string(&table).map_err(|e| site_err(format!("{e}")))
+}
+
+/// The scenario file stem, suffixed `-2`, `-3`, … if already taken.
+async fn unique_site(store: &Store, path: &Path) -> Result<SiteId, ScenarioError> {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("scenario")
+        .to_string();
+    let taken: BTreeSet<String> = store
+        .list_sites()
+        .await
+        .map_err(execution)?
+        .iter()
+        .map(|s| s.as_str().to_string())
+        .collect();
+    let mut candidate = stem.clone();
+    let mut n = 1;
+    while taken.contains(&candidate) {
+        n += 1;
+        candidate = format!("{stem}-{n}");
     }
+    Ok(SiteId::new(candidate))
+}
+
+/// Publishes the scenario's packs. They are first loaded and validated as
+/// one pack set: a pack that does not load is a [`ScenarioError::Pack`] and
+/// nothing is published.
+async fn publish_packs(
+    store: &Store,
+    base: &Path,
+    h: &Header,
+) -> Result<Vec<permo_events::PackPin>, ScenarioError> {
+    let pack_err = |e: permo_pack::PackError| ScenarioError::Pack(e.to_string());
+    let vocab = load_vocabulary(&base.join(&h.vocabulary)).map_err(pack_err)?;
+    let mut all = Vec::new();
+    let mut packs = Vec::new();
+    for p in &h.packs {
+        let sources = read_pack_sources(&base.join(p)).map_err(pack_err)?;
+        packs.push(load_pack_from_sources(&sources).map_err(pack_err)?);
+        all.push(sources);
+    }
+    pack_set(packs, &vocab)?;
+    let mut pins = Vec::new();
+    for sources in &all {
+        let pin = store
+            .publish_pack(sources, h.start)
+            .await
+            .map_err(|e| match e {
+                StoreError::Pack(e) => pack_err(e),
+                e => execution(e),
+            })?;
+        pins.push(pin);
+    }
+    Ok(pins)
+}
+
+/// The final `replay` step: re-opens the site in a fresh service (verifying
+/// the chain and re-executing every event) and compares every permit's state
+/// and the role book with the live service.
+async fn replay_step(index: usize, store: &Store, live: &Recorded) -> StepResult {
+    let fail = |detail: String| StepResult {
+        index,
+        ok: false,
+        detail: format!("replay: {detail}"),
+    };
+    let live_state = live.svc.state();
+    let site = live.svc.site().clone();
+    let chain = match store.verify_chain(&site).await {
+        Ok(c) => c,
+        Err(e) => return fail(format!("chain verification failed: {e}")),
+    };
+    let clock: Arc<dyn Clock> = live.clock.clone();
+    let replayed = match SiteService::open(store.clone(), clock, site).await {
+        Ok(s) => s,
+        Err(e) => return fail(format!("re-open failed: {e}")),
+    };
+    let replayed = replayed.state();
+    let states = |rt: &SiteRuntime| -> BTreeMap<String, &'static str> {
+        rt.permits
+            .permits()
+            .map(|p| (p.id.as_str().to_string(), state_name(&p.state)))
+            .collect()
+    };
+    let (want, got) = (states(&live_state.runtime), states(&replayed.runtime));
+    if chain.head_seq != live_state.seq || replayed.seq != live_state.seq {
+        fail(format!(
+            "live head {} but chain head {} and replayed head {}",
+            live_state.seq, chain.head_seq, replayed.seq
+        ))
+    } else if want != got {
+        fail(format!(
+            "permit states differ: live {want:?}, replayed {got:?}"
+        ))
+    } else if replayed.roles != live_state.roles {
+        fail("role books differ".into())
+    } else {
+        StepResult {
+            index,
+            ok: true,
+            detail: format!(
+                "replay: {} events verified, {} permit states match",
+                chain.events,
+                want.len()
+            ),
+        }
+    }
+}
+
+/// Runs one scenario file through a [`SiteService`] on `store`: the packs
+/// are published, the site (id: the file stem, suffixed if taken) created
+/// with admin [`SCENARIO_ADMIN`], each `[[actor]]`'s roles granted at
+/// `start`, and every step executed as a recorded command. A final `replay`
+/// step re-opens the site and compares it with the live state.
+pub async fn run_scenario_recorded(
+    path: &Path,
+    store: &Store,
+) -> Result<ScenarioReport, ScenarioError> {
+    let Loaded { file, base, actors } = load(path)?;
+    let h = &file.scenario;
+
+    let pins = publish_packs(store, &base, h).await?;
+    let vocabulary = read_text(&base.join(&h.vocabulary))?;
+    let site_path = base.join(&h.site);
+    let site = unique_site(store, path).await?;
+    let model = with_site_id(&site_path, &read_text(&site_path)?, site.as_str())?;
+
+    let clock = Arc::new(ManualClock::new(h.start));
+    let dyn_clock: Arc<dyn Clock> = clock.clone();
+    let svc = SiteService::create(
+        store.clone(),
+        dyn_clock,
+        site,
+        model,
+        vocabulary,
+        pins,
+        vec![ActorId::new(SCENARIO_ADMIN)],
+    )
+    .await
+    .map_err(|e| match e {
+        ServiceError::Replay(e @ (ReplayError::Pack(_) | ReplayError::PackSet(_))) => {
+            ScenarioError::Pack(e.to_string())
+        }
+        ServiceError::Replay(e @ ReplayError::Zones(_)) => ScenarioError::Site {
+            path: site_path.clone(),
+            message: e.to_string(),
+        },
+        e => execution(e),
+    })?;
+
+    let mut exec = Recorded { svc, clock };
+    for actor in actors.values() {
+        for role in &actor.roles {
+            let body = exec
+                .command(
+                    Some(ActorId::new(SCENARIO_ADMIN)),
+                    h.start,
+                    Command::GrantRole {
+                        actor: actor.id.clone(),
+                        role: role.clone(),
+                    },
+                )
+                .await?;
+            if !matches!(
+                body,
+                EventBody::RoleGranted {
+                    outcome: OutcomeDto::Ok,
+                    ..
+                }
+            ) {
+                return Err(ScenarioError::Execution(format!(
+                    "granting {} to {} failed",
+                    role.as_str(),
+                    actor.id.as_str()
+                )));
+            }
+        }
+    }
+
+    let mut runner = Runner {
+        exec,
+        actors: &actors,
+        now: h.start,
+    };
+    let mut steps = runner.run(&file.step).await?;
+    steps.push(replay_step(steps.len() + 1, store, &runner.exec).await);
     Ok(ScenarioReport {
         name: h.name.clone(),
         steps,

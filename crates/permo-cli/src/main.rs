@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use permo_cli::scenario::run_scenario;
+use permo_cli::scenario::{ScenarioError, ScenarioReport, run_scenario, run_scenario_recorded};
 use permo_cli::store_cmd::{self, UsageError};
 use permo_core::{Clock, SystemClock};
 use permo_pack::{PackSet, load_pack, load_vocabulary};
@@ -131,6 +131,8 @@ enum PackCommand {
 #[derive(Subcommand)]
 enum ScenarioCommand {
     /// Run scenario files; prints one line per step, exits 1 on any failure.
+    /// With `--database-url` every step is recorded in the event store and a
+    /// final `replay` step verifies the site re-opens to the same state.
     Run {
         #[arg(required = true)]
         files: Vec<PathBuf>,
@@ -166,26 +168,44 @@ fn pack_validate(dirs: &[PathBuf], vocabulary: &Path) -> Result<bool> {
     Ok(ok)
 }
 
+/// Prints one scenario's report (or error); returns true when it passed.
+fn print_report(file: &Path, result: Result<ScenarioReport, ScenarioError>) -> bool {
+    match result {
+        Ok(report) => {
+            println!("{} ({})", report.name, file.display());
+            for s in &report.steps {
+                let tag = if s.ok { "ok  " } else { "FAIL" };
+                println!("  {tag} step {}: {}", s.index, s.detail);
+            }
+            report.passed()
+        }
+        Err(e) => {
+            println!("FAIL {}: {e}", file.display());
+            false
+        }
+    }
+}
+
 /// Returns true when every scenario loads and every step passes.
 fn scenario_run(files: &[PathBuf]) -> bool {
     let mut ok = true;
     for file in files {
-        match run_scenario(file) {
-            Ok(report) => {
-                println!("{} ({})", report.name, file.display());
-                for s in &report.steps {
-                    let tag = if s.ok { "ok  " } else { "FAIL" };
-                    println!("  {tag} step {}: {}", s.index, s.detail);
-                }
-                ok &= report.passed();
-            }
-            Err(e) => {
-                println!("FAIL {}: {e}", file.display());
-                ok = false;
-            }
-        }
+        ok &= print_report(file, run_scenario(file));
     }
     ok
+}
+
+/// Like [`scenario_run`], but recorded through the event store at `url`.
+fn scenario_run_recorded(url: &str, files: &[PathBuf]) -> Result<bool> {
+    let rt = tokio::runtime::Runtime::new()?;
+    rt.block_on(async {
+        let store = Store::connect(url).await?;
+        let mut ok = true;
+        for file in files {
+            ok &= print_report(file, run_scenario_recorded(file, &store).await);
+        }
+        Ok(ok)
+    })
 }
 
 /// Outcome of a command: prints and exit code.
@@ -273,7 +293,10 @@ fn run(cli: Cli) -> Result<Done> {
         } => pack_validate(&dirs, &vocabulary).map(ok),
         Command::Scenario {
             command: ScenarioCommand::Run { files },
-        } => Ok(ok(scenario_run(&files))),
+        } => match cli.database_url.as_deref() {
+            Some(url) => scenario_run_recorded(url, &files).map(ok),
+            None => Ok(ok(scenario_run(&files))),
+        },
         _ => run_store(cli),
     }
 }

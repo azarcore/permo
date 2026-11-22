@@ -2,7 +2,7 @@
 
 use permo_core::{SiteId, Timestamp};
 use permo_events::{EventBody, GENESIS_HASH, SCHEMA_VERSION, chain_hash, encode, truncate_micros};
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{PgExecutor, Postgres, Row, Transaction};
 
 use crate::{Store, StoreError};
 
@@ -77,6 +77,43 @@ async fn insert(
     .execute(&mut **tx)
     .await?;
     Ok(())
+}
+
+/// Every event of `site`, ordered by `seq`, read through `ex`.
+pub(crate) async fn fetch_events<'e>(
+    ex: impl PgExecutor<'e>,
+    site: &SiteId,
+) -> Result<Vec<StoredEvent>, StoreError> {
+    let rows = sqlx::query(SELECT_EVENTS)
+        .bind(site.as_str())
+        .fetch_all(ex)
+        .await?;
+    rows.iter()
+        .map(|r| {
+            Ok(StoredEvent {
+                seq: r.try_get("seq")?,
+                kind: r.try_get("kind")?,
+                schema_version: r.try_get("schema_version")?,
+                recorded_at: r.try_get("recorded_at")?,
+                payload: r.try_get("payload")?,
+                prev_hash: r.try_get("prev_hash")?,
+                hash: r.try_get("hash")?,
+            })
+        })
+        .collect()
+}
+
+/// `(head_seq, head_hash)` of `site`, read through `ex`.
+pub(crate) async fn fetch_head<'e>(
+    ex: impl PgExecutor<'e>,
+    site: &SiteId,
+) -> Result<(i64, String), StoreError> {
+    let row = sqlx::query("SELECT head_seq, head_hash FROM sites WHERE site_id = $1")
+        .bind(site.as_str())
+        .fetch_optional(ex)
+        .await?
+        .ok_or(StoreError::SiteNotFound)?;
+    Ok((row.try_get("head_seq")?, row.try_get("head_hash")?))
 }
 
 impl Store {
@@ -156,33 +193,12 @@ impl Store {
 
     /// Every event of `site`, ordered by `seq` (empty for an unknown site).
     pub async fn read_events(&self, site: &SiteId) -> Result<Vec<StoredEvent>, StoreError> {
-        let rows = sqlx::query(SELECT_EVENTS)
-            .bind(site.as_str())
-            .fetch_all(&self.pool)
-            .await?;
-        rows.iter()
-            .map(|r| {
-                Ok(StoredEvent {
-                    seq: r.try_get("seq")?,
-                    kind: r.try_get("kind")?,
-                    schema_version: r.try_get("schema_version")?,
-                    recorded_at: r.try_get("recorded_at")?,
-                    payload: r.try_get("payload")?,
-                    prev_hash: r.try_get("prev_hash")?,
-                    hash: r.try_get("hash")?,
-                })
-            })
-            .collect()
+        fetch_events(&self.pool, site).await
     }
 
     /// `(head_seq, head_hash)` of `site`.
     pub async fn head(&self, site: &SiteId) -> Result<(i64, String), StoreError> {
-        let row = sqlx::query("SELECT head_seq, head_hash FROM sites WHERE site_id = $1")
-            .bind(site.as_str())
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or(StoreError::SiteNotFound)?;
-        Ok((row.try_get("head_seq")?, row.try_get("head_hash")?))
+        fetch_head(&self.pool, site).await
     }
 
     /// All site ids, ordered.

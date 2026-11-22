@@ -1,8 +1,10 @@
 //! Hash chain verification: recomputes every link from the stored columns.
 
 use permo_core::SiteId;
-use permo_events::{EventBody, GENESIS_HASH, chain_hash, decode};
+use permo_events::{EventBody, GENESIS_HASH, SCHEMA_VERSION, chain_hash, decode};
+use sqlx::{Postgres, Transaction};
 
+use crate::events::{fetch_events, fetch_head};
 use crate::{Store, StoreError};
 
 /// A successfully verified chain.
@@ -27,65 +29,97 @@ pub enum ChainError {
     HeadMismatch { head_seq: i64, last_seq: i64 },
     #[error("the first event is not a site_created for this site")]
     NotSiteCreated,
+    #[error("event {seq}: schema version is not {SCHEMA_VERSION}")]
+    UnsupportedSchema { seq: i64 },
+    #[error("event {seq}: payload does not decode canonically")]
+    Undecodable { seq: i64 },
     #[error(transparent)]
     Store(#[from] StoreError),
 }
 
+impl From<sqlx::Error> for ChainError {
+    fn from(e: sqlx::Error) -> ChainError {
+        ChainError::Store(e.into())
+    }
+}
+
 impl Store {
-    /// Verifies `site`'s chain: seq contiguous from 1, `prev_hash` links
-    /// (genesis for seq 1), every `hash` recomputed from the stored columns,
-    /// event 1 is `SiteCreated` for this site, and `sites` head equals the
-    /// last event.
+    /// Verifies `site`'s chain (see [`verify_chain_in`]) in one
+    /// `REPEATABLE READ READ ONLY` transaction, so the events and the head
+    /// come from one snapshot even while other writers append.
     pub async fn verify_chain(&self, site: &SiteId) -> Result<VerifyReport, ChainError> {
-        let events = self.read_events(site).await?;
-        let Some(last) = events.last() else {
-            return Err(ChainError::Empty);
-        };
-        let mut prev = GENESIS_HASH;
-        for (expected_seq, e) in (1_i64..).zip(&events) {
-            if e.seq != expected_seq {
-                return Err(ChainError::Gap {
-                    expected_seq,
-                    found_seq: e.seq,
-                });
-            }
-            if e.prev_hash != prev {
-                return Err(ChainError::BrokenLink { seq: e.seq });
-            }
-            let recomputed = chain_hash(
-                &e.prev_hash,
-                site.as_str(),
-                e.seq,
-                &e.kind,
-                e.schema_version,
-                e.recorded_at,
-                &e.payload,
-            );
-            if e.hash != recomputed {
-                return Err(ChainError::HashMismatch { seq: e.seq });
-            }
-            prev = &e.hash;
-        }
-        let first_ok = events
-            .first()
-            .and_then(|e| decode(&e.payload).ok())
-            .is_some_and(
-                |b| matches!(&b, EventBody::SiteCreated { site: s, .. } if s == site.as_str()),
-            );
-        if !first_ok {
-            return Err(ChainError::NotSiteCreated);
-        }
-        let (head_seq, head_hash) = self.head(site).await?;
-        if head_seq != last.seq || head_hash != last.hash {
-            return Err(ChainError::HeadMismatch {
-                head_seq,
-                last_seq: last.seq,
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *tx)
+            .await?;
+        let report = verify_chain_in(&mut tx, site).await;
+        tx.rollback().await?;
+        report
+    }
+}
+
+/// Verifies `site`'s chain through `tx`: seq contiguous from 1, `prev_hash`
+/// links (genesis for seq 1), every `hash` recomputed from the stored
+/// columns, `sites` head equal to the last event; then every event has
+/// schema version [`SCHEMA_VERSION`] and a canonically decoding payload, and
+/// event 1 is `SiteCreated` for this site. `tx` should be a
+/// `REPEATABLE READ` transaction, so both reads see one snapshot.
+pub async fn verify_chain_in(
+    tx: &mut Transaction<'_, Postgres>,
+    site: &SiteId,
+) -> Result<VerifyReport, ChainError> {
+    let events = fetch_events(&mut **tx, site).await?;
+    let Some(last) = events.last() else {
+        return Err(ChainError::Empty);
+    };
+    let mut prev = GENESIS_HASH;
+    for (expected_seq, e) in (1_i64..).zip(&events) {
+        if e.seq != expected_seq {
+            return Err(ChainError::Gap {
+                expected_seq,
+                found_seq: e.seq,
             });
         }
-        Ok(VerifyReport {
-            events: events.len(),
-            head_seq,
-            head_hash,
-        })
+        if e.prev_hash != prev {
+            return Err(ChainError::BrokenLink { seq: e.seq });
+        }
+        let recomputed = chain_hash(
+            &e.prev_hash,
+            site.as_str(),
+            e.seq,
+            &e.kind,
+            e.schema_version,
+            e.recorded_at,
+            &e.payload,
+        );
+        if e.hash != recomputed {
+            return Err(ChainError::HashMismatch { seq: e.seq });
+        }
+        prev = &e.hash;
     }
+    let (head_seq, head_hash) = fetch_head(&mut **tx, site).await?;
+    if head_seq != last.seq || head_hash != last.hash {
+        return Err(ChainError::HeadMismatch {
+            head_seq,
+            last_seq: last.seq,
+        });
+    }
+    // Content checks, after the structure: an intact chain whose events
+    // cannot be read back is still unreplayable.
+    for e in &events {
+        if e.schema_version != SCHEMA_VERSION {
+            return Err(ChainError::UnsupportedSchema { seq: e.seq });
+        }
+        let body = decode(&e.payload).map_err(|_| ChainError::Undecodable { seq: e.seq })?;
+        if e.seq == 1
+            && !matches!(&body, EventBody::SiteCreated { site: s, .. } if s == site.as_str())
+        {
+            return Err(ChainError::NotSiteCreated);
+        }
+    }
+    Ok(VerifyReport {
+        events: events.len(),
+        head_seq,
+        head_hash,
+    })
 }

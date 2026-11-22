@@ -296,3 +296,123 @@ async fn sr_aud_004_erasure_keeps_chain_and_replay(pool: PgPool) {
     let replayed = replay(&bodies, &resolver).unwrap();
     assert_eq!(replayed.seq, 3);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn verify_never_fails_under_concurrent_appends(pool: PgPool) {
+    let store = Store::from_pool(pool);
+    chain(&store).await;
+    let writer = store.clone();
+    let appends = tokio::spawn(async move {
+        for i in 0..50_u32 {
+            let head = 4 + i64::from(i);
+            writer
+                .append(&site(), head, &[tick(10 + i / 60, i % 60)])
+                .await
+                .unwrap();
+        }
+    });
+    let mut runs = 0;
+    while !appends.is_finished() {
+        if let Err(e) = store.verify_chain(&site()).await {
+            panic!("verify failed during appends after {runs} runs: {e}");
+        }
+        runs += 1;
+    }
+    appends.await.unwrap();
+    assert_eq!(store.verify_chain(&site()).await.unwrap().events, 54);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn verify_reads_one_snapshot(pool: PgPool) {
+    let store = Store::from_pool(pool.clone());
+    chain(&store).await;
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let first = permo_store::verify::verify_chain_in(&mut tx, &site())
+        .await
+        .unwrap();
+    // Another writer appends; the transaction keeps seeing one consistent
+    // snapshot of both the events and the head.
+    store.append(&site(), 4, &[tick(10, 0)]).await.unwrap();
+    let second = permo_store::verify::verify_chain_in(&mut tx, &site())
+        .await
+        .unwrap();
+    assert_eq!(first, second);
+    assert_eq!(second.events, 4);
+    tx.rollback().await.unwrap();
+    assert_eq!(store.verify_chain(&site()).await.unwrap().events, 5);
+}
+
+/// Rewrites event `seq`'s columns and recomputes its hash (and the head if
+/// it is the last event), so only the decode/schema checks can catch it.
+async fn rewrite(pool: &PgPool, store: &Store, seq: i64, payload: &str, schema: i32) {
+    let e = store.read_events(&site()).await.unwrap()[usize::try_from(seq - 1).unwrap()].clone();
+    let hash = chain_hash(
+        &e.prev_hash,
+        "demo",
+        e.seq,
+        &e.kind,
+        schema,
+        e.recorded_at,
+        payload,
+    );
+    sqlx::query("ALTER TABLE events DISABLE TRIGGER ALL")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE events SET payload = $1, schema_version = $2, hash = $3 WHERE seq = $4")
+        .bind(payload)
+        .bind(schema)
+        .bind(&hash)
+        .bind(seq)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE events ENABLE TRIGGER ALL")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sites SET head_hash = $1 WHERE head_seq = $2")
+        .bind(&hash)
+        .bind(seq)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn undecodable_payload_detected(pool: PgPool) {
+    let store = Store::from_pool(pool.clone());
+    chain(&store).await;
+    let e = store.read_events(&site()).await.unwrap()[3].clone();
+    let payload = e.payload.replace("\"now\"", "\"now\" ");
+    assert_ne!(payload, e.payload);
+    rewrite(&pool, &store, 4, &payload, e.schema_version).await;
+    assert!(
+        matches!(
+            store.verify_chain(&site()).await,
+            Err(ChainError::Undecodable { seq: 4 })
+        ),
+        "{:?}",
+        store.verify_chain(&site()).await
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn unsupported_schema_detected(pool: PgPool) {
+    let store = Store::from_pool(pool.clone());
+    chain(&store).await;
+    let e = store.read_events(&site()).await.unwrap()[3].clone();
+    rewrite(&pool, &store, 4, &e.payload, e.schema_version + 1).await;
+    assert!(
+        matches!(
+            store.verify_chain(&site()).await,
+            Err(ChainError::UnsupportedSchema { seq: 4 })
+        ),
+        "{:?}",
+        store.verify_chain(&site()).await
+    );
+}

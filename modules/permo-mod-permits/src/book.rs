@@ -53,7 +53,7 @@ fn permit_activity(site: &Site, permit: &Permit) -> Result<Activity, PermitError
         window: permit.window,
         creates: wt.creates.clone(),
         sensitive_to: wt.sensitive_to.clone(),
-        source: ModuleId::new("permits"),
+        source: ModuleId::new(crate::MODULE_ID),
         gated: true,
     })
 }
@@ -117,7 +117,8 @@ impl PermitBook {
         self.permits.values()
     }
 
-    /// Creates a `Draft` permit. The window must be closed and no longer than
+    /// Creates a `Draft` permit. The window must end after it starts
+    /// (`InvalidWindow`), be closed and no longer than
     /// the permit type's `max_duration_hours`. A duplicate id is reported as
     /// the duplicate activity it would become.
     pub fn create(
@@ -133,6 +134,7 @@ impl PermitBook {
             .packs()
             .permit_type(permit_type)
             .ok_or(PermitError::UnknownPermitType)?;
+        TimeWindow::new(window.start, window.end).map_err(|_| PermitError::InvalidWindow)?;
         let end = window.end.ok_or(PermitError::WindowTooLong)?;
         let max = TimeDelta::try_hours(i64::from(pt.max_duration_hours))
             .ok_or(PermitError::WindowTooLong)?;
@@ -141,7 +143,7 @@ impl PermitBook {
         }
         if self.permits.contains_key(&id) {
             return Err(PermitError::Site(
-                permo_engine::SiteError::DuplicateActivity(crate::model::activity_id(&id)),
+                permo_engine::SiteError::DuplicateActivity(crate::model::permit_activity_id(&id)),
             ));
         }
         let permit = Permit {

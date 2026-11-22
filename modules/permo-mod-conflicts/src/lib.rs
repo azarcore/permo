@@ -21,13 +21,16 @@ use permo_pack::PackSet;
 pub use hazard::HazardConstraint;
 pub use matrix::MatrixConstraint;
 
+/// Module id.
+pub const MODULE_ID: &str = "conflicts";
+
 /// Supplies [`HazardConstraint`] and [`MatrixConstraint`].
 pub struct ConflictsModule;
 
 impl Module for ConflictsModule {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest {
-            id: ModuleId::new("conflicts"),
+            id: ModuleId::new(MODULE_ID),
             version: semver::Version::new(0, 1, 0),
             depends_on: vec![],
         }

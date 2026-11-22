@@ -23,7 +23,11 @@ use semver::{Comparator, Op, Prerelease, VersionReq};
 pub use book::PermitBook;
 pub use model::{
     ActorContext, AttachedControl, Permit, PermitError, PermitState, Signature, Transition,
+    permit_activity_id,
 };
+
+/// Module id; also the `source` of every permit activity.
+pub const MODULE_ID: &str = "permits";
 
 /// Supplies no constraints: permits act through their gated activities.
 pub struct PermitsModule;
@@ -41,7 +45,7 @@ impl Module for PermitsModule {
             }],
         };
         ModuleManifest {
-            id: ModuleId::new("permits"),
+            id: ModuleId::new(MODULE_ID),
             version: semver::Version::new(0, 1, 0),
             depends_on: vec![(ModuleId::new("conflicts"), conflicts)],
         }

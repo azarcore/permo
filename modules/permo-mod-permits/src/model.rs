@@ -131,11 +131,12 @@ pub struct Permit {
 impl Permit {
     /// The id of the permit's activity in the site: `permit:<id>`.
     pub fn activity_id(&self) -> ActivityId {
-        activity_id(&self.id)
+        permit_activity_id(&self.id)
     }
 }
 
-pub(crate) fn activity_id(id: &PermitId) -> ActivityId {
+/// The id of permit `id`'s activity in the site: `permit:<id>`.
+pub fn permit_activity_id(id: &PermitId) -> ActivityId {
     ActivityId::new(format!("permit:{id}"))
 }
 
@@ -164,6 +165,8 @@ pub enum PermitError {
     ControlsNotConfirmed(Vec<ControlKindId>),
     #[error("window is open-ended or longer than the permit type allows")]
     WindowTooLong,
+    #[error("window end must be after its start")]
+    InvalidWindow,
     #[error(transparent)]
     Site(SiteError),
 }

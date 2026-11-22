@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use permo_core::{ActivityId, HazardTag, ModuleId, TimeWindow};
+use permo_core::{AREA_CLOSED, ActivityId, HazardTag, ModuleId, TimeWindow};
 use permo_engine::Activity;
 use permo_spatial::Shape;
 
@@ -17,9 +17,9 @@ pub fn closure_activity(
         work_type: None,
         volume,
         window,
-        creates: BTreeSet::from([HazardTag::new("area-closed")]),
+        creates: BTreeSet::from([HazardTag::new(AREA_CLOSED)]),
         sensitive_to: BTreeSet::new(),
-        source: ModuleId::new("zones"),
+        source: ModuleId::new(crate::MODULE_ID),
         gated: false,
     }
 }

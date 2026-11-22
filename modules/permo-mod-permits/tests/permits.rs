@@ -641,6 +641,32 @@ fn window_end_expires_permit_but_keeps_activity() {
 }
 
 #[test]
+fn inverted_or_empty_window_rejected() {
+    let mut w = world();
+    let office = space(&w, "L2-office");
+    for (id, end) in [("empty", at(8, 0)), ("inverted", at(7, 0))] {
+        // The fields are public, so a window can bypass `TimeWindow::new`.
+        let bad = TimeWindow {
+            start: at(8, 0),
+            end: Some(end),
+        };
+        let err = w
+            .book
+            .create(
+                &w.site,
+                pid(id),
+                HOT,
+                ActorId::new("alice"),
+                office.clone(),
+                bad,
+            )
+            .unwrap_err();
+        assert_eq!(err, PermitError::InvalidWindow);
+        assert!(w.book.get(&pid(id)).is_none());
+    }
+}
+
+#[test]
 fn window_longer_than_max_rejected() {
     let mut w = world();
     let office = space(&w, "L2-office");

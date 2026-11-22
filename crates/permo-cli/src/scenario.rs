@@ -199,6 +199,7 @@ pub fn error_name(e: &RuntimeError) -> &'static str {
             PermitError::Blocked(_) => "Blocked",
             PermitError::ControlsNotConfirmed(_) => "ControlsNotConfirmed",
             PermitError::WindowTooLong => "WindowTooLong",
+            PermitError::InvalidWindow => "InvalidWindow",
             PermitError::Site(_) => "Site",
         },
         RuntimeError::Site(_) => "Site",

@@ -1,9 +1,8 @@
-use permo_core::{HazardTag, Reason, ReasonCode, Verdict};
+use permo_core::{AREA_CLOSED, HazardTag, Reason, ReasonCode, Verdict};
 use permo_engine::{Constraint, ConstraintError, ConstraintResult, EvalContext, IndexedActivity};
 use permo_spatial::intersects;
 
 const ID: &str = "conflicts.hazard";
-const AREA_CLOSED: &str = "area-closed";
 
 /// A hazard created by one side reaches the other side, which is sensitive to it.
 pub struct HazardConstraint;

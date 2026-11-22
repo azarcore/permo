@@ -20,13 +20,16 @@ use permo_pack::PackSet;
 pub use closure::closure_activity;
 pub use site_model::{SiteModel, Space, ZonesError, load_site_model};
 
+/// Module id; also the `source` of every closure activity.
+pub const MODULE_ID: &str = "zones";
+
 /// Supplies no constraints: closures act through `area-closed` hazards.
 pub struct ZonesModule;
 
 impl Module for ZonesModule {
     fn manifest(&self) -> ModuleManifest {
         ModuleManifest {
-            id: ModuleId::new("zones"),
+            id: ModuleId::new(MODULE_ID),
             version: semver::Version::new(0, 1, 0),
             depends_on: vec![],
         }

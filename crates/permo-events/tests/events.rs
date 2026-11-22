@@ -1,0 +1,286 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, Utc};
+use permo_core::{Decision, HazardTag, Reason, ReasonCode, TimeWindow, Verdict};
+use permo_events::*;
+use permo_pack::PackSources;
+use permo_spatial::Shape;
+use sha2::{Digest, Sha256};
+
+fn ts(s: &str) -> DateTime<Utc> {
+    s.parse().unwrap()
+}
+
+fn shape() -> Shape {
+    serde_json::from_str(
+        r#"{"type":"box","min":{"x":0.0,"y":0.0,"z":0.0},"max":{"x":1.5,"y":2.0,"z":3.0}}"#,
+    )
+    .unwrap()
+}
+
+fn window() -> WindowDto {
+    WindowDto {
+        start: ts("2026-11-23T08:00:00Z"),
+        end: Some(ts("2026-11-23T16:00:00Z")),
+    }
+}
+
+fn decision_dto() -> DecisionDto {
+    DecisionDto {
+        verdict: "conditional".into(),
+        controls: vec![ControlDto {
+            kind: "fire-watch".into(),
+            params: BTreeMap::from([("minutes".to_string(), "30".to_string())]),
+        }],
+        reasons: vec![ReasonDto {
+            code: "hazard:sparks".into(),
+            source: "engine".into(),
+            message: "m".into(),
+            related: vec!["permit:p1".into()],
+        }],
+        evaluated_at: ts("2026-11-23T08:00:00.5Z"),
+        packs: vec![PinRef {
+            id: "facility".into(),
+            version: "1.0.0".into(),
+        }],
+    }
+}
+
+fn pin() -> PackPin {
+    PackPin {
+        id: "facility".into(),
+        version: "1.0.0".into(),
+        content_hash: "ab".repeat(32),
+    }
+}
+
+fn recheck() -> RecheckDto {
+    RecheckDto {
+        activity: "permit:p1".into(),
+        decision: decision_dto(),
+    }
+}
+
+fn all_bodies() -> Vec<EventBody> {
+    let now = ts("2026-11-23T09:00:00Z");
+    let ok = || OutcomeDto::Ok;
+    vec![
+        EventBody::SiteCreated {
+            site: "demo".into(),
+            site_model_toml: "a = 1\n".into(),
+            vocabulary_toml: "b = \"x\"\n".into(),
+            packs: vec![pin()],
+            admins: vec!["root".into()],
+        },
+        EventBody::PacksActivated {
+            by: "root".into(),
+            packs: vec![pin()],
+            now,
+            outcome: ok(),
+            rechecks: vec![recheck()],
+        },
+        EventBody::RoleGranted {
+            by: "root".into(),
+            actor: "alice".into(),
+            role: "area-authority".into(),
+            now,
+            outcome: OutcomeDto::Error {
+                error: "Forbidden".into(),
+            },
+        },
+        EventBody::RoleRevoked {
+            by: "root".into(),
+            actor: "alice".into(),
+            role: "area-authority".into(),
+            now,
+            outcome: ok(),
+        },
+        EventBody::AreaClosed {
+            by: "root".into(),
+            area: "closure:1".into(),
+            label: "Spill".into(),
+            volume: shape(),
+            window: window(),
+            now,
+            outcome: ok(),
+            rechecks: vec![recheck()],
+        },
+        EventBody::AreaReopened {
+            by: "root".into(),
+            area: "closure:1".into(),
+            now,
+            outcome: ok(),
+            rechecks: vec![],
+        },
+        EventBody::PermitCreated {
+            by: "alice".into(),
+            permit: "p1".into(),
+            permit_type: "hot-work".into(),
+            holder: "bob".into(),
+            volume: shape(),
+            window: WindowDto {
+                start: ts("2026-11-23T08:00:00Z"),
+                end: None,
+            },
+            now,
+            outcome: OutcomeDto::State {
+                state: "draft".into(),
+            },
+        },
+        EventBody::PermitTransitioned {
+            by: "alice".into(),
+            permit: "p1".into(),
+            transition: TransitionDto::Handover { to: "ivan".into() },
+            now,
+            outcome: ok(),
+            decision: Some(decision_dto()),
+            rechecks: vec![],
+        },
+        EventBody::PermitTransitioned {
+            by: "alice".into(),
+            permit: "p1".into(),
+            transition: TransitionDto::Suspend {
+                reason: "gas".into(),
+            },
+            now,
+            outcome: ok(),
+            decision: None,
+            rechecks: vec![],
+        },
+        EventBody::ControlConfirmed {
+            by: "fran".into(),
+            permit: "p1".into(),
+            control: "fire-watch".into(),
+            now,
+            outcome: ok(),
+        },
+        EventBody::Ticked {
+            now,
+            changed: vec!["p1".into()],
+            outcome: ok(),
+            rechecks: vec![recheck()],
+        },
+        EventBody::CheckRecorded {
+            by: "alice".into(),
+            work_type: "facility/hot-work".into(),
+            volume: shape(),
+            window: window(),
+            now,
+            decision: decision_dto(),
+        },
+    ]
+}
+
+#[test]
+fn encode_decode_encode_is_identical() {
+    for b in all_bodies() {
+        let text = encode(&b).unwrap();
+        let back = decode(&text).unwrap();
+        assert_eq!(back, b);
+        assert_eq!(encode(&back).unwrap(), text);
+    }
+}
+
+#[test]
+fn kind_matches_tag() {
+    let bodies = all_bodies();
+    for b in &bodies {
+        let text = encode(b).unwrap();
+        assert!(
+            text.starts_with(&format!("{{\"kind\":\"{}\"", b.kind())),
+            "{text}"
+        );
+    }
+    assert_eq!(bodies[0].now(), None);
+    assert!(bodies[1..].iter().all(|b| b.now().is_some()));
+}
+
+#[test]
+fn window_dto_rejects_inverted() {
+    let w = WindowDto {
+        start: ts("2026-11-23T10:00:00Z"),
+        end: Some(ts("2026-11-23T09:00:00Z")),
+    };
+    assert!(TimeWindow::try_from(w).is_err());
+    assert!(TimeWindow::try_from(window()).is_ok());
+}
+
+#[test]
+fn chain_hash_known_vector() {
+    let at = ts("2026-11-23T08:00:00.123456Z");
+    let got = chain_hash(GENESIS_HASH, "demo", 1, "site_created", 1, at, "{}");
+    let input = format!(
+        "{}\ndemo\n1\nsite_created\n1\n2026-11-23T08:00:00.123456Z\n{{}}",
+        "0".repeat(64)
+    );
+    assert_eq!(GENESIS_HASH, "0".repeat(64));
+    assert_eq!(got, hex::encode(Sha256::digest(input.as_bytes())));
+    assert_eq!(got.len(), 64);
+    assert!(got.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
+}
+
+#[test]
+fn chain_hash_changes_with_any_field() {
+    let at = ts("2026-11-23T08:00:00.123456Z");
+    let base = chain_hash("p", "demo", 1, "k", 1, at, "{}");
+    assert_ne!(base, chain_hash("q", "demo", 1, "k", 1, at, "{}"));
+    assert_ne!(base, chain_hash("p", "demo2", 1, "k", 1, at, "{}"));
+    assert_ne!(base, chain_hash("p", "demo", 2, "k", 1, at, "{}"));
+    assert_ne!(base, chain_hash("p", "demo", 1, "k2", 1, at, "{}"));
+    assert_ne!(base, chain_hash("p", "demo", 1, "k", 2, at, "{}"));
+    let at2 = ts("2026-11-23T08:00:00.123457Z");
+    assert_ne!(base, chain_hash("p", "demo", 1, "k", 1, at2, "{}"));
+    assert_ne!(base, chain_hash("p", "demo", 1, "k", 1, at, "{ }"));
+}
+
+#[test]
+fn truncate_micros_drops_nanos() {
+    let t = ts("2026-11-23T08:00:00.123456789Z");
+    assert_eq!(truncate_micros(t), ts("2026-11-23T08:00:00.123456Z"));
+}
+
+#[test]
+fn content_hash_order_and_boundaries() {
+    let a: PackSources = BTreeMap::from([("a".to_string(), "bc".to_string())]);
+    let b: PackSources = BTreeMap::from([("ab".to_string(), "c".to_string())]);
+    assert_ne!(content_hash(&a), content_hash(&b));
+    let mut x = PackSources::new();
+    x.insert("p.toml".into(), "1".into());
+    x.insert("a.toml".into(), "2".into());
+    let mut y = PackSources::new();
+    y.insert("a.toml".into(), "2".into());
+    y.insert("p.toml".into(), "1".into());
+    assert_eq!(content_hash(&x), content_hash(&y));
+}
+
+#[test]
+fn decision_dto_short_codes() {
+    let reason = |code| Reason {
+        code,
+        source: "engine".into(),
+        message: "m".into(),
+        related: vec![],
+    };
+    let d = Decision {
+        verdict: Verdict::Red,
+        reasons: vec![
+            reason(ReasonCode::HazardConflict {
+                tag: HazardTag::new("sparks"),
+            }),
+            reason(ReasonCode::MatrixForbidden),
+        ],
+        evaluated_at: ts("2026-11-23T08:00:00Z"),
+        packs: vec![],
+    };
+    let dto = DecisionDto::from(&d);
+    assert_eq!(dto.verdict, "red");
+    let codes: Vec<&str> = dto.reasons.iter().map(|r| r.code.as_str()).collect();
+    assert_eq!(codes, ["hazard:sparks", "matrix:forbidden"]);
+}

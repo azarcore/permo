@@ -1,0 +1,23 @@
+[package]
+name = "permo-events"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+permo-core = { path = "../permo-core" }
+permo-spatial = { path = "../permo-spatial" }
+permo-pack = { path = "../permo-pack" }
+permo-engine = { path = "../permo-engine" }
+permo-runtime = { path = "../permo-runtime" }
+permo-mod-permits = { path = "../../modules/permo-mod-permits" }
+chrono = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+thiserror = { workspace = true }

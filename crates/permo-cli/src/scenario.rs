@@ -10,9 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use permo_core::{
-    ActivityId, ActorId, ControlKindId, Decision, PermitId, ReasonCode, RoleId, SpaceId,
-    TimeWindow, Timestamp, Verdict, WorkTypeId,
+    ActivityId, ActorId, ControlKindId, Decision, PermitId, RoleId, SpaceId, TimeWindow, Timestamp,
+    Verdict, WorkTypeId,
 };
+use permo_events::dto::{error_name, reason_code_short, state_name};
 use permo_mod_permits::{ActorContext, PermitError, PermitState, Transition};
 use permo_mod_zones::load_site_model;
 use permo_pack::{PackSet, load_pack, load_vocabulary};
@@ -125,45 +126,6 @@ struct Step {
     expect_reason: Option<String>,
 }
 
-/// Short form of a reason code, as written in `expect_reason`.
-pub fn reason_short(code: &ReasonCode) -> String {
-    match code {
-        ReasonCode::InvalidInput => "invalid-input".into(),
-        ReasonCode::UnknownWorkType => "unknown-work-type".into(),
-        ReasonCode::UnknownHazard => "unknown-hazard".into(),
-        ReasonCode::NoLevelData => "no-level-data".into(),
-        ReasonCode::HazardConflict { tag } => format!("hazard:{}", tag.as_str()),
-        ReasonCode::MatrixForbidden => "matrix:forbidden".into(),
-        ReasonCode::MatrixConditional => "matrix:conditional".into(),
-        ReasonCode::AreaClosed => "area-closed".into(),
-        ReasonCode::ConstraintFailure { .. } => "constraint-failure".into(),
-        ReasonCode::ControlMissing { kind } => format!("control-missing:{}", kind.as_str()),
-        ReasonCode::ControlExpired { kind } => format!("control-expired:{}", kind.as_str()),
-    }
-}
-
-/// Scenario name of a permit state.
-pub fn state_name(state: &PermitState) -> &'static str {
-    match state {
-        PermitState::Draft => "draft",
-        PermitState::Requested => "requested",
-        PermitState::Approved { blocked: false } => "approved",
-        PermitState::Approved { blocked: true } => "approved_blocked",
-        PermitState::Active => "active",
-        PermitState::Suspended {
-            by_system: false, ..
-        } => "suspended",
-        PermitState::Suspended {
-            by_system: true, ..
-        } => "suspended_system",
-        PermitState::AwaitingClose => "awaiting_close",
-        PermitState::Expired => "expired",
-        PermitState::Closed => "closed",
-        PermitState::Rejected => "rejected",
-        PermitState::Cancelled => "cancelled",
-    }
-}
-
 const STATE_NAMES: [&str; 12] = [
     "draft",
     "requested",
@@ -187,31 +149,12 @@ fn verdict_name(v: &Verdict) -> &'static str {
     }
 }
 
-/// `error:<Variant>` name: the `PermitError` variant for permit errors,
-/// otherwise the `RuntimeError` variant.
-pub fn error_name(e: &RuntimeError) -> &'static str {
-    match e {
-        RuntimeError::Permit(p) => match p {
-            PermitError::UnknownPermit => "UnknownPermit",
-            PermitError::UnknownPermitType => "UnknownPermitType",
-            PermitError::Forbidden { .. } => "Forbidden",
-            PermitError::InvalidTransition { .. } => "InvalidTransition",
-            PermitError::Blocked(_) => "Blocked",
-            PermitError::ControlsNotConfirmed(_) => "ControlsNotConfirmed",
-            PermitError::WindowTooLong => "WindowTooLong",
-            PermitError::InvalidWindow => "InvalidWindow",
-            PermitError::Site(_) => "Site",
-        },
-        RuntimeError::Site(_) => "Site",
-        RuntimeError::Registry(_) => "Registry",
-        RuntimeError::Engine(_) => "Engine",
-        RuntimeError::Geometry(_) => "Geometry",
-        RuntimeError::UnknownArea(_) => "UnknownArea",
-    }
-}
-
 fn reasons_text(d: &Decision) -> String {
-    let codes: Vec<String> = d.reasons.iter().map(|r| reason_short(&r.code)).collect();
+    let codes: Vec<String> = d
+        .reasons
+        .iter()
+        .map(|r| reason_code_short(&r.code))
+        .collect();
     format!("[{}]", codes.join(", "))
 }
 
@@ -221,7 +164,7 @@ fn reason_check(expect: Option<&str>, decision: Option<&Decision>) -> Result<Str
         return Ok(String::new());
     };
     match decision {
-        Some(d) if d.reasons.iter().any(|r| reason_short(&r.code) == want) => {
+        Some(d) if d.reasons.iter().any(|r| reason_code_short(&r.code) == want) => {
             Ok(format!(" reasons {}", reasons_text(d)))
         }
         Some(d) => Err(format!(

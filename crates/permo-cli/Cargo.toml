@@ -27,6 +27,7 @@ permo-core = { path = "../permo-core" }
 permo-spatial = { path = "../permo-spatial" }
 permo-pack = { path = "../permo-pack" }
 permo-runtime = { path = "../permo-runtime" }
+permo-events = { path = "../permo-events" }
 permo-mod-zones = { path = "../../modules/permo-mod-zones" }
 permo-mod-permits = { path = "../../modules/permo-mod-permits" }
 chrono = { workspace = true }

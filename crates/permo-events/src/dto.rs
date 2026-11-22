@@ -1,0 +1,281 @@
+//! Serializable mirrors of engine/runtime types, plus the stable short-name
+//! mappings (reason codes, permit states, errors) shared with the CLI.
+
+use std::collections::BTreeMap;
+
+use permo_core::{
+    ActorId, Control, ControlKindId, Decision, PackRef, Reason, ReasonCode, TimeError, TimeWindow,
+    Timestamp, Verdict,
+};
+use permo_engine::RecheckOutcome;
+use permo_mod_permits::{PermitError, PermitState, Transition};
+use permo_runtime::RuntimeError;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PackPin {
+    pub id: String,
+    pub version: String,
+    pub content_hash: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowDto {
+    pub start: Timestamp,
+    pub end: Option<Timestamp>,
+}
+
+impl TryFrom<WindowDto> for TimeWindow {
+    type Error = TimeError;
+
+    fn try_from(w: WindowDto) -> Result<TimeWindow, TimeError> {
+        TimeWindow::new(w.start, w.end)
+    }
+}
+
+impl From<&TimeWindow> for WindowDto {
+    fn from(w: &TimeWindow) -> WindowDto {
+        WindowDto {
+            start: w.start,
+            end: w.end,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "name", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TransitionDto {
+    Request,
+    Approve,
+    Reject,
+    Issue,
+    Suspend { reason: String },
+    Resume,
+    Complete,
+    Close,
+    Cancel,
+    Handover { to: String },
+}
+
+impl From<&Transition> for TransitionDto {
+    fn from(t: &Transition) -> TransitionDto {
+        match t {
+            Transition::Request => TransitionDto::Request,
+            Transition::Approve => TransitionDto::Approve,
+            Transition::Reject => TransitionDto::Reject,
+            Transition::Issue => TransitionDto::Issue,
+            Transition::Suspend { reason } => TransitionDto::Suspend {
+                reason: reason.clone(),
+            },
+            Transition::Resume => TransitionDto::Resume,
+            Transition::Complete => TransitionDto::Complete,
+            Transition::Close => TransitionDto::Close,
+            Transition::Cancel => TransitionDto::Cancel,
+            Transition::Handover { to } => TransitionDto::Handover {
+                to: to.as_str().to_string(),
+            },
+        }
+    }
+}
+
+impl From<&TransitionDto> for Transition {
+    fn from(t: &TransitionDto) -> Transition {
+        match t {
+            TransitionDto::Request => Transition::Request,
+            TransitionDto::Approve => Transition::Approve,
+            TransitionDto::Reject => Transition::Reject,
+            TransitionDto::Issue => Transition::Issue,
+            TransitionDto::Suspend { reason } => Transition::Suspend {
+                reason: reason.clone(),
+            },
+            TransitionDto::Resume => Transition::Resume,
+            TransitionDto::Complete => Transition::Complete,
+            TransitionDto::Close => Transition::Close,
+            TransitionDto::Cancel => Transition::Cancel,
+            TransitionDto::Handover { to } => Transition::Handover {
+                to: ActorId::new(to.clone()),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlDto {
+    pub kind: String,
+    pub params: BTreeMap<String, String>,
+}
+
+impl From<&Control> for ControlDto {
+    fn from(c: &Control) -> ControlDto {
+        ControlDto {
+            kind: c.kind.as_str().to_string(),
+            params: c.params.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReasonDto {
+    pub code: String,
+    pub source: String,
+    pub message: String,
+    pub related: Vec<String>,
+}
+
+impl From<&Reason> for ReasonDto {
+    fn from(r: &Reason) -> ReasonDto {
+        ReasonDto {
+            code: reason_code_short(&r.code),
+            source: r.source.clone(),
+            message: r.message.clone(),
+            related: r.related.iter().map(|a| a.as_str().to_string()).collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PinRef {
+    pub id: String,
+    pub version: String,
+}
+
+impl From<&PackRef> for PinRef {
+    fn from(p: &PackRef) -> PinRef {
+        PinRef {
+            id: p.id.clone(),
+            version: p.version.to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecisionDto {
+    /// `green`, `conditional` or `red`.
+    pub verdict: String,
+    pub controls: Vec<ControlDto>,
+    pub reasons: Vec<ReasonDto>,
+    pub evaluated_at: Timestamp,
+    pub packs: Vec<PinRef>,
+}
+
+impl From<&Decision> for DecisionDto {
+    fn from(d: &Decision) -> DecisionDto {
+        let controls = match &d.verdict {
+            Verdict::Conditional(cs) => cs.iter().map(ControlDto::from).collect(),
+            Verdict::Green | Verdict::Red => Vec::new(),
+        };
+        DecisionDto {
+            verdict: verdict_name(&d.verdict).to_string(),
+            controls,
+            reasons: d.reasons.iter().map(ReasonDto::from).collect(),
+            evaluated_at: d.evaluated_at,
+            packs: d.packs.iter().map(PinRef::from).collect(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecheckDto {
+    pub activity: String,
+    pub decision: DecisionDto,
+}
+
+impl From<&RecheckOutcome> for RecheckDto {
+    fn from(r: &RecheckOutcome) -> RecheckDto {
+        RecheckDto {
+            activity: r.activity.as_str().to_string(),
+            decision: DecisionDto::from(&r.decision),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OutcomeDto {
+    Ok,
+    State { state: String },
+    Error { error: String },
+}
+
+fn verdict_name(v: &Verdict) -> &'static str {
+    match v {
+        Verdict::Green => "green",
+        Verdict::Conditional(_) => "conditional",
+        Verdict::Red => "red",
+    }
+}
+
+/// Short form of a reason code (also used by scenario `expect_reason`).
+pub fn reason_code_short(code: &ReasonCode) -> String {
+    match code {
+        ReasonCode::InvalidInput => "invalid-input".into(),
+        ReasonCode::UnknownWorkType => "unknown-work-type".into(),
+        ReasonCode::UnknownHazard => "unknown-hazard".into(),
+        ReasonCode::NoLevelData => "no-level-data".into(),
+        ReasonCode::HazardConflict { tag } => format!("hazard:{}", tag.as_str()),
+        ReasonCode::MatrixForbidden => "matrix:forbidden".into(),
+        ReasonCode::MatrixConditional => "matrix:conditional".into(),
+        ReasonCode::AreaClosed => "area-closed".into(),
+        ReasonCode::ConstraintFailure { constraint } => {
+            format!("constraint-failure:{constraint}")
+        }
+        ReasonCode::ControlMissing { kind } => control_short("control-missing", kind),
+        ReasonCode::ControlExpired { kind } => control_short("control-expired", kind),
+    }
+}
+
+fn control_short(prefix: &str, kind: &ControlKindId) -> String {
+    format!("{prefix}:{}", kind.as_str())
+}
+
+/// Scenario/event name of a permit state.
+pub fn state_name(state: &PermitState) -> &'static str {
+    match state {
+        PermitState::Draft => "draft",
+        PermitState::Requested => "requested",
+        PermitState::Approved { blocked: false } => "approved",
+        PermitState::Approved { blocked: true } => "approved_blocked",
+        PermitState::Active => "active",
+        PermitState::Suspended {
+            by_system: false, ..
+        } => "suspended",
+        PermitState::Suspended {
+            by_system: true, ..
+        } => "suspended_system",
+        PermitState::AwaitingClose => "awaiting_close",
+        PermitState::Expired => "expired",
+        PermitState::Closed => "closed",
+        PermitState::Rejected => "rejected",
+        PermitState::Cancelled => "cancelled",
+    }
+}
+
+/// `error:<Variant>` name: the `PermitError` variant for permit errors,
+/// otherwise the `RuntimeError` variant.
+pub fn error_name(e: &RuntimeError) -> &'static str {
+    match e {
+        RuntimeError::Permit(p) => match p {
+            PermitError::UnknownPermit => "UnknownPermit",
+            PermitError::UnknownPermitType => "UnknownPermitType",
+            PermitError::Forbidden { .. } => "Forbidden",
+            PermitError::InvalidTransition { .. } => "InvalidTransition",
+            PermitError::Blocked(_) => "Blocked",
+            PermitError::ControlsNotConfirmed(_) => "ControlsNotConfirmed",
+            PermitError::WindowTooLong => "WindowTooLong",
+            PermitError::InvalidWindow => "InvalidWindow",
+            PermitError::Site(_) => "Site",
+        },
+        RuntimeError::Site(_) => "Site",
+        RuntimeError::Registry(_) => "Registry",
+        RuntimeError::Engine(_) => "Engine",
+        RuntimeError::Geometry(_) => "Geometry",
+        RuntimeError::UnknownArea(_) => "UnknownArea",
+    }
+}

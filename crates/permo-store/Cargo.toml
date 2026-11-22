@@ -1,0 +1,25 @@
+[package]
+name = "permo-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+permo-core = { path = "../permo-core" }
+permo-pack = { path = "../permo-pack" }
+permo-events = { path = "../permo-events" }
+chrono = { workspace = true }
+sqlx = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+permo-spatial = { path = "../permo-spatial" }

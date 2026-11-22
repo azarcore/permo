@@ -1,0 +1,197 @@
+//! Append-only, hash-chained event log.
+
+use permo_core::{SiteId, Timestamp};
+use permo_events::{EventBody, GENESIS_HASH, SCHEMA_VERSION, chain_hash, encode, truncate_micros};
+use sqlx::{Postgres, Row, Transaction};
+
+use crate::{Store, StoreError};
+
+/// One row of `events` as stored (`payload` is the canonical text).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredEvent {
+    pub seq: i64,
+    pub kind: String,
+    pub schema_version: i32,
+    pub recorded_at: Timestamp,
+    pub payload: String,
+    pub prev_hash: String,
+    pub hash: String,
+}
+
+/// An event to append; `recorded_at` is truncated to microseconds on write.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewEvent {
+    pub body: EventBody,
+    pub recorded_at: Timestamp,
+}
+
+const SELECT_EVENTS: &str = "SELECT seq, kind, schema_version, recorded_at, payload, prev_hash, hash \
+     FROM events WHERE site_id = $1 ORDER BY seq";
+
+fn chained(
+    site: &SiteId,
+    seq: i64,
+    prev_hash: &str,
+    ev: &NewEvent,
+) -> Result<StoredEvent, StoreError> {
+    let kind = ev.body.kind().to_string();
+    let payload = encode(&ev.body)?;
+    let recorded_at = truncate_micros(ev.recorded_at);
+    let hash = chain_hash(
+        prev_hash,
+        site.as_str(),
+        seq,
+        &kind,
+        SCHEMA_VERSION,
+        recorded_at,
+        &payload,
+    );
+    Ok(StoredEvent {
+        seq,
+        kind,
+        schema_version: SCHEMA_VERSION,
+        recorded_at,
+        payload,
+        prev_hash: prev_hash.to_string(),
+        hash,
+    })
+}
+
+async fn insert(
+    tx: &mut Transaction<'_, Postgres>,
+    site: &SiteId,
+    e: &StoredEvent,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "INSERT INTO events (site_id, seq, kind, schema_version, recorded_at, payload, prev_hash, hash) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    )
+    .bind(site.as_str())
+    .bind(e.seq)
+    .bind(&e.kind)
+    .bind(e.schema_version)
+    .bind(e.recorded_at)
+    .bind(&e.payload)
+    .bind(&e.prev_hash)
+    .bind(&e.hash)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+impl Store {
+    /// Creates `site` with its first event (seq 1, genesis `prev_hash`).
+    /// `first.body` must be `SiteCreated` naming this site.
+    pub async fn create_site(
+        &self,
+        site: &SiteId,
+        first: NewEvent,
+    ) -> Result<StoredEvent, StoreError> {
+        match &first.body {
+            EventBody::SiteCreated { site: s, .. } if s == site.as_str() => {}
+            _ => return Err(StoreError::NotSiteCreated),
+        }
+        let stored = chained(site, 1, GENESIS_HASH, &first)?;
+        let mut tx = self.pool.begin().await?;
+        let inserted = sqlx::query(
+            "INSERT INTO sites (site_id, head_seq, head_hash, created_at) VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (site_id) DO NOTHING",
+        )
+        .bind(site.as_str())
+        .bind(stored.seq)
+        .bind(&stored.hash)
+        .bind(stored.recorded_at)
+        .execute(&mut *tx)
+        .await?;
+        if inserted.rows_affected() == 0 {
+            return Err(StoreError::SiteExists);
+        }
+        insert(&mut tx, site, &stored).await?;
+        tx.commit().await?;
+        Ok(stored)
+    }
+
+    /// Appends `events` after `expected_head` in one transaction. The sites
+    /// row is locked (`FOR UPDATE`), so concurrent writers serialise; a stale
+    /// `expected_head` yields `SeqConflict` and writes nothing.
+    pub async fn append(
+        &self,
+        site: &SiteId,
+        expected_head: i64,
+        events: &[NewEvent],
+    ) -> Result<Vec<StoredEvent>, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let row =
+            sqlx::query("SELECT head_seq, head_hash FROM sites WHERE site_id = $1 FOR UPDATE")
+                .bind(site.as_str())
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(StoreError::SiteNotFound)?;
+        let head_seq: i64 = row.try_get("head_seq")?;
+        let mut prev_hash: String = row.try_get("head_hash")?;
+        if head_seq != expected_head {
+            return Err(StoreError::SeqConflict {
+                expected: expected_head,
+                actual: head_seq,
+            });
+        }
+        let mut out = Vec::with_capacity(events.len());
+        let mut seq = head_seq;
+        for ev in events {
+            seq += 1;
+            let stored = chained(site, seq, &prev_hash, ev)?;
+            insert(&mut tx, site, &stored).await?;
+            prev_hash.clone_from(&stored.hash);
+            out.push(stored);
+        }
+        sqlx::query("UPDATE sites SET head_seq = $2, head_hash = $3 WHERE site_id = $1")
+            .bind(site.as_str())
+            .bind(seq)
+            .bind(&prev_hash)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(out)
+    }
+
+    /// Every event of `site`, ordered by `seq` (empty for an unknown site).
+    pub async fn read_events(&self, site: &SiteId) -> Result<Vec<StoredEvent>, StoreError> {
+        let rows = sqlx::query(SELECT_EVENTS)
+            .bind(site.as_str())
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter()
+            .map(|r| {
+                Ok(StoredEvent {
+                    seq: r.try_get("seq")?,
+                    kind: r.try_get("kind")?,
+                    schema_version: r.try_get("schema_version")?,
+                    recorded_at: r.try_get("recorded_at")?,
+                    payload: r.try_get("payload")?,
+                    prev_hash: r.try_get("prev_hash")?,
+                    hash: r.try_get("hash")?,
+                })
+            })
+            .collect()
+    }
+
+    /// `(head_seq, head_hash)` of `site`.
+    pub async fn head(&self, site: &SiteId) -> Result<(i64, String), StoreError> {
+        let row = sqlx::query("SELECT head_seq, head_hash FROM sites WHERE site_id = $1")
+            .bind(site.as_str())
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(StoreError::SiteNotFound)?;
+        Ok((row.try_get("head_seq")?, row.try_get("head_hash")?))
+    }
+
+    /// All site ids, ordered.
+    pub async fn list_sites(&self) -> Result<Vec<SiteId>, StoreError> {
+        let rows = sqlx::query("SELECT site_id FROM sites ORDER BY site_id")
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter()
+            .map(|r| Ok(SiteId::new(r.try_get::<String, _>("site_id")?)))
+            .collect()
+    }
+}

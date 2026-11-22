@@ -1,0 +1,75 @@
+//! Actors: the only mutable table and the only place personal data lives.
+//! Events reference actors by opaque id; erasure nulls the PII columns.
+
+use permo_core::{ActorId, Timestamp};
+use permo_events::truncate_micros;
+use sqlx::Row;
+
+use crate::{Store, StoreError};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActorRecord {
+    pub id: ActorId,
+    pub display_name: Option<String>,
+    pub contact: Option<String>,
+    pub created_at: Timestamp,
+    pub erased_at: Option<Timestamp>,
+}
+
+impl Store {
+    /// Registers an actor with id `act_<uuid v4 simple>`.
+    pub async fn create_actor(
+        &self,
+        display_name: Option<&str>,
+        contact: Option<&str>,
+        now: Timestamp,
+    ) -> Result<ActorId, StoreError> {
+        let id = ActorId::new(format!("act_{}", uuid::Uuid::new_v4().simple()));
+        sqlx::query(
+            "INSERT INTO actors (actor_id, display_name, contact, created_at) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(id.as_str())
+        .bind(display_name)
+        .bind(contact)
+        .bind(truncate_micros(now))
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    pub async fn actor(&self, id: &ActorId) -> Result<Option<ActorRecord>, StoreError> {
+        let row = sqlx::query(
+            "SELECT display_name, contact, created_at, erased_at FROM actors WHERE actor_id = $1",
+        )
+        .bind(id.as_str())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|r| {
+            Ok(ActorRecord {
+                id: id.clone(),
+                display_name: r.try_get("display_name")?,
+                contact: r.try_get("contact")?,
+                created_at: r.try_get("created_at")?,
+                erased_at: r.try_get("erased_at")?,
+            })
+        })
+        .transpose()
+    }
+
+    /// Clears the actor's name and contact and records `erased_at` (the first
+    /// erasure time is kept on repeat). Unknown id → `ActorNotFound`.
+    pub async fn erase_actor(&self, id: &ActorId, now: Timestamp) -> Result<(), StoreError> {
+        let done = sqlx::query(
+            "UPDATE actors SET display_name = NULL, contact = NULL, \
+             erased_at = COALESCE(erased_at, $2) WHERE actor_id = $1",
+        )
+        .bind(id.as_str())
+        .bind(truncate_micros(now))
+        .execute(&self.pool)
+        .await?;
+        if done.rows_affected() == 0 {
+            return Err(StoreError::ActorNotFound);
+        }
+        Ok(())
+    }
+}

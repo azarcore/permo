@@ -8,9 +8,11 @@
     )
 )]
 
+pub mod decision;
 pub mod ids;
 pub mod time;
 
+pub use decision::{Control, Decision, Reason, ReasonCode, Verdict};
 pub use ids::{
     ActivityId, ActorId, ControlKindId, HazardTag, ModuleId, PackRef, PermitId, RoleId, SiteId,
     SpaceId, WorkTypeId,

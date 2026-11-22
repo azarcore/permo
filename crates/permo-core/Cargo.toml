@@ -13,3 +13,6 @@ chrono = { workspace = true }
 serde = { workspace = true }
 semver = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }

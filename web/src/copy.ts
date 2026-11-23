@@ -257,6 +257,25 @@ export const copy = {
       "Not current: live updates are not connected, so this may have changed. Do not rely on it.",
   },
 
+  answer: {
+    verdict: {
+      green: "Yes",
+      conditional: "Yes, with controls",
+      red: "No, not right now",
+      redPicked: "No, not at that time",
+      unknown: "Not current",
+    },
+    details: "Details",
+    reasonCount: (n: number) => `${n} reasons`,
+    source: "Source",
+    noReasons: "The server gave no reasons.",
+    relatedPermits: "Permits involved",
+    holds: "holds it.",
+    plannedEnd: (when: string) => `Planned to end ${when}.`,
+    controls: "Needed controls",
+    answeredBy: (when: string) => `Answered by the Permo server at ${when}`,
+  },
+
   sign: {
     title: (action: string) => `Sign: ${actionLabel(action)}`,
     intro: "Read the statement in full. Signing records that you confirm it.",

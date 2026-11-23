@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Shape } from "../api/events";
 import {
+  cutawayLayout,
   explodedOffsets,
   footprint,
   LEVEL_GAP_M,
@@ -68,5 +69,64 @@ describe("footprint", () => {
     expect(bounds3(slab)).toEqual({ min: [0, 0, -0.15], max: [7, 8, 0] });
     expect(bounds3(footprint(box(1, 2, 3, 4, 5, 6), 3, 3.05))).toEqual({ min: [1, 2, 3], max: [4, 5, 3.05] });
     expect(footprint(sphere, 1, 2)).toEqual({ type: "cylinder", center: [5, 6], radius: 2, z_min: 1, z_max: 2 });
+  });
+});
+
+describe("cutawayLayout", () => {
+  const building = {
+    id: "building",
+    name: "Building",
+    parent: null,
+    level: false,
+    tags: [],
+    shape: box(0, 0, 0, 60, 30, 12),
+  } as unknown as (typeof spaces)[number];
+  const withBuilding = [...spaces, building];
+
+  it("layout_applies_offsets_to_slabs_and_rooms", () => {
+    const layout = cutawayLayout(withBuilding, null);
+    const slab = (id: string) => layout.slabs.find((s) => s.id === id);
+    expect(slab("L1")?.dz).toBe(0);
+    expect(slab("L2")?.dz).toBe(3);
+    expect(slab("L3")?.dz).toBe(6);
+    // The slab sits under the level's floor, 0.15 m thick.
+    expect(bounds3(slab("L2")?.shape ?? box(0, 0, 0, 0, 0, 0))).toEqual({ min: [0, 0, 3.85], max: [60, 30, 4] });
+    const room = (id: string) => layout.rooms.find((r) => r.space.id === id);
+    expect(room("L1-plant")?.dz).toBe(0);
+    expect(room("L2-plant")?.dz).toBe(3);
+    expect(room("L3-roof")?.dz).toBe(6);
+    expect(room("yard")?.dz).toBe(0);
+  });
+
+  it("containers_and_spanning_other_spaces_are_edges_only", () => {
+    const layout = cutawayLayout(withBuilding, null);
+    const edgesOnly = (id: string) => layout.rooms.find((r) => r.space.id === id)?.edgesOnly;
+    expect(edgesOnly("building")).toBe(true); // on no level, spans all three
+    expect(edgesOnly("L2-office")).toBe(true); // holds the desk area
+    expect(edgesOnly("L2-desk")).toBe(false);
+    expect(edgesOnly("L2-plant")).toBe(false);
+    expect(edgesOnly("yard")).toBe(false); // on no level, within one level's height
+  });
+
+  it("labels_only_for_levels_at_their_own_slab_corners", () => {
+    const layout = cutawayLayout(withBuilding, null);
+    expect(layout.slabs.map((s) => s.name)).toEqual(["Level 3", "Level 2", "Level 1"]);
+    const l2 = layout.slabs.find((s) => s.id === "L2");
+    expect(l2?.datum).toBe("+4.00 m");
+    // The four plan corners of the level, at its lifted floor height.
+    expect(l2?.corners).toEqual([
+      [0, 0, 7],
+      [60, 0, 7],
+      [60, 30, 7],
+      [0, 30, 7],
+    ]);
+    const heights = layout.slabs.map((s) => s.corners[0]?.[2]);
+    expect(new Set(heights).size).toBe(3);
+  });
+
+  it("level_filter_keeps_one_slab_and_its_rooms", () => {
+    const layout = cutawayLayout(withBuilding, "L2");
+    expect(layout.slabs.map((s) => s.id)).toEqual(["L2"]);
+    expect(layout.rooms.map((r) => r.space.id).sort()).toEqual(["L2-desk", "L2-office", "L2-plant"]);
   });
 });

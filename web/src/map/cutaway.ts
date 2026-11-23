@@ -3,7 +3,8 @@
 // (metres, z up); no three.js here, so the main bundle may import it.
 
 import type { Shape } from "../api/events";
-import { bounds3, zOnSheet, type PlanSheet } from "./plan";
+import type { SpaceView } from "../api/queries";
+import { bounds3, datumLabel, planSheets, zOnSheet, type PlanSheet } from "./plan";
 
 /** Extra air between exploded levels. */
 export const LEVEL_GAP_M = 3;
@@ -74,4 +75,84 @@ export function footprint(shape: Shape, zMin: number, zMax: number): Shape {
     case "union":
       return { type: "union", parts: shape.parts.map((p) => footprint(p, zMin, zMax)) };
   }
+}
+
+/** Thickness of a floor slab, under the level's floor. */
+export const SLAB_M = 0.15;
+
+export interface CutawaySlab {
+  /** The level's space id (a click on the slab selects it). */
+  id: string;
+  name: string;
+  datum: string;
+  /** The slab solid, before lifting. */
+  shape: Shape;
+  /** Added z (m). */
+  dz: number;
+  /** The level's four plan corners at its lifted floor (server x, y, z): label anchors. */
+  corners: [number, number, number][];
+}
+
+export interface CutawayRoom {
+  space: SpaceView;
+  dz: number;
+  /**
+   * Drawn as edges only, with no fill and not clickable: a space that holds
+   * others, or a space on no level that spans several levels (a building).
+   */
+  edgesOnly: boolean;
+}
+
+export interface CutawayLayout {
+  /** Every sheet (offsets and volumes are placed against all levels). */
+  sheets: PlanSheet[];
+  /** The shown sheets: one level, or all with "Other". */
+  shown: PlanSheet[];
+  offsets: Map<string, number>;
+  /** Highest level first; "Other" has none. */
+  slabs: CutawaySlab[];
+  rooms: CutawayRoom[];
+}
+
+/** The exploded model: slabs and rooms, lifted, for one level (id) or all (null). */
+export function cutawayLayout(spaces: readonly SpaceView[], level: string | null): CutawayLayout {
+  const sheets = planSheets(spaces);
+  const offsets = explodedOffsets(sheets);
+  const shown = sheets.filter((s) => level === null || s.level?.id === level);
+  const levels = levelsUp(sheets);
+  const parents = new Set(spaces.flatMap((s) => (s.parent == null ? [] : [s.parent])));
+  const spansLevels = (shape: Shape) => {
+    const b = bounds3(shape);
+    return levels.filter((l) => zOnSheet(l.zMin, l.zMax, b.min[2], b.max[2])).length > 1;
+  };
+  const slabs: CutawaySlab[] = [];
+  const rooms: CutawayRoom[] = [];
+  for (const sheet of shown) {
+    const dz = sheet.level === null ? 0 : (offsets.get(sheet.level.id) ?? 0);
+    if (sheet.level !== null) {
+      const b = bounds3(sheet.level.shape);
+      const z = sheet.zMin + dz;
+      slabs.push({
+        id: sheet.level.id,
+        name: sheet.level.name,
+        datum: datumLabel(sheet.zMin),
+        shape: footprint(sheet.level.shape, sheet.zMin - SLAB_M, sheet.zMin),
+        dz,
+        corners: [
+          [b.min[0], b.min[1], z],
+          [b.max[0], b.min[1], z],
+          [b.max[0], b.max[1], z],
+          [b.min[0], b.max[1], z],
+        ],
+      });
+    }
+    for (const r of sheet.rooms) {
+      rooms.push({
+        space: r.space,
+        dz: offsets.get(r.space.id) ?? 0,
+        edgesOnly: parents.has(r.space.id) || (sheet.level === null && spansLevels(r.space.shape)),
+      });
+    }
+  }
+  return { sheets, shown, offsets, slabs, rooms };
 }

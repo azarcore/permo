@@ -8,9 +8,10 @@
 // are an HTML overlay placed by projecting points through the camera.
 
 import { Canvas, useFrame, useThree, type ThreeEvent } from "@react-three/fiber";
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   Box3,
+  type Camera,
   CanvasTexture,
   Color,
   DoubleSide,
@@ -29,8 +30,8 @@ import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeome
 import type { Shape } from "../api/events";
 import { copy } from "../copy";
 import { shownVerdict, verdictLabel, type VerdictShown } from "../verdict/Verdict";
-import { explodedOffsets, footprint, offsetForVolume } from "./cutaway";
-import { bounds3, datumLabel, planSheets, zOnSheet, type PlanSheet } from "./plan";
+import { cutawayLayout, offsetForVolume } from "./cutaway";
+import { bounds3, zOnSheet } from "./plan";
 import { applyWorldUVs, shapeToGeometry, VERDICT_STYLES, type FillPattern } from "./shapes";
 import type { MapViewProps } from "./view";
 
@@ -39,9 +40,8 @@ const PATTERN_TILE_M = 2;
 /** Pointer travel (px) above which a press is a drag, not a click. */
 const CLICK_SLOP_PX = 5;
 const EDGE_THRESHOLD_DEG = 30;
-const SLAB_M = 0.15;
-/** A room that holds others is a thin plate at its floor, so they show. */
-const PLATE_M = 0.05;
+/** From the target towards the camera, in three's frame (x, up, toward the viewer). */
+const CAMERA_DIRECTION = [0.7, 0.55, 1] as const;
 const ROOM_OPACITY = 0.9;
 const SELECTED_WIDTH_PX = 3;
 /** Draw order among see-through things: rooms, then permits, then the selection. */
@@ -242,12 +242,15 @@ function clickTo(id: string, onSelect: (space: string) => void) {
   };
 }
 
-/** A room: a solid volume, or a plate when it holds other rooms. */
+/**
+ * A room: a solid volume. A space that holds others (or a building on no
+ * level) is edges only: no fill, and clicks pass through to the rooms inside.
+ */
 function Room({
   id,
   shape,
   verdict,
-  container,
+  edgesOnly,
   selected,
   palette,
   fills,
@@ -256,40 +259,35 @@ function Room({
   id: string;
   shape: Shape;
   verdict: VerdictShown;
-  container: boolean;
+  edgesOnly: boolean;
   selected: boolean;
   palette: Palette;
   fills: Fills;
   onSelect(space: string): void;
 }) {
-  const solid = useMemo(() => {
-    if (!container) return shape;
-    const b = bounds3(shape);
-    return footprint(shape, b.min[2], b.min[2] + PLATE_M);
-  }, [shape, container]);
-  const body = useShapeGeometry(solid, true);
-  const outline = useShapeGeometry(shape, false);
+  const { geoms, edges } = useShapeGeometry(shape, !edgesOnly);
   const style = VERDICT_STYLES[verdict];
   const map = fills[verdict];
   const edge = palette.edge[verdict];
   const onClick = clickTo(id, onSelect);
   return (
     <group>
-      {body.geoms.map((g, i) => (
-        <mesh key={i} geometry={g} onClick={onClick}>
-          <meshLambertMaterial
-            // A new material when the fill changes (a map cannot be added in place).
-            key={verdict}
-            color={map === null ? palette.fill[verdict] : "#ffffff"}
-            map={map}
-            transparent
-            opacity={ROOM_OPACITY}
-            depthWrite={false}
-            side={DoubleSide}
-          />
-        </mesh>
-      ))}
-      {outline.edges.map((e, i) => (
+      {!edgesOnly &&
+        geoms.map((g, i) => (
+          <mesh key={i} geometry={g} onClick={onClick}>
+            <meshLambertMaterial
+              // A new material when the fill changes (a map cannot be added in place).
+              key={verdict}
+              color={map === null ? palette.fill[verdict] : "#ffffff"}
+              map={map}
+              transparent
+              opacity={ROOM_OPACITY}
+              depthWrite={false}
+              side={DoubleSide}
+            />
+          </mesh>
+        ))}
+      {edges.map((e, i) => (
         <lineSegments key={`${verdict}-${i}`} geometry={e} ref={measure}>
           {style.edges === "dotted" ? (
             <lineDashedMaterial color={edge} dashSize={0.15} gapSize={0.35} />
@@ -298,33 +296,13 @@ function Room({
           )}
         </lineSegments>
       ))}
-      {selected && <WideEdges edges={outline.edges} colour={palette.ink} />}
+      {selected && <WideEdges edges={edges} colour={palette.ink} />}
     </group>
   );
 }
 
 /** A level's floor slab under its rooms. */
 function Slab({
-  sheet,
-  selected,
-  palette,
-  onSelect,
-}: {
-  sheet: PlanSheet;
-  selected: boolean;
-  palette: Palette;
-  onSelect(space: string): void;
-}) {
-  const level = sheet.level;
-  const shape = useMemo(
-    () => (level === null ? null : footprint(level.shape, sheet.zMin - SLAB_M, sheet.zMin)),
-    [level, sheet.zMin],
-  );
-  if (level === null || shape === null) return null;
-  return <SlabBody id={level.id} shape={shape} selected={selected} palette={palette} onSelect={onSelect} />;
-}
-
-function SlabBody({
   id,
   shape,
   selected,
@@ -394,8 +372,10 @@ function CameraRig({ bounds, reset }: { bounds: Box3; reset: number }) {
     // Far enough that the bounding sphere fits the narrower field of view.
     const vFov = camera instanceof PerspectiveCamera ? (camera.fov * Math.PI) / 180 : Math.PI / 4;
     const hFov = 2 * Math.atan(Math.tan(vFov / 2) * aspect);
-    const distance = (radius / Math.sin(Math.min(vFov, hFov) / 2)) * 1.05;
-    const direction = new Vector3(0.6, 0.75, 0.8).normalize();
+    const distance = radius / Math.sin(Math.min(vFov, hFov) / 2);
+    // A low three-quarter view from the front right (server -y, +x), about
+    // 24° above the horizon, so the gaps between the lifted levels show.
+    const direction = new Vector3(CAMERA_DIRECTION[0], CAMERA_DIRECTION[1], CAMERA_DIRECTION[2]).normalize();
     camera.position.copy(center).addScaledVector(direction, distance);
     camera.near = distance / 100;
     camera.far = distance * 10;
@@ -430,15 +410,19 @@ function Ground({ bounds, palette }: { bounds: Box3; palette: Palette }) {
   );
 }
 
-/** A label beside a slab, at a point in three's frame. */
+/** A level's label beside its slab: anchor candidates in three's frame. */
 interface Label {
   key: string;
   name: string;
-  datum: string | null;
-  at: [number, number, number];
+  datum: string;
+  corners: Vector3[];
 }
 
-/** Moves the overlay labels to their projected points on every drawn frame. */
+/**
+ * Moves each level's label to the left of its slab: to whichever of the
+ * slab's four corners is leftmost on screen, so labels stay beside their own
+ * slab, at its height, however the model is turned.
+ */
 function LabelProjector({
   labels,
   elements,
@@ -446,19 +430,35 @@ function LabelProjector({
   labels: readonly Label[];
   elements: RefObject<Map<string, HTMLElement>>;
 }) {
+  const { camera, size, invalidate } = useThree();
   const point = useMemo(() => new Vector3(), []);
-  useFrame(({ camera, size }) => {
-    for (const l of labels) {
-      const el = elements.current.get(l.key);
-      if (el === undefined) continue;
-      point.set(...l.at).project(camera);
-      const behind = point.z > 1 || point.z < -1;
-      el.style.visibility = behind ? "hidden" : "visible";
-      const x = ((point.x + 1) / 2) * size.width;
-      const y = ((1 - point.y) / 2) * size.height;
-      el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-100%, -50%)`;
-    }
-  });
+  const place = useCallback(
+    (cam: Camera, width: number, height: number) => {
+      for (const l of labels) {
+        const el = elements.current.get(l.key);
+        if (el === undefined) continue;
+        let best: { x: number; y: number } | null = null;
+        for (const c of l.corners) {
+          point.copy(c).project(cam);
+          if (point.z < -1 || point.z > 1) continue; // behind the camera or beyond its far plane
+          const x = ((point.x + 1) / 2) * width;
+          const y = ((1 - point.y) / 2) * height;
+          if (best === null || x < best.x) best = { x, y };
+        }
+        el.style.visibility = best === null ? "hidden" : "visible";
+        if (best !== null) {
+          el.style.transform = `translate(${best.x.toFixed(1)}px, ${best.y.toFixed(1)}px) translate(-100%, -50%)`;
+        }
+      }
+    },
+    [labels, elements, point],
+  );
+  useFrame((state) => place(state.camera, state.size.width, state.size.height));
+  // Also on mount and whenever the labels change, not only on the next frame.
+  useEffect(() => {
+    place(camera, size.width, size.height);
+    invalidate();
+  }, [place, camera, size, invalidate]);
   return null;
 }
 
@@ -501,30 +501,24 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
   const [reset, setReset] = useState(0);
   const labelElements = useRef(new Map<string, HTMLElement>());
 
-  const allSheets = useMemo(() => planSheets(spaces), [spaces]);
-  const offsets = useMemo(() => explodedOffsets(allSheets), [allSheets]);
-  const sheets = useMemo(
-    () => allSheets.filter((s) => level === null || s.level?.id === level),
-    [allSheets, level],
-  );
-  const containers = useMemo(
-    () => new Set(spaces.flatMap((s) => (s.parent == null ? [] : [s.parent]))),
-    [spaces],
-  );
+  const layout = useMemo(() => cutawayLayout(spaces, level), [spaces, level]);
   const onShown = (shape: Shape) => {
     if (level === null) return true;
     const b = bounds3(shape);
-    return sheets.some((s) => zOnSheet(s.drawMin, s.drawMax, b.min[2], b.max[2]));
+    return layout.shown.some((s) => zOnSheet(s.drawMin, s.drawMax, b.min[2], b.max[2]));
   };
   const shownPermits = permits.filter((p) => onShown(p.volume));
   const shownAreas = areas.filter((a) => onShown(a.volume));
 
   const boundsNow = new Box3();
-  for (const sheet of sheets) {
-    const dz = sheet.level === null ? 0 : (offsets.get(sheet.level.id) ?? 0);
-    if (sheet.level !== null) addBounds(boundsNow, footprint(sheet.level.shape, sheet.zMin - SLAB_M, sheet.zMax), dz);
-    for (const r of sheet.rooms) addBounds(boundsNow, r.space.shape, offsets.get(r.space.id) ?? 0);
+  for (const sheet of layout.shown) {
+    // The slab under the floor up to the level's ceiling.
+    if (sheet.level === null) continue;
+    const dz = layout.offsets.get(sheet.level.id) ?? 0;
+    for (const slab of layout.slabs.filter((x) => x.id === sheet.level?.id)) addBounds(boundsNow, slab.shape, dz);
+    addBounds(boundsNow, sheet.level.shape, dz);
   }
+  for (const r of layout.rooms) addBounds(boundsNow, r.space.shape, r.dz);
   // The camera is framed again only when the bounds really change.
   const boundsKey = boundsNow.isEmpty() ? "" : [...boundsNow.min.toArray(), ...boundsNow.max.toArray()].join(",");
   const bounds = useMemo(() => {
@@ -533,23 +527,17 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
     return n.length === 6 ? new Box3(new Vector3(x0, y0, z0), new Vector3(x1, y1, z1)) : new Box3();
   }, [boundsKey]);
 
-  const labels: Label[] = sheets.map((sheet) => {
-    const dz = sheet.level === null ? 0 : (offsets.get(sheet.level.id) ?? 0);
-    const b =
-      sheet.level !== null
-        ? bounds3(sheet.level.shape)
-        : sheet.rooms.map((r) => bounds3(r.space.shape)).reduce((a, c) => ({
-            min: [Math.min(a.min[0], c.min[0]), Math.min(a.min[1], c.min[1]), Math.min(a.min[2], c.min[2])],
-            max: [Math.max(a.max[0], c.max[0]), Math.max(a.max[1], c.max[1]), Math.max(a.max[2], c.max[2])],
-          }));
-    return {
-      key: sheet.level?.id ?? "other",
-      name: sheet.level?.name ?? copy.map.other,
-      datum: sheet.level === null ? null : datumLabel(sheet.zMin),
-      // The slab's near left corner (server min x, min y), at its floor.
-      at: [b.min[0], sheet.zMin + dz, -b.min[1]],
-    };
-  });
+  // Levels only: "Other" has no slab and no label.
+  const labels: Label[] = useMemo(
+    () =>
+      layout.slabs.map((slab) => ({
+        key: slab.id,
+        name: slab.name,
+        datum: slab.datum,
+        corners: slab.corners.map(([x, y, z]) => new Vector3(x, z, -y)),
+      })),
+    [layout],
+  );
 
   return (
     <div className="scene">
@@ -562,41 +550,40 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
             <CameraRig bounds={bounds} reset={reset} />
             <Ground bounds={bounds} palette={palette} />
             <LabelProjector labels={labels} elements={labelElements} />
-            {sheets.map((sheet) => {
-              const dz = sheet.level === null ? 0 : (offsets.get(sheet.level.id) ?? 0);
-              return (
-                <group key={sheet.level?.id ?? "other"} position={[0, dz, 0]}>
-                  <Slab
-                    sheet={sheet}
-                    selected={sheet.level !== null && selected === sheet.level.id}
-                    palette={palette}
-                    onSelect={onSelect}
-                  />
-                  {sheet.rooms.map((r) => (
-                    <Room
-                      key={r.space.id}
-                      id={r.space.id}
-                      shape={r.space.shape}
-                      verdict={shownVerdict(verdicts.get(r.space.id), current)}
-                      container={containers.has(r.space.id)}
-                      selected={selected === r.space.id}
-                      palette={palette}
-                      fills={fills}
-                      onSelect={onSelect}
-                    />
-                  ))}
-                </group>
-              );
-            })}
+            {layout.slabs.map((slab) => (
+              <group key={slab.id} position={[0, slab.dz, 0]}>
+                <Slab
+                  id={slab.id}
+                  shape={slab.shape}
+                  selected={selected === slab.id}
+                  palette={palette}
+                  onSelect={onSelect}
+                />
+              </group>
+            ))}
+            {layout.rooms.map((r) => (
+              <group key={r.space.id} position={[0, r.dz, 0]}>
+                <Room
+                  id={r.space.id}
+                  shape={r.space.shape}
+                  verdict={shownVerdict(verdicts.get(r.space.id), current)}
+                  edgesOnly={r.edgesOnly}
+                  selected={selected === r.space.id}
+                  palette={palette}
+                  fills={fills}
+                  onSelect={onSelect}
+                />
+              </group>
+            ))}
             {showPermits &&
               shownPermits.map((p) => (
-                <group key={`p-${p.id}`} position={[0, offsetForVolume(p.volume, allSheets, offsets), 0]}>
+                <group key={`p-${p.id}`} position={[0, offsetForVolume(p.volume, layout.sheets, layout.offsets), 0]}>
                   <PermitBlock shape={p.volume} palette={palette} />
                 </group>
               ))}
             {showAreas &&
               shownAreas.map((a) => (
-                <group key={`a-${a.area}`} position={[0, offsetForVolume(a.volume, allSheets, offsets), 0]}>
+                <group key={`a-${a.area}`} position={[0, offsetForVolume(a.volume, layout.sheets, layout.offsets), 0]}>
                   <AreaOutline shape={a.volume} palette={palette} />
                 </group>
               ))}
@@ -613,7 +600,7 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
               }}
             >
               <span className="scene__level">{l.name}</span>
-              {l.datum !== null && <span className="scene__datum">{l.datum}</span>}
+              <span className="scene__datum">{l.datum}</span>
             </div>
           ))}
         </div>

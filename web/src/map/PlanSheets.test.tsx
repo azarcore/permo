@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -13,8 +13,8 @@ import type { MapViewProps } from "./view";
 const verdicts = new Map<string, Verdict>([
   ["L1-plant", "green"],
   ["L2-plant", "red"],
-  ["L2-office", "conditional"],
-  ["L2-desk", "green"],
+  ["L2-office", "green"],
+  ["L2-desk", "conditional"],
   ["L3-roof", "green"],
   ["L3-riser", "green"],
   ["yard", "red"],
@@ -45,7 +45,7 @@ describe("PlanSheets", () => {
     expect(screen.getByText("+8.00 m")).toBeTruthy();
     expect(screen.getByText("+4.00 m")).toBeTruthy();
     expect(screen.getByText("±0.00 m")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Level 2 office, Allowed with controls" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Level 2 desk area, Allowed with controls" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Level 2 plant room, Not allowed" }).getAttribute("class")).toContain(
       "room--red",
     );
@@ -77,7 +77,7 @@ describe("PlanSheets", () => {
   it("not_current_greys_every_room", () => {
     render(<PlanSheets {...props({ current: false })} />);
     const rooms = [...document.querySelectorAll("g[role=button]")];
-    expect(rooms.length).toBe(7);
+    expect(rooms.length).toBe(6);
     for (const r of rooms) {
       expect(r.getAttribute("class")).toContain("room--unknown");
       expect(r.getAttribute("aria-label")).toMatch(/Not current$/);
@@ -86,9 +86,9 @@ describe("PlanSheets", () => {
 
   it("plan_room_without_decision_is_not_current", () => {
     const partial = new Map(verdicts);
-    partial.delete("L2-office");
+    partial.delete("L2-desk");
     render(<PlanSheets {...props({ verdicts: partial })} />);
-    const office = screen.getByRole("button", { name: /^Level 2 office/ });
+    const office = screen.getByRole("button", { name: /^Level 2 desk area/ });
     expect(office.getAttribute("class")).toContain("room--unknown");
     expect(office.getAttribute("aria-label")).toMatch(/Not current$/);
   });
@@ -101,11 +101,12 @@ describe("PlanSheets", () => {
   });
 
   it("big_room_shows_name_and_verdict_words", () => {
-    const { container } = render(<PlanSheets {...props()} />);
+    const v = new Map(verdicts).set("L1-plant", "conditional");
+    const { container } = render(<PlanSheets {...props({ verdicts: v })} />);
     // The printed words sit beside the room buttons (so a button's name is
     // its own), over the room.
-    screen.getByRole("button", { name: /^Level 2 office/ });
-    expect(screen.getAllByText("Level 2 office").length).toBeGreaterThan(0);
+    screen.getByRole("button", { name: /^Level 1 plant room/ });
+    expect(screen.getAllByText("Level 1 plant room").length).toBeGreaterThan(0);
     expect(screen.getByText("! With controls")).toBeTruthy();
     expect(container.querySelectorAll("svg pattern").length).toBeGreaterThan(0);
   });
@@ -126,14 +127,14 @@ describe("PlanSheets", () => {
   it("level_filter_shows_one_sheet", () => {
     render(<PlanSheets {...props({ level: "L2" })} />);
     expect(sheetNames()).toEqual(["Level 2 plan"]);
-    expect(document.querySelectorAll("g[role=button]").length).toBe(3);
+    expect(document.querySelectorAll("g[role=button]").length).toBe(2);
   });
 
   it("room_click_selects", () => {
     const onSelect = vi.fn();
     render(<PlanSheets {...props({ onSelect })} />);
-    fireEvent.click(screen.getByRole("button", { name: /^Level 2 office/ }));
-    expect(onSelect).toHaveBeenCalledWith("L2-office");
+    fireEvent.click(screen.getByRole("button", { name: /^Level 2 desk area/ }));
+    expect(onSelect).toHaveBeenCalledWith("L2-desk");
   });
 
   it("volume_touching_boundary_not_on_neighbour_sheets", () => {
@@ -180,7 +181,39 @@ describe("PlanSheets", () => {
     const room = screen.getByRole("button", { name: /^Level 2 plant room\b/ });
     expect(room.getAttribute("class")).toContain("room--selected");
     expect(document.querySelectorAll(".plan__selection")).toHaveLength(1);
-    const other = screen.getByRole("button", { name: /^Level 2 office\b/ });
+    const other = screen.getByRole("button", { name: /^Level 2 desk area\b/ });
     expect(other.getAttribute("class")).not.toContain("room--selected");
+  });
+
+  it("spanning_container_not_drawn_on_plans", () => {
+    const building = {
+      id: "bldg",
+      name: "Building",
+      parent: null,
+      level: false,
+      tags: [],
+      shape: box(0, 0, 0, 60, 30, 12),
+    } as unknown as SpaceView;
+    render(<PlanSheets {...props({ spaces: [...spaces, building] })} />);
+    // Not drawn: no room button, and the "Other" sheet still holds only the yard.
+    expect(screen.queryByRole("button", { name: /^Building/ })).toBeNull();
+    expect(sheetNames()).toContain("Other plan");
+    // With nothing else on no level, the "Other" sheet is left out.
+    cleanup();
+    const noYard = spaces.filter((s) => s.id !== "yard");
+    render(<PlanSheets {...props({ spaces: [...noYard, building] })} />);
+    expect(sheetNames()).toEqual(["Level 3 plan", "Level 2 plan", "Level 1 plan"]);
+    expect(screen.queryByRole("button", { name: /^Building/ })).toBeNull();
+  });
+
+  it("container_on_level_is_outline_only", () => {
+    // L2-office holds L2-desk: an outline, not a button, with no verdict label.
+    const { container } = render(<PlanSheets {...props()} />);
+    expect(screen.queryByRole("button", { name: /^Level 2 office/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Level 2 desk area/ })).toBeTruthy();
+    const outlines = container.querySelectorAll("g.room--container");
+    expect(outlines.length).toBe(1);
+    expect(outlines[0]?.querySelector("[fill=none]")).not.toBeNull();
+    expect(screen.queryByText("Level 2 office")).toBeNull();
   });
 });

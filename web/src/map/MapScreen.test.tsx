@@ -218,6 +218,7 @@ const chooseView = (name: string) =>
 beforeEach(() => {
   sessionStorage.setItem(TOKEN_KEY, "tok");
   localStorage.clear();
+  sessionStorage.removeItem("permo.mapQuestion.s1");
   overrides = {};
   permits = [permit];
 });
@@ -565,6 +566,36 @@ describe("site map", () => {
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/Can I do Electrical work at /);
     fireEvent.keyDown(screen.getByRole("group", { name: copy.map.time }), { key: "Escape" });
     expect(screen.queryByLabelText(copy.map.at)).toBeNull();
+  });
+
+  it("question_survives_leaving_the_map", async () => {
+    const { seen } = mockFetch(...siteRoutes());
+    const first = renderApp("/sites/s1/map");
+    await mapReady();
+    await pickWorkType("Electrical work");
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Can I do Electrical work right now?"),
+    );
+    first.unmount();
+
+    // Back on the map with no query: the question is restored, and still "right now".
+    renderApp("/sites/s1/map");
+    expect(await screen.findByRole("heading", { level: 1, name: /Can I do/ })).toHaveTextContent(
+      "Can I do Electrical work right now?",
+    );
+    await waitFor(() => expect(verdictRequests(seen).at(-1)?.get("work_type")).toBe("core/electrical"));
+    const last = verdictRequests(seen).at(-1);
+    expect(last?.get("work_type")).toBe("core/electrical");
+    expect(Math.abs(Date.parse(last?.get("start") ?? "") - Date.now())).toBeLessThan(60_000);
+  });
+
+  it("question_restore_ignores_unknown_work_types_and_bad_storage", async () => {
+    sessionStorage.setItem("permo.mapQuestion.s1", JSON.stringify({ work: "core/gone", at: null, until: null }));
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/map");
+    expect(await screen.findByRole("heading", { level: 1, name: /Can I do/ })).toHaveTextContent(
+      "Can I do Hot work right now?",
+    );
   });
 
   it("view_switch_keeps_selection_and_grey", async () => {

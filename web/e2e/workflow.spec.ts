@@ -7,8 +7,10 @@ import type { Page } from "@playwright/test";
 
 import { EVENT_KINDS, isEventOf, type EventKind } from "../src/api/events";
 import {
+  DEMO_PASSWORD,
   FAR_BOX,
   SITE,
+  addSecondSite,
   apiAs,
   baseUrl,
   contextAs,
@@ -258,8 +260,9 @@ test("close_area_turns_spaces_red", async ({ browser }) => {
     .getByRole("navigation", { name: "Site sections" })
     .getByRole("link", { name: "Map" })
     .click();
-  // Leaving the map forgets the question: ask it again.
-  await chooseWork(page, "General maintenance");
+  // The map remembers its question: still General maintenance (on the default,
+  // Hot work, GAS-1 would make the room red and this check vacuous).
+  await expect(page.locator(".ask__pick").first()).toHaveText("General maintenance");
   await expect(l1).toHaveClass(/room--red/);
   await expect(l1).toHaveAttribute("aria-label", "Level 1 plant room, Not allowed");
 
@@ -275,8 +278,9 @@ test("close_area_turns_spaces_red", async ({ browser }) => {
     .getByRole("navigation", { name: "Site sections" })
     .getByRole("link", { name: "Map" })
     .click();
-  // Leaving the map forgets the question: ask it again.
-  await chooseWork(page, "General maintenance");
+  // The map remembers its question: still General maintenance (on the default,
+  // Hot work, GAS-1 would make the room red and this check vacuous).
+  await expect(page.locator(".ask__pick").first()).toHaveText("General maintenance");
   await expect(l1).toHaveClass(/room--green/);
   await context.close();
 });
@@ -436,9 +440,9 @@ test("event_bodies_match_types", async () => {
   expect(bad.map((e) => `${e.seq} ${e.kind}`)).toEqual([]);
 });
 
-test("axe_main_screens", async ({ page }) => {
-  async function scan(name: string) {
-    const results = await new AxeBuilder({ page })
+test("axe_main_screens", async ({ page, browser }) => {
+  async function scan(name: string, on: Page = page) {
+    const results = await new AxeBuilder({ page: on })
       .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
       .analyze();
     const serious = results.violations
@@ -477,16 +481,22 @@ test("axe_main_screens", async ({ page }) => {
   await page.getByRole("link", { name: "Check here" }).click();
   await page.getByRole("button", { name: "Level 3 roof access" }).click();
   await page.getByRole("button", { name: "Hot work" }).click();
-  await expect(
-    page.locator("section.phone-answer, section.decision, section.answer").first(),
-  ).toBeVisible();
+  await expect(page.locator("section.phone-answer")).toBeVisible();
   await scan("check here");
 
-  // The demo user has one site, so the picker is reached by its notice-free
-  // URL only when there are several; here it redirects, so scan what it shows.
-  await page.goto("/");
-  await expect(page.locator("main")).toBeVisible();
-  await scan("site picker");
+  // The site picker, for a person with two sites (with one, sign-in goes
+  // straight to its map). gary is not used by the other tests.
+  await addSecondSite("gary", "annex");
+  const gary = await browser.newContext({ baseURL: baseUrl() });
+  const picker = await gary.newPage();
+  await picker.goto("/sign-in");
+  await picker.getByLabel("Username").fill("gary");
+  await picker.getByLabel("Password", { exact: true }).fill(DEMO_PASSWORD);
+  await picker.getByRole("button", { name: "Sign in" }).click();
+  await expect(picker.getByRole("heading", { name: "Your sites" })).toBeVisible();
+  await expect(picker.getByRole("link", { name: /annex/ })).toBeVisible();
+  await scan("site picker", picker);
+  await gary.close();
 });
 
 test("map_3d_view_loads_and_selects", async ({ page }) => {

@@ -1700,6 +1700,16 @@ button.plan__level[aria-pressed="true"] {
   stroke-width: 1.5;
   vector-effect: non-scaling-stroke;
 }
+/* A space that holds others: its outline only, nothing to click. */
+.room--container {
+  cursor: default;
+  pointer-events: none;
+}
+.room--container .room__shape {
+  fill: none;
+  stroke: var(--draw);
+  stroke-dasharray: 4 3;
+}
 .room--green .room__shape {
   fill: var(--ok-bg);
   stroke: var(--ok);

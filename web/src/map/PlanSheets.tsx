@@ -10,10 +10,12 @@ import { shownVerdict, verdictLabel, type VerdictShown } from "../verdict/Verdic
 import {
   bounds3,
   datumLabel,
+  parentIds,
   partsBounds,
   planSheets,
   projectShape,
   scaleBarMetres,
+  spansLevels,
   zOnSheet,
   type PlanPart,
   type PlanSheet,
@@ -112,17 +114,30 @@ export function PlanSheets({
   const stripe = `${uid}-stripe`;
   const hatch = `${uid}-hatch`;
 
-  const sheets = useMemo(
-    () => planSheets(spaces).filter((s) => level === null || s.level?.id === level),
-    [spaces, level],
-  );
+  // As in the 3D view: a space on no level that spans several levels (a
+  // building) is not drawn (the list and the answer panel still have it), and
+  // a space that holds others is an outline only. A sheet with nothing to draw
+  // is left out.
+  const parents = useMemo(() => parentIds(spaces), [spaces]);
+  const sheets = useMemo(() => {
+    const all = planSheets(spaces);
+    return all
+      .filter((s) => level === null || s.level?.id === level)
+      .map((s) => ({
+        ...s,
+        rooms: s.rooms.filter((r) => !(s.level === null && spansLevels(r.space.shape, all))),
+      }))
+      .filter((s) => s.level !== null || s.rooms.length > 0);
+  }, [spaces, level]);
   const boxes = sheets.map(sheetBox);
   const widthsM = boxes.map((b) => b[2] - b[0] + 2 * MARGIN_M);
   const widestM = Math.max(1, ...widthsM);
   const scale = Math.max(1, width - GUTTER) / widestM; // px per metre
 
   // Keyboard order: the list's (levels in model order, rooms in model order).
-  const shown = new Set(sheets.flatMap((s) => s.rooms.map((r) => r.space.id)));
+  const shown = new Set(
+    sheets.flatMap((s) => s.rooms.filter((r) => !parents.has(r.space.id)).map((r) => r.space.id)),
+  );
   const order = groupByLevel(spaces)
     .flatMap((g) => g.spaces)
     .filter((s) => shown.has(s.id))
@@ -220,6 +235,15 @@ export function PlanSheets({
               ))}
               {sheet.rooms.map((room) => {
                 const id = room.space.id;
+                if (parents.has(id)) {
+                  return (
+                    <g key={id} className="room room--container" aria-hidden="true">
+                      {room.parts.map((p, i) => (
+                        <Part key={i} part={p} className="room__shape" fill="none" />
+                      ))}
+                    </g>
+                  );
+                }
                 const v: VerdictShown = shownVerdict(verdicts.get(id), current);
                 const fill = v === "conditional" ? `url(#${stripe})` : v === "red" ? `url(#${hatch})` : undefined;
                 return (
@@ -244,6 +268,7 @@ export function PlanSheets({
                   shorter than a button's name ("No" for "Not allowed"). */}
               <g className="plan__labels" aria-hidden="true">
                 {sheet.rooms.map((room) => {
+                  if (parents.has(room.space.id)) return null;
                   const [x0, y0, x1, y1] = partsBounds(room.parts);
                   if ((x1 - x0) * scale < LABEL_MIN_W || (y1 - y0) * scale < LABEL_MIN_H) return null;
                   const v: VerdictShown = shownVerdict(verdicts.get(room.space.id), current);

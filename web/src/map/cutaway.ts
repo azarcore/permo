@@ -4,7 +4,7 @@
 
 import type { Shape } from "../api/events";
 import type { SpaceView } from "../api/queries";
-import { bounds3, datumLabel, planSheets, zOnSheet, type PlanSheet } from "./plan";
+import { bounds3, datumLabel, parentIds, planSheets, spansLevels, zOnSheet, type PlanSheet } from "./plan";
 
 /** The least extra air between exploded levels. */
 export const LEVEL_GAP_M = 3;
@@ -133,12 +133,7 @@ export function cutawayLayout(spaces: readonly SpaceView[], level: string | null
   const sheets = planSheets(spaces);
   const offsets = explodedOffsets(sheets);
   const shown = sheets.filter((s) => level === null || s.level?.id === level);
-  const levels = levelsUp(sheets);
-  const parents = new Set(spaces.flatMap((s) => (s.parent == null ? [] : [s.parent])));
-  const spansLevels = (shape: Shape) => {
-    const b = bounds3(shape);
-    return levels.filter((l) => zOnSheet(l.zMin, l.zMax, b.min[2], b.max[2])).length > 1;
-  };
+  const parents = parentIds(spaces);
   const slabs: CutawaySlab[] = [];
   const rooms: CutawayRoom[] = [];
   for (const sheet of shown) {
@@ -156,7 +151,7 @@ export function cutawayLayout(spaces: readonly SpaceView[], level: string | null
     for (const r of sheet.rooms) {
       // On no level and across several levels (a building): it would wrap the
       // unexploded floors, so it is not drawn (the list and panel still have it).
-      if (sheet.level === null && spansLevels(r.space.shape)) continue;
+      if (sheet.level === null && spansLevels(r.space.shape, sheets)) continue;
       rooms.push({ space: r.space, dz: offsets.get(r.space.id) ?? 0, edgesOnly: parents.has(r.space.id) });
     }
   }

@@ -2,12 +2,17 @@
 // browser context signed in as one of them, and an HTTP client (the seed's
 // own) to set up state the test is not about.
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { test as base, expect, type Browser, type BrowserContext, type Page } from "@playwright/test";
 
 import {
   DEMO_PASSWORD,
   PACK_ID,
   PEOPLE,
+  SITE_FILE,
+  VOCABULARY,
   PermoApi,
   SITE,
   spaceShape,
@@ -95,6 +100,33 @@ export async function signInDialog(page: Page, statementStart: string) {
   await dialog.getByLabel("Your password").fill(DEMO_PASSWORD);
   await dialog.getByRole("button", { name: "Sign", exact: true }).click();
   return dialog;
+}
+
+/**
+ * Gives `who` a second site (a copy of the demo's model and packs, `site` as
+ * its id), so that signing in shows the site picker instead of going
+ * straight to the only site. Nothing else uses the new site.
+ */
+export async function addSecondSite(who: Person, site: string): Promise<void> {
+  const root = await apiAs("root");
+  const person = await apiAs(who);
+  try {
+    const head = await root.get(`/api/sites/${SITE}`);
+    const repo = resolve(import.meta.dirname, "../..");
+    await root.post("/api/sites", {
+      site,
+      site_model_toml: readFileSync(resolve(repo, SITE_FILE), "utf8").replace(
+        /^id = "demo"$/m,
+        `id = "${site}"`,
+      ),
+      vocabulary_toml: readFileSync(resolve(repo, VOCABULARY), "utf8"),
+      packs: head.packs,
+      admins: [root.actor, person.actor],
+    });
+  } finally {
+    await root.signOut();
+    await person.signOut();
+  }
 }
 
 export const test = base;

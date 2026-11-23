@@ -2,6 +2,10 @@
 // filled in and its start and end as ticks.
 
 const DAY = 86_400_000;
+/** Ticks closer than this share of the bar (about two labels wide) share one label. */
+const CLOSE_PCT = 22;
+/** A combined label starting past this share is right-aligned at the end tick. */
+const FLIP_PCT = 70;
 
 function hm(d: Date): string {
   const p = (n: number) => String(n).padStart(2, "0");
@@ -36,12 +40,24 @@ export function DayBar({ start, end }: { start: string; end: string }) {
         ))}
       </div>
       <div className="daybar__ticks">
-        <span className="daybar__tick" style={{ left: `${left}%` }}>
-          {hm(s)}
-        </span>
-        <span className="daybar__tick daybar__tick--end" style={{ left: `${right}%` }}>
-          {hm(e)}
-        </span>
+        {right - left < CLOSE_PCT ? (
+          // Too close for two labels: one label for both, kept inside the bar.
+          <span
+            className={`daybar__tick${left > FLIP_PCT ? " daybar__tick--end" : ""}`}
+            style={{ left: `${left > FLIP_PCT ? right : left}%` }}
+          >
+            {hm(s)}–{hm(e)}
+          </span>
+        ) : (
+          <>
+            <span className="daybar__tick" style={{ left: `${left}%` }}>
+              {hm(s)}
+            </span>
+            <span className="daybar__tick daybar__tick--end" style={{ left: `${right}%` }}>
+              {hm(e)}
+            </span>
+          </>
+        )}
       </div>
     </div>
   );

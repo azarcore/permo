@@ -4,7 +4,7 @@
 // beside the answer for the selected room, and an accessible list of spaces.
 // When what is shown may not be current, every verdict is grey.
 
-import { Component, lazy, Suspense, useMemo, useState, type ReactNode } from "react";
+import { Component, lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 
 import { userMessage } from "../api/client";
@@ -35,6 +35,37 @@ import { readStoredView, ViewSwitch, type MapView } from "./ViewSwitch";
 const Scene3D = lazy(() => import("./Scene3D"));
 
 const ALL_LEVELS = "";
+
+/** The map's question: what the URL query holds (absent: the default). */
+interface Question {
+  work: string | null;
+  at: string | null;
+  until: string | null;
+}
+
+const questionKey = (site: string) => `permo.mapQuestion.${site}`;
+
+/** The question last asked on this site in this browser session, if any. */
+function readQuestion(site: string): Question | null {
+  try {
+    const raw = window.sessionStorage.getItem(questionKey(site));
+    if (raw === null) return null;
+    const v = JSON.parse(raw) as Partial<Question> | null;
+    const str = (x: unknown) => (typeof x === "string" && x !== "" ? x : null);
+    const q = { work: str(v?.work), at: str(v?.at), until: str(v?.until) };
+    return q.work === null && q.at === null && q.until === null ? null : q;
+  } catch {
+    return null;
+  }
+}
+
+function writeQuestion(site: string, q: Question) {
+  try {
+    window.sessionStorage.setItem(questionKey(site), JSON.stringify(q));
+  } catch {
+    // Not remembered; the question still applies to this visit.
+  }
+}
 
 /** "Level 3" -> "L3"; any other level name stays whole. */
 function levelTabText(name: string): string {
@@ -88,11 +119,38 @@ export function MapScreen() {
   const siteQuery = useSite(site);
   const phone = useMediaQuery(PHONE);
 
+  // Opened with no question in the URL: the last one asked on this site this
+  // session comes back (a "right now" question has no `at`, so it stays "right
+  // now"). It is put in the URL at once; until then it is read from here.
+  const [restored, setRestored] = useState<Question | null>(() =>
+    params.has("work") || params.has("at") || params.has("until") ? null : readQuestion(site),
+  );
+  useEffect(() => {
+    if (restored === null) return;
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (restored.work !== null) next.set("work", restored.work);
+        if (restored.at !== null) next.set("at", restored.at);
+        if (restored.until !== null) next.set("until", restored.until);
+        return next;
+      },
+      { replace: true },
+    );
+    setRestored(null);
+  }, [restored, setParams]);
+  const urlWork = params.get("work");
+  const urlAt = params.get("at");
+  const urlUntil = params.get("until");
+  useEffect(() => {
+    if (restored === null) writeQuestion(site, { work: urlWork, at: urlAt, until: urlUntil });
+  }, [site, restored, urlWork, urlAt, urlUntil]);
+
   const workTypes = useMemo(() => catalog.data?.work_types ?? [], [catalog.data]);
-  const wanted = params.get("work");
+  const wanted = urlWork ?? restored?.work ?? null;
   const workType = workTypes.find((w) => w.id === wanted)?.id ?? workTypes[0]?.id;
-  const time = params.get("at") ?? NOW;
-  const end = params.get("until") ?? undefined;
+  const time = urlAt ?? restored?.at ?? NOW;
+  const end = urlUntil ?? restored?.until ?? undefined;
   const verdictMap = useVerdictMap(site, workType, time, end);
   const verdictCurrent = useShownCurrent(
     keys.verdictMap(site, { workType: workType ?? "", start: time, end }),

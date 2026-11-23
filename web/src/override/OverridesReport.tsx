@@ -7,8 +7,15 @@
 import { useMemo } from "react";
 import { Link, useParams } from "react-router";
 
+import { Badge } from "@/components/ui/badge";
+import { Card } from "@/components/ui/card";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { cn } from "@/lib/utils";
+
 import { ApiError, userMessage } from "../api/client";
 import { useOverrides, type OverrideReportRow } from "../api/queries";
+import { ErrorNotice, Notice } from "../app/ErrorNotice";
+import { PageHeader } from "../app/PageHeader";
 import { paths } from "../app/paths";
 import { copy } from "../copy";
 import { ActorName } from "../people/ActorName";
@@ -30,80 +37,85 @@ export function OverridesReport() {
   const forbidden = overrides.error instanceof ApiError && overrides.error.status === 403;
 
   return (
-    <section className="screen overrides" aria-labelledby="overrides-title">
-      <h1 id="overrides-title">{copy.overrides.title}</h1>
+    <section className="grid gap-6" aria-labelledby="overrides-title">
+      <PageHeader
+        titleId="overrides-title"
+        eyebrow={site}
+        title={copy.overrides.title}
+        subtitle={overrides.isSuccess ? copy.overrides.intro : undefined}
+      />
 
-      {overrides.isPending && <p className="muted">{copy.overrides.loading}</p>}
-      {forbidden && <p className="notice">{copy.overrides.forbidden}</p>}
+      {overrides.isPending && <p className="text-sm text-muted-foreground">{copy.overrides.loading}</p>}
+      {forbidden && <Notice>{copy.overrides.forbidden}</Notice>}
       {overrides.isError && !forbidden && (
-        <div className="notice notice--error" role="alert">
-          <span className="notice__icon" aria-hidden="true">
-            !
-          </span>
-          <div>
-            <p>{userMessage(overrides.error)}</p>
-            <button type="button" className="button" onClick={() => void overrides.refetch()}>
-              {copy.errors.retry}
-            </button>
-          </div>
-        </div>
+        <ErrorNotice message={userMessage(overrides.error)} onRetry={() => void overrides.refetch()} />
       )}
 
       {overrides.isSuccess && (
-        <>
-          <p className="muted">{copy.overrides.intro}</p>
+        <Card className="gap-0 overflow-hidden rounded-xl py-0 shadow-xs">
           {rows.length === 0 ? (
-            <p className="muted">{copy.overrides.none}</p>
+            <p className="px-5 py-8 text-center text-sm text-muted-foreground">{copy.overrides.none}</p>
           ) : (
-            <div className="table-wrap">
-              <table className="table overrides__table" aria-label={copy.overrides.tableLabel}>
-                <thead>
-                  <tr>
-                    <th scope="col">{copy.overrides.colPermit}</th>
-                    <th scope="col">{copy.overrides.colBy}</th>
-                    <th scope="col">{copy.overrides.colReason}</th>
-                    <th scope="col">{copy.overrides.colCategory}</th>
-                    <th scope="col">{copy.overrides.colSignedAt}</th>
-                    <th scope="col">{copy.overrides.colExpires}</th>
-                    <th scope="col">{copy.overrides.colActive}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((r) => (
-                    <tr key={`${r.permit}-${r.signed_at}`} className={r.active ? "overrides__row--active" : undefined}>
-                      <td>
-                        <Link className="mono" to={paths.permit(site, r.permit)}>
-                          {r.permit}
-                        </Link>
-                      </td>
-                      <td>
-                        <ActorName id={r.by} />
-                      </td>
-                      <td className="overrides__reason">{r.reason}</td>
-                      <td>{r.category}</td>
-                      <td>
-                        <time dateTime={r.signed_at}>{whenShort(r.signed_at)}</time>
-                      </td>
-                      <td>
-                        <time dateTime={r.expires_at}>{whenShort(r.expires_at)}</time>
-                      </td>
-                      <td>
-                        {r.active ? (
-                          <span className="emergency-badge">
-                            <span aria-hidden="true">! </span>
-                            {copy.overrides.active}
-                          </span>
-                        ) : (
-                          copy.overrides.ended
-                        )}
-                      </td>
-                    </tr>
+            <Table aria-label={copy.overrides.tableLabel}>
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  {[
+                    copy.overrides.colPermit,
+                    copy.overrides.colBy,
+                    copy.overrides.colReason,
+                    copy.overrides.colCategory,
+                    copy.overrides.colSignedAt,
+                    copy.overrides.colExpires,
+                    copy.overrides.colActive,
+                  ].map((h, i) => (
+                    <TableHead key={h} scope="col" className={cn("h-10 text-xs text-muted-foreground", i === 0 && "pl-5")}>
+                      {h}
+                    </TableHead>
                   ))}
-                </tbody>
-              </table>
-            </div>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.map((r) => (
+                  // An override in effect: a red bar and the "In effect" badge
+                  // (the emergency override, with its word, never colour alone).
+                  <TableRow
+                    key={`${r.permit}-${r.signed_at}`}
+                    className={cn(r.active && "shadow-[inset_4px_0_0_var(--emergency)]")}
+                  >
+                    <TableCell className="py-3 pl-5 align-top">
+                      <Badge asChild variant="outline" className="font-mono font-semibold">
+                        <Link to={paths.permit(site, r.permit)}>{r.permit}</Link>
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="py-3 align-top">
+                      <ActorName id={r.by} />
+                    </TableCell>
+                    <TableCell className="min-w-56 py-3 align-top whitespace-normal [overflow-wrap:anywhere]">
+                      {r.reason}
+                    </TableCell>
+                    <TableCell className="py-3 align-top">{r.category}</TableCell>
+                    <TableCell className="py-3 align-top text-muted-foreground">
+                      <time dateTime={r.signed_at}>{whenShort(r.signed_at)}</time>
+                    </TableCell>
+                    <TableCell className="py-3 align-top text-muted-foreground">
+                      <time dateTime={r.expires_at}>{whenShort(r.expires_at)}</time>
+                    </TableCell>
+                    <TableCell className="py-3 pr-5 align-top">
+                      {r.active ? (
+                        <Badge className="border-transparent bg-emergency font-bold text-white">
+                          <span aria-hidden="true">!</span>
+                          {copy.overrides.active}
+                        </Badge>
+                      ) : (
+                        <span className="text-muted-foreground">{copy.overrides.ended}</span>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
           )}
-        </>
+        </Card>
       )}
     </section>
   );

@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { ICON_CLASSES, VERDICT_CLASSES } from "./verdict/Verdict";
 
 // Both stylesheets: index.css (Tailwind, shadcn/ui tokens, verdict tokens)
-// and theme.css (the screens not yet converted, plan sheets, 3D).
+// and theme.css (plan sheets and 3D only).
 const STYLESHEETS = ["index.css", "theme.css"];
 const css = STYLESHEETS.map((f) => readFileSync(resolve(__dirname, f), "utf8"))
   .join("\n")

@@ -1,9 +1,16 @@
 import { useState, type FormEvent } from "react";
 import { Navigate, useSearchParams } from "react-router";
 
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+
 import { useAuth } from "../api/auth";
 import { ApiError, userMessage } from "../api/client";
+import { Notice } from "../app/ErrorNotice";
 import { safeNext } from "../app/paths";
+import { BrandMark } from "../app/Sidebar";
 import { copy } from "../copy";
 
 function signInError(e: unknown): string {
@@ -48,57 +55,60 @@ export function SignIn() {
         ? copy.signIn.signedOut
         : null;
 
+  // A centred Card on the light grey page, outside the site shell.
   return (
-    <main className="page page--narrow signin" id="main">
-      <div className="sheet">
-      <header className="page__header">
-        <span className="brand">{copy.appName}</span>
-        <h1>{copy.signIn.title}</h1>
-        <p className="muted">{copy.signIn.intro}</p>
-      </header>
-      {noticeText !== null && error === null && (
-        <p className="notice" role="status">
-          {noticeText}
-        </p>
-      )}
-      {/* method="post": even without scripts the password never lands in the URL. */}
-      <form className="form" method="post" onSubmit={(e) => void onSubmit(e)}>
-        <label className="field">
-          <span>{copy.signIn.username}</span>
-          <input
-            name="username"
-            autoComplete="username"
-            autoCapitalize="none"
-            spellCheck={false}
-            required
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
-          />
-        </label>
-        <label className="field">
-          <span>{copy.signIn.password}</span>
-          <input
-            name="password"
-            type="password"
-            autoComplete="current-password"
-            required
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
-        </label>
-        {error !== null && (
-          <p className="notice notice--error" role="alert">
-            <span aria-hidden="true" className="notice__icon">
-              !
-            </span>
-            {error}
-          </p>
-        )}
-        <button type="submit" className="button button--primary" disabled={busy}>
-          {busy ? copy.signIn.submitting : copy.signIn.submit}
-        </button>
-      </form>
-      </div>
+    <main className="grid min-h-dvh place-items-center bg-canvas px-4 py-10" id="main">
+      <Card className="w-full max-w-sm gap-6 rounded-xl px-6 py-8 shadow-sm">
+        <header className="grid gap-4">
+          <span className="flex items-center gap-2.5">
+            <BrandMark />
+            <span className="text-[0.9375rem] font-semibold tracking-tight">{copy.appName}</span>
+          </span>
+          <div className="grid gap-1.5">
+            <h1 className="text-2xl leading-tight font-semibold tracking-tight">{copy.signIn.title}</h1>
+            <p className="text-sm text-muted-foreground">{copy.signIn.intro}</p>
+          </div>
+        </header>
+        {noticeText !== null && error === null && <Notice role="status">{noticeText}</Notice>}
+        {/* method="post": even without scripts the password never lands in the URL. */}
+        <form className="grid gap-4" method="post" onSubmit={(e) => void onSubmit(e)}>
+          <div className="grid gap-2">
+            <Label htmlFor="signin-username">{copy.signIn.username}</Label>
+            <Input
+              id="signin-username"
+              name="username"
+              autoComplete="username"
+              autoCapitalize="none"
+              spellCheck={false}
+              required
+              className="h-11"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+            />
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="signin-password">{copy.signIn.password}</Label>
+            <Input
+              id="signin-password"
+              name="password"
+              type="password"
+              autoComplete="current-password"
+              required
+              className="h-11"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+          </div>
+          {error !== null && (
+            <Notice tone="problem" role="alert">
+              {error}
+            </Notice>
+          )}
+          <Button type="submit" className="h-11 w-full" disabled={busy}>
+            {busy ? copy.signIn.submitting : copy.signIn.submit}
+          </Button>
+        </form>
+      </Card>
     </main>
   );
 }

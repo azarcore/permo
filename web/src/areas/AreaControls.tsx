@@ -11,14 +11,23 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+
 import { api, apiPath, userMessage } from "../api/client";
 import type { EventBody, Recorded, Shape } from "../api/events";
 import { keys } from "../api/keys";
 import { toRfc3339, useAreas, useModel, type AreaView } from "../api/queries";
 import { isSafetyManager, useSite } from "../api/sites";
+import { ErrorNotice, Notice } from "../app/ErrorNotice";
+import { PageHeader } from "../app/PageHeader";
 import { copy } from "../copy";
 import { Outcome } from "../outcome/Outcome";
 import { fromLocalInput, toLocalInput, whenShort } from "../permits/format";
+import { SECTION_TITLE } from "../permits/section";
 import { describeVolume, VolumePicker } from "../permits/VolumePicker";
 
 const MINUTE = 60_000;
@@ -150,166 +159,170 @@ function AreaPanel({ site }: { site: string }) {
   const formTitleId = `${id}-form`;
   const list = areas.data ?? [];
 
+  // areas__list, areas__confirm and areas__form stay as hooks (the e2e).
   return (
-    <section className="areas" aria-labelledby={titleId}>
-      <h1 id={titleId}>{copy.areas.title}</h1>
-      <p className="muted small">{copy.areas.intro}</p>
+    <section className="grid gap-6" aria-labelledby={titleId}>
+      <PageHeader titleId={titleId} eyebrow={site} title={copy.areas.title} subtitle={copy.areas.intro} />
 
-      {areas.isPending && <p className="muted">{copy.areas.loading}</p>}
-      {areas.isError && (
-        <div className="notice notice--error" role="alert">
-          <span className="notice__icon" aria-hidden="true">
-            !
-          </span>
-          <div>
-            <p>{userMessage(areas.error)}</p>
-            <button type="button" className="button" onClick={() => void areas.refetch()}>
-              {copy.errors.retry}
-            </button>
-          </div>
-        </div>
-      )}
-      {areas.isSuccess && list.length === 0 && <p className="muted">{copy.areas.none}</p>}
-      {list.length > 0 && (
-        <>
-          <ul className="areas__list" aria-labelledby={titleId}>
-            {list.map((a) => (
-              <li key={a.area} className="areas__item">
-                <div>
-                  <p className="areas__label">
-                    {a.label} <span className="muted small mono">{a.area}</span>
-                  </p>
-                  <p className="small">{describeVolume(a.volume, spaces)}</p>
-                  <p className="muted small">{windowText(a.window)}</p>
-                </div>
-                {confirming === a.area ? (
-                  <div
-                    className="areas__confirm"
-                    role="group"
-                    aria-labelledby={`${id}-confirm-${a.area}`}
-                    onKeyDown={(e) => onConfirmKey(e, a.area)}
-                  >
-                    <p id={`${id}-confirm-${a.area}`} className="areas__confirm-text">
-                      {copy.areas.reopenConfirm(a.label)}
+      {areas.isPending && <p className="text-sm text-muted-foreground">{copy.areas.loading}</p>}
+      {areas.isError && <ErrorNotice message={userMessage(areas.error)} onRetry={() => void areas.refetch()} />}
+
+      <div className="grid items-start gap-4 md:gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+        <Card className="gap-0 overflow-hidden rounded-xl py-0 shadow-xs">
+          {areas.isSuccess && list.length === 0 && (
+            <p className="px-5 py-8 text-center text-sm text-muted-foreground">{copy.areas.none}</p>
+          )}
+          {list.length > 0 && (
+            <ul className="areas__list divide-y" aria-labelledby={titleId}>
+              {list.map((a) => (
+                <li key={a.area} className="grid gap-3 px-5 py-4">
+                  <div className="grid gap-0.5">
+                    <p className="flex flex-wrap items-center gap-2 font-semibold">
+                      {a.label}{" "}
+                      <Badge variant="outline" className="font-mono font-semibold">
+                        {a.area}
+                      </Badge>
                     </p>
-                    <div className="permit-actions__buttons">
-                      <button type="button" className="button" autoFocus onClick={() => keepClosed(a.area)}>
-                        {copy.areas.keepClosed}
-                      </button>
-                      <button type="button" className="button" disabled={busy} onClick={() => reopen(a)}>
-                        {copy.areas.reopenShort}
-                      </button>
-                    </div>
+                    <p className="text-sm">{describeVolume(a.volume, spaces)}</p>
+                    <p className="text-xs text-muted-foreground">{windowText(a.window)}</p>
                   </div>
-                ) : (
-                  <button
-                    type="button"
-                    className="button"
-                    disabled={busy}
-                    aria-label={copy.areas.reopen(a.label)}
-                    ref={(el) => {
-                      if (el === null) reopenButtons.current.delete(a.area);
-                      else reopenButtons.current.set(a.area, el);
-                    }}
-                    onClick={() => setConfirming(a.area)}
-                  >
-                    {copy.areas.reopenShort}
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-
-      <form className="form areas__form" aria-labelledby={formTitleId} onSubmit={(e) => void close(e)} noValidate>
-        <h3 id={formTitleId}>{copy.areas.closeTitle}</h3>
-        <label className="field">
-          <span>{copy.areas.areaId}</span>
-          <input
-            value={area}
-            autoComplete="off"
-            aria-describedby={`${id}-id-hint`}
-            onChange={(e) => setArea(e.target.value)}
-          />
-        </label>
-        <p id={`${id}-id-hint`} className="muted small field__hint">
-          {copy.areas.areaIdHint}
-        </p>
-        <label className="field">
-          <span>{copy.areas.label}</span>
-          <input
-            value={label}
-            autoComplete="off"
-            aria-describedby={`${id}-label-hint`}
-            onChange={(e) => setLabel(e.target.value)}
-          />
-        </label>
-        <p id={`${id}-label-hint`} className="muted small field__hint">
-          {copy.areas.labelHint}
-        </p>
-
-        <VolumePicker key={formKey} site={site} onChange={setVolume} />
-
-        <div className="create-permit__window">
-          <label className="field">
-            <span>{copy.areas.start}</span>
-            <input
-              type="datetime-local"
-              value={start ?? toLocalInput(Math.floor(Date.now() / MINUTE) * MINUTE)}
-              aria-describedby={`${id}-start-hint`}
-              onChange={(e) => setStart(e.target.value)}
-            />
-          </label>
-          <label className="field">
-            <span>{copy.areas.end}</span>
-            <input
-              type="datetime-local"
-              value={end}
-              min={start ?? undefined}
-              aria-describedby={`${id}-end-hint`}
-              onChange={(e) => setEnd(e.target.value)}
-            />
-          </label>
-        </div>
-        <p id={`${id}-start-hint`} className="muted small field__hint">
-          {copy.areas.startHint}
-        </p>
-        <p id={`${id}-end-hint`} className="muted small field__hint">
-          {copy.areas.endHint}
-        </p>
-
-        {errors.length > 0 && (
-          <div className="notice notice--error" role="alert">
-            <span className="notice__icon" aria-hidden="true">
-              !
-            </span>
-            <ul className="create-permit__errors">
-              {errors.map((m) => (
-                <li key={m}>{m}</li>
+                  {confirming === a.area ? (
+                    <div
+                      className="areas__confirm grid gap-3 rounded-lg border border-l-4 border-l-foreground bg-muted/40 p-3"
+                      role="group"
+                      aria-labelledby={`${id}-confirm-${a.area}`}
+                      onKeyDown={(e) => onConfirmKey(e, a.area)}
+                    >
+                      <p id={`${id}-confirm-${a.area}`} className="text-sm font-semibold">
+                        {copy.areas.reopenConfirm(a.label)}
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <Button type="button" autoFocus onClick={() => keepClosed(a.area)}>
+                          {copy.areas.keepClosed}
+                        </Button>
+                        <Button type="button" variant="outline" disabled={busy} onClick={() => reopen(a)}>
+                          {copy.areas.reopenShort}
+                        </Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="w-fit"
+                      disabled={busy}
+                      aria-label={copy.areas.reopen(a.label)}
+                      ref={(el) => {
+                        if (el === null) reopenButtons.current.delete(a.area);
+                        else reopenButtons.current.set(a.area, el);
+                      }}
+                      onClick={() => setConfirming(a.area)}
+                    >
+                      {copy.areas.reopenShort}
+                    </Button>
+                  )}
+                </li>
               ))}
             </ul>
-          </div>
-        )}
+          )}
+        </Card>
 
-        <div>
-          <button type="submit" className="button button--primary" disabled={busy}>
-            {busy ? copy.areas.submitting : copy.areas.submit}
-          </button>
-        </div>
-      </form>
+        <Card className="gap-0 rounded-xl p-5 shadow-xs">
+          <form className="areas__form grid gap-5" aria-labelledby={formTitleId} onSubmit={(e) => void close(e)} noValidate>
+            <h2 id={formTitleId} className={SECTION_TITLE}>
+              {copy.areas.closeTitle}
+            </h2>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="grid content-start gap-2">
+                <Label htmlFor={`${id}-id`}>{copy.areas.areaId}</Label>
+                <Input
+                  id={`${id}-id`}
+                  value={area}
+                  autoComplete="off"
+                  className="font-mono"
+                  aria-describedby={`${id}-id-hint`}
+                  onChange={(e) => setArea(e.target.value)}
+                />
+                <p id={`${id}-id-hint`} className="text-xs text-muted-foreground">
+                  {copy.areas.areaIdHint}
+                </p>
+              </div>
+              <div className="grid content-start gap-2">
+                <Label htmlFor={`${id}-label`}>{copy.areas.label}</Label>
+                <Input
+                  id={`${id}-label`}
+                  value={label}
+                  autoComplete="off"
+                  aria-describedby={`${id}-label-hint`}
+                  onChange={(e) => setLabel(e.target.value)}
+                />
+                <p id={`${id}-label-hint`} className="text-xs text-muted-foreground">
+                  {copy.areas.labelHint}
+                </p>
+              </div>
+            </div>
+
+            <VolumePicker key={formKey} site={site} onChange={setVolume} />
+
+            <div className="grid gap-4 sm:grid-cols-2">
+                <div className="grid content-start gap-2">
+                  <Label htmlFor={`${id}-start`}>{copy.areas.start}</Label>
+                  <Input
+                    id={`${id}-start`}
+                    type="datetime-local"
+                    value={start ?? toLocalInput(Math.floor(Date.now() / MINUTE) * MINUTE)}
+                    aria-describedby={`${id}-start-hint`}
+                    onChange={(e) => setStart(e.target.value)}
+                  />
+                  <p id={`${id}-start-hint`} className="text-xs text-muted-foreground">
+                    {copy.areas.startHint}
+                  </p>
+                </div>
+                <div className="grid content-start gap-2">
+                  <Label htmlFor={`${id}-end`}>{copy.areas.end}</Label>
+                  <Input
+                    id={`${id}-end`}
+                    type="datetime-local"
+                    value={end}
+                    min={start ?? undefined}
+                    aria-describedby={`${id}-end-hint`}
+                    onChange={(e) => setEnd(e.target.value)}
+                  />
+                  <p id={`${id}-end-hint`} className="text-xs text-muted-foreground">
+                    {copy.areas.endHint}
+                  </p>
+                </div>
+            </div>
+
+            {errors.length > 0 && (
+              // Input problems: weight and a bar, not a safety colour.
+              <Notice tone="problem" role="alert">
+                <ul className="grid list-disc gap-1 pl-4">
+                  {errors.map((m) => (
+                    <li key={m}>{m}</li>
+                  ))}
+                </ul>
+              </Notice>
+            )}
+
+            <div>
+              <Button type="submit" disabled={busy}>
+                {busy ? copy.areas.submitting : copy.areas.submit}
+              </Button>
+            </div>
+          </form>
+        </Card>
+      </div>
 
       {failure !== null && (
-        <div className="notice notice--error" role="alert">
-          <span className="notice__icon" aria-hidden="true">
-            !
-          </span>
+        <Notice tone="problem" role="alert">
           <p>{failure}</p>
-        </div>
+        </Notice>
       )}
       {last !== null && (
         <div className="areas__last" aria-live="polite">
-          <h3 className="visually-hidden">{copy.areas.lastOutcome}</h3>
+          <h3 className="sr-only">{copy.areas.lastOutcome}</h3>
           <Outcome event={last} />
         </div>
       )}

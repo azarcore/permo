@@ -4,6 +4,8 @@
 
 import { useEffect, useId, useRef } from "react";
 
+import { cn } from "@/lib/utils";
+
 import type { EventBody, Outcome as OutcomeValue } from "../api/events";
 import { copy } from "../copy";
 import { Verdict } from "../verdict/Verdict";
@@ -46,23 +48,48 @@ export function Outcome({
     if (autoFocus) titleRef.current?.focus();
   }, [autoFocus]);
 
+  // outcome / outcome--done / outcome--refused stay as hooks. A refusal is
+  // the server's word in ink with a bar, never a safety colour (a blocked
+  // check shows its verdict badge, which carries the colour).
   return (
-    <section className={`outcome outcome--${refused ? "refused" : "done"}`} aria-labelledby={titleId}>
-      <h3 id={titleId} ref={titleRef} tabIndex={-1} className="outcome__title">
-        <span aria-hidden="true" className="outcome__icon">
+    <section
+      className={cn(
+        `outcome outcome--${refused ? "refused" : "done"}`,
+        "grid gap-2 rounded-lg border bg-card px-4 py-3",
+        refused && "border-l-4 border-l-foreground",
+      )}
+      aria-labelledby={titleId}
+    >
+      <h3
+        id={titleId}
+        ref={titleRef}
+        tabIndex={-1}
+        className="flex items-start gap-2 text-base leading-snug font-semibold outline-none"
+      >
+        <span
+          aria-hidden="true"
+          className={cn(
+            "mt-px grid size-5 shrink-0 place-items-center rounded-full text-xs font-bold",
+            refused ? "bg-foreground text-background" : "border-[1.5px] border-foreground text-foreground",
+          )}
+        >
           {refused ? "!" : "✓"}
         </span>
         {title}
       </h3>
-      {showVerdict && <Verdict value={decision.verdict} current />}
+      {showVerdict && (
+        <div>
+          <Verdict value={decision.verdict} current />
+        </div>
+      )}
       {details.length > 0 && (
-        <ul className="outcome__details">
+        <ul className="grid list-disc gap-1 pl-5 text-sm">
           {details.map((d, i) => (
             <li key={i}>{d}</li>
           ))}
         </ul>
       )}
-      {refused && <p className="muted small">{copy.outcome.recorded}</p>}
+      {refused && <p className="text-xs text-muted-foreground">{copy.outcome.recorded}</p>}
     </section>
   );
 }

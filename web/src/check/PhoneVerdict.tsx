@@ -3,7 +3,11 @@
 // Display only: the verdict is the server's; when the answer may not be
 // current the block is grey and says so (unknown is never green).
 
+import { ChevronRightIcon } from "lucide-react";
 import { Link, useParams } from "react-router";
+
+import { Badge } from "@/components/ui/badge";
+import { cn } from "@/lib/utils";
 
 import type { Decision } from "../api/events";
 import type { SpaceView } from "../api/queries";
@@ -14,6 +18,17 @@ import { whenShort } from "../permits/format";
 import { shownVerdict, type VerdictShown } from "../verdict/Verdict";
 
 const PERMIT_REF = "permit:";
+
+/**
+ * The full-width verdict block: white on the verdict colour; not current is
+ * ink on grey with a dotted outline (never white on grey, never green).
+ */
+const BLOCK_CLASSES: Record<VerdictShown, string> = {
+  green: "bg-verdict-ok text-white",
+  conditional: "bg-verdict-ctl text-white",
+  red: "bg-verdict-no text-white",
+  unknown: "bg-verdict-unk-bg text-foreground outline-2 -outline-offset-2 outline-verdict-unk outline-dotted",
+};
 
 function sentence(shown: VerdictShown, work: string): string {
   switch (shown) {
@@ -63,53 +78,66 @@ export function PhoneVerdict({
   }
   const headingId = `phone-${space.id}`;
 
+  // phone-answer, phone-verdict, phone-verdict--<shown>, phone-verdict__word
+  // and phone-answer__details stay as hooks (unit and e2e tests).
   return (
-    <section className="phone-answer" aria-labelledby={headingId}>
-      <p className="phone-answer__where">
-        {copy.phone.checking}
-      </p>
-      {levelName !== null && <p className="phone-answer__level muted small">{levelName}</p>}
-      <h2 id={headingId} className="phone-answer__room">
+    // A section (the e2e finds section.phone-answer) with the Card's look.
+    <section
+      className="phone-answer flex flex-col rounded-xl border bg-card px-5 py-5 text-card-foreground shadow-xs"
+      aria-labelledby={headingId}
+    >
+      <p className="text-sm text-muted-foreground">{copy.phone.checking}</p>
+      {levelName !== null && <p className="text-xs text-muted-foreground">{levelName}</p>}
+      <h2 id={headingId} className="text-xl leading-tight font-semibold tracking-tight [overflow-wrap:anywhere]">
         {space.name}
       </h2>
       {/* Only the verdict is announced when it changes, not every refetch. */}
-      <div className={`phone-verdict phone-verdict--${shown}`} aria-live="polite" aria-atomic="true">
-        <p className="phone-verdict__word">{copy.phone.word[shown]}</p>
-        <p className="phone-verdict__what">{sentence(shown, workTypeName)}</p>
-        {shown === "unknown" && greyReason !== null && (
-          <p className="phone-verdict__why">{greyReason}</p>
+      <div
+        className={cn(
+          `phone-verdict phone-verdict--${shown}`,
+          "mt-4 mb-2 grid gap-2 rounded-xl px-4 py-6 [overflow-wrap:anywhere]",
+          BLOCK_CLASSES[shown],
         )}
+        aria-live="polite"
+        aria-atomic="true"
+      >
+        <p className="phone-verdict__word text-[56px] leading-none font-extrabold tracking-tight">
+          {copy.phone.word[shown]}
+        </p>
+        <p className="text-lg">{sentence(shown, workTypeName)}</p>
+        {shown === "unknown" && greyReason !== null && <p className="font-semibold">{greyReason}</p>}
       </div>
       {shown !== "unknown" && (
-        <p className="phone-answer__first">{first === undefined ? copy.phone.noReasons : first.text}</p>
+        <p className="my-3 text-[1.0625rem]">{first === undefined ? copy.phone.noReasons : first.text}</p>
       )}
       {decision.controls.length > 0 && shown !== "unknown" && (
         <>
-          <h3 className="phone-answer__h">{copy.phone.controls}</h3>
-          <ul className="phone-answer__controls">
+          <h3 className="mt-3 mb-1 text-[0.9375rem] font-semibold">{copy.phone.controls}</h3>
+          <ul className="list-disc pl-5">
             {decision.controls.map((c, i) => (
               <li key={`${c.kind}-${i}`}>{c.kind.replace(/-/g, " ")}</li>
             ))}
           </ul>
         </>
       )}
-      <details className="phone-answer__details">
-        <summary>{copy.phone.why}</summary>
+      <details className="phone-answer__details group my-3 border-t pt-1">
+        <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1.5 font-semibold text-primary [&::-webkit-details-marker]:hidden">
+          <ChevronRightIcon aria-hidden="true" className="size-4 transition-transform group-open:rotate-90" />
+          {copy.phone.why}
+        </summary>
         {lines.length === 0 ? (
-          <p className="muted">{copy.phone.noReasons}</p>
+          <p className="text-sm text-muted-foreground">{copy.phone.noReasons}</p>
         ) : (
-          <ul>
+          <ul className="grid gap-3">
             {lines.map((l, i) => (
               <li key={`${l.text}-${i}`}>
-                {!l.reasons.some((r) => r.message === l.text) && (
-                  <p className="phone-answer__line">{l.text}</p>
-                )}
-                <ul>
+                {!l.reasons.some((r) => r.message === l.text) && <p className="font-semibold">{l.text}</p>}
+                <ul className="mt-1 grid gap-2 border-l-2 pl-3">
                   {l.reasons.map((r, j) => (
                     <li key={`${r.code}-${j}`}>
-                      <p>{r.message}</p>
-                      <p className="muted small">
-                        {copy.phone.source}: <span className="mono">{r.source}</span>
+                      <p className="text-sm">{r.message}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {copy.phone.source}: <span className="font-mono">{r.source}</span>
                       </p>
                     </li>
                   ))}
@@ -120,17 +148,18 @@ export function PhoneVerdict({
         )}
         {permitIds.length > 0 && (
           <>
-            <h3 className="phone-answer__h">{copy.phone.permits}</h3>
-            <ul className="phone-answer__permits">
+            <h3 className="mt-4 mb-1 text-[0.9375rem] font-semibold">{copy.phone.permits}</h3>
+            <ul className="grid">
               {permitIds.map((id) => {
                 const p = phrases.permits.get(id);
                 const work = p === undefined ? undefined : (phrases.workTypes.get(p.work_type) ?? localName(p.work_type));
                 return (
-                  <li key={id}>
-                    <Link className="mono" to={paths.permit(site, id)}>
-                      {id}
-                    </Link>
-                    {work !== undefined && <span> {work}</span>}
+                  // A permit link is a control: at least 44 px tall.
+                  <li key={id} className="flex min-h-11 items-center gap-2">
+                    <Badge asChild variant="outline" className="h-8 px-2.5 font-mono font-semibold">
+                      <Link to={paths.permit(site, id)}>{id}</Link>
+                    </Badge>
+                    {work !== undefined && <span className="text-sm">{work}</span>}
                   </li>
                 );
               })}
@@ -138,8 +167,8 @@ export function PhoneVerdict({
           </>
         )}
       </details>
-      <p className="muted small">{copy.answer.answeredBy(whenShort(recordedAt))}</p>
-      <p className="muted small">{copy.check.recorded}</p>
+      <p className="text-xs text-muted-foreground">{copy.answer.answeredBy(whenShort(recordedAt))}</p>
+      <p className="text-xs text-muted-foreground">{copy.check.recorded}</p>
     </section>
   );
 }

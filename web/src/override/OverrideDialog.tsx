@@ -9,10 +9,24 @@
 // (a failed refresh): an emergency path is not blocked by the client's
 // staleness — it says so, and the server decides.
 
-import * as Dialog from "@radix-ui/react-dialog";
 import { useQueryClient } from "@tanstack/react-query";
 import { useId, useRef, useState, type FormEvent } from "react";
 import { useParams } from "react-router";
+
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
 
 import { api, apiPath } from "../api/client";
 import type { EventBody, Recorded } from "../api/events";
@@ -21,7 +35,18 @@ import { useCatalog, usePermit, type PermitView } from "../api/queries";
 import { copy } from "../copy";
 import type { ExplainContext } from "../outcome/explain";
 import { Outcome } from "../outcome/Outcome";
+import { Notice } from "../app/ErrorNotice";
 import { useSignedAction } from "../sign/useSignedAction";
+import { DIALOG_ACTIONS, DIALOG_CONTENT } from "../sign/dialogStyles";
+
+/**
+ * The emergency look: red with the "!" and the word "emergency" (never
+ * colour alone), the one non-verdict use of a safety colour.
+ */
+const EMERGENCY_BUTTON = "border-2 border-emergency bg-emergency font-bold tracking-wide text-white hover:bg-emergency/90";
+
+/** An input problem under its field: weight and a bar, not a safety colour. */
+const FIELD_ERROR = "border-l-4 border-foreground pl-2 text-sm font-semibold";
 
 /** The longest reason the server accepts, in characters. */
 export const MAX_REASON_CHARS = 500;
@@ -132,15 +157,16 @@ export function OverrideAction({ permit }: { permit: PermitView }) {
   const problemCount = Object.keys(problems).length;
   const fieldError = (name: keyof Problems) =>
     problems[name] === undefined ? null : (
-      <p id={err(name)} className="small field__error">
+      <p id={err(name)} className={FIELD_ERROR}>
         {problems[name]}
       </p>
     );
   const used = chars(fields.reason.trim());
+  const field = (name: string) => `${id}-${name}`;
 
   return (
-    <div className="override-action">
-      <Dialog.Root
+    <div className="grid gap-2">
+      <Dialog
         open={open}
         onOpenChange={(next) => {
           setOpen(next);
@@ -148,126 +174,136 @@ export function OverrideAction({ permit }: { permit: PermitView }) {
         }}
       >
         {permit.can_override && (
-          <Dialog.Trigger asChild>
-            <button type="button" className="button button--emergency">
-              <span aria-hidden="true" className="button__icon">
+          <DialogTrigger asChild>
+            <Button type="button" size="lg" className={cn(EMERGENCY_BUTTON, "w-full")}>
+              <span
+                aria-hidden="true"
+                className="grid size-5 place-items-center rounded-full border-2 border-current text-xs font-extrabold"
+              >
                 !
               </span>
               {copy.override.button}
-            </button>
-          </Dialog.Trigger>
+            </Button>
+          </DialogTrigger>
         )}
-        {permit.can_override && stale && <p className="notice small">{copy.override.outOfDate}</p>}
-        <Dialog.Portal>
-          <Dialog.Overlay className="sign-dialog__overlay" />
-          <Dialog.Content
-            className="sign-dialog override-dialog"
-            onPointerDownOutside={(e) => e.preventDefault()}
-            onInteractOutside={(e) => e.preventDefault()}
-          >
-            <Dialog.Title className="sign-dialog__title override-dialog__title">
-              <span aria-hidden="true" className="override-dialog__icon">
+        {permit.can_override && stale && <Notice className="text-xs">{copy.override.outOfDate}</Notice>}
+        <DialogContent
+          showCloseButton={false}
+          className={cn(DIALOG_CONTENT, "border-2 border-t-[10px] border-emergency")}
+          onPointerDownOutside={(e) => e.preventDefault()}
+          onInteractOutside={(e) => e.preventDefault()}
+        >
+          <div className="grid gap-2">
+            <DialogTitle className="flex items-center gap-2 text-lg tracking-wide text-emergency uppercase">
+              <span
+                aria-hidden="true"
+                className="grid size-7 shrink-0 place-items-center rounded-full bg-emergency text-sm font-extrabold text-white"
+              >
                 !
               </span>
               {copy.override.title}
-            </Dialog.Title>
-            <Dialog.Description className="override-dialog__intro">{copy.override.intro}</Dialog.Description>
+            </DialogTitle>
+            <DialogDescription className="font-semibold text-foreground">{copy.override.intro}</DialogDescription>
+          </div>
 
-            {catalog.isSuccess && rules === null ? (
-              <>
-                <p className="notice">{copy.override.noRules}</p>
-                <div className="sign-dialog__actions">
-                  <Dialog.Close asChild>
-                    <button type="button" className="button">
-                      {copy.override.cancel}
-                    </button>
-                  </Dialog.Close>
-                </div>
-              </>
-            ) : (
-              <form className="form" onSubmit={(e) => void submit(e)} noValidate>
-                <label className="field">
-                  <span>{copy.override.reason}</span>
-                  <textarea
-                    ref={reasonRef}
-                    value={fields.reason}
-                    rows={3}
-                    autoComplete="off"
-                    aria-invalid={problems.reason !== undefined || undefined}
-                    aria-describedby={describedBy("reason", true)}
-                    onChange={(e) => set({ reason: e.target.value })}
-                  />
-                </label>
-                <p id={hint("reason")} className="muted small field__hint">
+          {catalog.isSuccess && rules === null ? (
+            <>
+              <Notice>{copy.override.noRules}</Notice>
+              <div className={DIALOG_ACTIONS}>
+                <DialogClose asChild>
+                  <Button type="button" variant="outline">
+                    {copy.override.cancel}
+                  </Button>
+                </DialogClose>
+              </div>
+            </>
+          ) : (
+            <form className="grid gap-4" onSubmit={(e) => void submit(e)} noValidate>
+              <div className="grid gap-2">
+                <Label htmlFor={field("reason")}>{copy.override.reason}</Label>
+                <Textarea
+                  id={field("reason")}
+                  ref={reasonRef}
+                  value={fields.reason}
+                  rows={3}
+                  autoComplete="off"
+                  aria-invalid={problems.reason !== undefined || undefined}
+                  aria-describedby={describedBy("reason", true)}
+                  onChange={(e) => set({ reason: e.target.value })}
+                />
+                <p id={hint("reason")} className="text-xs text-muted-foreground">
                   {copy.override.reasonHint(MAX_REASON_CHARS)} {copy.override.reasonCount(used, MAX_REASON_CHARS)}
                 </p>
                 {fieldError("reason")}
+              </div>
 
-                <label className="field">
-                  <span>{copy.override.category}</span>
-                  <select
-                    ref={categoryRef}
-                    value={fields.category}
-                    aria-invalid={problems.category !== undefined || undefined}
-                    aria-describedby={problems.category !== undefined ? err("category") : undefined}
-                    onChange={(e) => set({ category: e.target.value })}
-                  >
-                    <option value="">{copy.override.chooseCategory}</option>
-                    {(rules?.categories ?? []).map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+              <div className="grid gap-2">
+                <Label htmlFor={field("category")}>{copy.override.category}</Label>
+                <NativeSelect
+                  id={field("category")}
+                  ref={categoryRef}
+                  value={fields.category}
+                  aria-invalid={problems.category !== undefined || undefined}
+                  aria-describedby={problems.category !== undefined ? err("category") : undefined}
+                  onChange={(e) => set({ category: e.target.value })}
+                >
+                  <option value="">{copy.override.chooseCategory}</option>
+                  {(rules?.categories ?? []).map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </NativeSelect>
                 {fieldError("category")}
+              </div>
 
-                <label className="field">
-                  <span>{copy.override.duration}</span>
-                  <input
-                    ref={durationRef}
-                    type="number"
-                    inputMode="numeric"
-                    min={1}
-                    max={rules?.max_minutes}
-                    step={1}
-                    value={fields.duration}
-                    aria-invalid={problems.duration !== undefined || undefined}
-                    aria-describedby={describedBy("duration", rules !== null)}
-                    onChange={(e) => set({ duration: e.target.value })}
-                  />
-                </label>
+              <div className="grid gap-2">
+                <Label htmlFor={field("duration")}>{copy.override.duration}</Label>
+                <Input
+                  id={field("duration")}
+                  ref={durationRef}
+                  type="number"
+                  inputMode="numeric"
+                  min={1}
+                  max={rules?.max_minutes}
+                  step={1}
+                  className="max-w-40"
+                  value={fields.duration}
+                  aria-invalid={problems.duration !== undefined || undefined}
+                  aria-describedby={describedBy("duration", rules !== null)}
+                  onChange={(e) => set({ duration: e.target.value })}
+                />
                 {rules !== null && (
-                  <p id={hint("duration")} className="muted small field__hint">
+                  <p id={hint("duration")} className="text-xs text-muted-foreground">
                     {copy.override.durationHint(rules.max_minutes)}
                   </p>
                 )}
                 {fieldError("duration")}
+              </div>
 
-                {problemCount > 0 && (
-                  <p className="small field__error" role="alert">
-                    {copy.override.fixErrors}
-                  </p>
-                )}
-                <div className="sign-dialog__actions">
-                  <button type="submit" className="button button--emergency" disabled={rules === null}>
-                    {copy.override.continueToSign}
-                  </button>
-                  <Dialog.Close asChild>
-                    <button type="button" className="button button--quiet">
-                      {copy.override.cancel}
-                    </button>
-                  </Dialog.Close>
-                </div>
-              </form>
-            )}
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
+              {problemCount > 0 && (
+                <Notice tone="problem" role="alert">
+                  {copy.override.fixErrors}
+                </Notice>
+              )}
+              <div className={DIALOG_ACTIONS}>
+                <Button type="submit" className={EMERGENCY_BUTTON} disabled={rules === null}>
+                  {copy.override.continueToSign}
+                </Button>
+                <DialogClose asChild>
+                  <Button type="button" variant="ghost">
+                    {copy.override.cancel}
+                  </Button>
+                </DialogClose>
+              </div>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
 
       {last !== null && (
         <div className="override-action__last" aria-live="polite">
-          <h3 className="visually-hidden">{copy.override.lastOutcome}</h3>
+          <h3 className="sr-only">{copy.override.lastOutcome}</h3>
           <Outcome event={last.event} context={last.context} />
         </div>
       )}

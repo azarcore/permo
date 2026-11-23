@@ -9,10 +9,10 @@
  * only in an allow-listed set of files, and theme.test.ts checks the
  * stylesheets. Grey (--unk, --unk-bg) means "not current", never green.
  *
- * theme.css holds the rules of the screens not yet converted, the plan
- * sheets and the 3D palette. It is imported into the "legacy" layer, after
- * Tailwind's base (preflight) and before its components and utilities, so
- * old screens keep their look and utilities on converted ones still win.
+ * theme.css holds only what Tailwind can't express: the plan sheets (SVG)
+ * and the 3D view. It is imported into the "legacy" layer, after Tailwind's
+ * base (preflight) and before its components and utilities, so utilities
+ * still win.
  * No external URLs (strict CSP): fonts are bundled by @fontsource.
  */
 

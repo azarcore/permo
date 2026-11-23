@@ -6,8 +6,14 @@
 // model and catalog come from the client cache when they are there.
 
 import { useMutation } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { ChevronRightIcon, SearchIcon } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
 import { useParams, useSearchParams } from "react-router";
+
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 
 import { api, apiPath, userMessage } from "../api/client";
 import { isEventOf, type Decision, type Recorded } from "../api/events";
@@ -20,7 +26,8 @@ import {
   type SpaceView,
   type WorkTypeView,
 } from "../api/queries";
-import { ErrorNotice } from "../app/ErrorNotice";
+import { ErrorNotice, Notice } from "../app/ErrorNotice";
+import { PageHeader } from "../app/PageHeader";
 import { copy, localName } from "../copy";
 import { useLive, type Live } from "../live/LiveProvider";
 import { groupByLevel, levelOf } from "../map/SpaceList";
@@ -71,6 +78,13 @@ function greyReason(result: CheckResult, live: Live): string | null {
   if (awaitingReplay(result, live)) return copy.check.catchingUp;
   return null;
 }
+
+/** Each step's heading (focused when the step opens). */
+const STEP_HEADING = "text-lg leading-tight font-semibold tracking-tight outline-none";
+
+/** A space or work type to pick: a full-width row, 48 px or taller. */
+const OPTION =
+  "flex min-h-12 w-full items-center justify-between gap-3 px-4 py-3 text-left text-[0.9375rem] font-medium outline-none hover:bg-muted/60 focus-visible:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset";
 
 /** A 201 that is not a recorded check (never expected from the server). */
 class UnexpectedAnswer extends Error {}
@@ -170,14 +184,18 @@ export function CheckHere() {
 
   const otherWork = () => setPicked(null);
 
+  // Presentation only: which step shows, and when the answer is grey, is
+  // decided above (and by greyReason), unchanged.
   return (
-    <section className="screen check-here" aria-labelledby="check-title">
-      <header>
-        <h1 id="check-title">{copy.check.title}</h1>
-        {step === "space" && <p className="muted">{copy.check.intro}</p>}
-      </header>
+    <section className="mx-auto grid w-full max-w-xl gap-6" aria-labelledby="check-title">
+      <PageHeader
+        titleId="check-title"
+        eyebrow={site}
+        title={copy.check.title}
+        subtitle={step === "space" ? copy.check.intro : undefined}
+      />
 
-      {(model.isPending || catalog.isPending) && <p className="muted">{copy.check.loading}</p>}
+      {(model.isPending || catalog.isPending) && <p className="text-sm text-muted-foreground">{copy.check.loading}</p>}
       {model.isError && (
         <ErrorNotice message={userMessage(model.error)} onRetry={() => void model.refetch()} />
       )}
@@ -192,40 +210,43 @@ export function CheckHere() {
           )}
 
           {step === "work" && space !== undefined && (
-            <div className="check-here__step">
-              <p className="check-here__chosen">
-                <span className="muted">{copy.check.space}: </span>
-                <strong>{space.name}</strong>{" "}
-                <button type="button" className="button button--quiet" onClick={() => pickSpace(null)}>
+            <div className="grid gap-3">
+              <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+                <span className="text-muted-foreground">{copy.check.space}: </span>
+                <strong className="font-semibold">{space.name}</strong>{" "}
+                <Button type="button" variant="link" size="sm" className="h-auto px-1" onClick={() => pickSpace(null)}>
                   {copy.check.changeSpace}
-                </button>
+                </Button>
               </p>
-              <h2 ref={headingRef} tabIndex={-1} className="check-here__heading">
+              <h2 ref={headingRef} tabIndex={-1} className={STEP_HEADING}>
                 {copy.check.pickWork}
               </h2>
               {workTypes.length === 0 ? (
-                <p className="notice">{copy.check.noWorkTypes}</p>
+                <Notice>{copy.check.noWorkTypes}</Notice>
               ) : (
-                <ul className="check-here__options">
-                  {workTypes.map((w) => (
-                    <li key={w.id}>
-                      <button type="button" className="check-here__option" onClick={() => run(space, w)}>
-                        {workName(w)}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+                <Card className="gap-0 overflow-hidden rounded-xl py-0 shadow-xs">
+                  <ul className="divide-y">
+                    {workTypes.map((w) => (
+                      <li key={w.id}>
+                        <button type="button" className={OPTION} onClick={() => run(space, w)}>
+                          {workName(w)}
+                          <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </Card>
               )}
             </div>
           )}
 
           {step === "result" && space !== undefined && workType !== undefined && (
-            <div className="check-here__step">
-              <h2 ref={headingRef} tabIndex={-1} className="check-here__heading">
+            <div className="grid gap-3">
+              <h2 ref={headingRef} tabIndex={-1} className={STEP_HEADING}>
                 {copy.check.forWork(workName(workType))}
               </h2>
               {check.isPending && (
-                <p className="check-here__pending" role="status">
+                <p className="text-sm font-semibold" role="status">
                   {copy.check.checking}
                 </p>
               )}
@@ -249,18 +270,14 @@ export function CheckHere() {
                   live={live}
                 />
               )}
-              <div className="check-here__actions">
-                <button
-                  type="button"
-                  className="button button--primary"
-                  disabled={check.isPending}
-                  onClick={() => run(space, workType)}
-                >
+              {/* Full-width, 48 px buttons: phone targets. */}
+              <div className="grid gap-2 sm:grid-cols-2">
+                <Button type="button" className="h-12" disabled={check.isPending} onClick={() => run(space, workType)}>
                   {copy.check.again}
-                </button>
-                <button type="button" className="button" onClick={otherWork}>
+                </Button>
+                <Button type="button" variant="outline" className="h-12" onClick={otherWork}>
                   {copy.check.otherWork}
-                </button>
+                </Button>
               </div>
             </div>
           )}
@@ -309,6 +326,7 @@ function SpaceStep({
   headingRef: RefObject<HTMLHeadingElement | null>;
   onPick(id: string): void;
 }) {
+  const searchId = useId();
   const [query, setQuery] = useState("");
   const all = useMemo(() => groupByLevel(spaces), [spaces]);
   const groups = all
@@ -316,45 +334,63 @@ function SpaceStep({
     .filter((g) => g.spaces.length > 0);
 
   return (
-    <div className="check-here__step">
-      <h2 ref={headingRef} tabIndex={-1} className="check-here__heading">
+    <div className="grid gap-3">
+      <h2 ref={headingRef} tabIndex={-1} className={STEP_HEADING}>
         {copy.check.pickSpace}
       </h2>
       {spaces.length === 0 ? (
-        <p className="notice">{copy.check.noSpaces}</p>
+        <Notice>{copy.check.noSpaces}</Notice>
       ) : (
         <>
-          <label className="field check-here__search">
-            <span>{copy.check.search}</span>
-            <input
-              type="search"
-              value={query}
-              autoComplete="off"
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </label>
+          <div className="grid gap-2">
+            <Label htmlFor={searchId}>{copy.check.search}</Label>
+            <div className="relative">
+              <SearchIcon
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+              />
+              <Input
+                id={searchId}
+                type="search"
+                value={query}
+                autoComplete="off"
+                className="h-11 bg-background pl-9"
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+          </div>
           {groups.length === 0 ? (
-            <p className="muted" role="status">
+            <p className="text-sm text-muted-foreground" role="status">
               {copy.check.noMatch}
             </p>
           ) : (
-            <ul className="check-here__groups">
+            <ul className="grid gap-4">
               {groups.map((g) => (
                 <li key={g.level ?? "other"}>
-                  <div role="group" aria-labelledby={`check-level-${g.level ?? "other"}`}>
-                    <h3 id={`check-level-${g.level ?? "other"}`} className="check-here__level">
+                  <div role="group" aria-labelledby={`check-level-${g.level ?? "other"}`} className="grid gap-2">
+                    <h3
+                      id={`check-level-${g.level ?? "other"}`}
+                      className="px-1 text-xs font-semibold tracking-[0.08em] text-muted-foreground uppercase"
+                    >
                       {g.title}
                     </h3>
-                    <ul className="check-here__options">
-                      {g.spaces.map((s) => (
-                        <li key={s.id}>
-                          <button type="button" className="check-here__option" onClick={() => onPick(s.id)}>
-                            {s.name}
-                            {s.level && <span className="muted small"> ({copy.map.wholeLevel})</span>}
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
+                    <Card className="gap-0 overflow-hidden rounded-xl py-0 shadow-xs">
+                      <ul className="divide-y">
+                        {g.spaces.map((s) => (
+                          <li key={s.id}>
+                            <button type="button" className={OPTION} onClick={() => onPick(s.id)}>
+                              <span>
+                                {s.name}
+                                {s.level && (
+                                  <span className="text-xs font-normal text-muted-foreground"> ({copy.map.wholeLevel})</span>
+                                )}
+                              </span>
+                              <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </Card>
                   </div>
                 </li>
               ))}

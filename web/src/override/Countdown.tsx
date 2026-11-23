@@ -42,24 +42,33 @@ export function Countdown({
     return () => clearInterval(timer);
   }, [running]);
 
+  // Red here is the emergency override
+  // (with the "!" and the words), the one non-verdict use of it.
   return (
-    <div className="override-countdown">
+    <div className="grid gap-1">
       {running ? (
         // A timer is not announced on every second; the end is (below).
-        <p className="override-countdown__left" role="timer" aria-atomic="true">
-          <span aria-hidden="true" className="override-countdown__icon">
+        <p
+          className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-lg font-bold text-emergency tabular-nums"
+          role="timer"
+          aria-atomic="true"
+        >
+          <span
+            aria-hidden="true"
+            className="grid size-5 shrink-0 place-items-center self-center rounded-full bg-emergency text-xs font-bold text-white"
+          >
             !
           </span>
           {copy.override.endsIn(left)}{" "}
-          <span className="muted small">
+          <span className="text-xs font-normal text-muted-foreground">
             (<time dateTime={expiresAt}>{whenShort(expiresAt)}</time>)
           </span>
         </p>
       ) : null}
-      <p className="override-countdown__ended" aria-live="polite">
+      <p className="text-sm font-semibold empty:hidden" aria-live="polite">
         {running ? "" : copy.override.timeUp}
       </p>
-      {!current && <p className="small override-countdown__stale">{copy.override.notCurrent}</p>}
+      {!current && <p className="text-xs font-semibold">{copy.override.notCurrent}</p>}
     </div>
   );
 }

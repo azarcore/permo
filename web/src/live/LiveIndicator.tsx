@@ -3,6 +3,7 @@
 
 import { cn } from "@/lib/utils";
 
+import { Notice } from "../app/ErrorNotice";
 import { copy } from "../copy";
 import { useLive, type Live } from "./LiveProvider";
 
@@ -51,12 +52,11 @@ export function NotLiveBanner() {
         : status === "live"
           ? copy.live.bannerUpdating
           : copy.live.bannerConnecting;
+  // `live-banner` stays as a hook (the e2e waits for it). Not live is a
+  // problem shown with weight and a bar, never a safety colour.
   return (
-    <div className="notice notice--error live-banner" role={loud ? "alert" : undefined}>
-      <span className="notice__icon" aria-hidden="true">
-        !
-      </span>
+    <Notice tone="problem" role={loud ? "alert" : undefined} className="live-banner">
       <p>{text}</p>
-    </div>
+    </Notice>
   );
 }

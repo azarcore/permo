@@ -5,17 +5,24 @@
 // password is sent only to get a signing ticket and is cleared as soon as
 // that request is made; the ticket lives only for the one send.
 
-import * as Dialog from "@radix-ui/react-dialog";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 
 import { ApiError, api, userMessage, type SigningTicketResponse } from "../api/client";
 import type { EventBody } from "../api/events";
 import { keys } from "../api/keys";
 import { useStatements, type StatementView } from "../api/queries";
+import { Notice } from "../app/ErrorNotice";
 import { copy } from "../copy";
 import type { ExplainContext } from "../outcome/explain";
 import { Outcome, isRefusal, outcomeOf } from "../outcome/Outcome";
+import { DIALOG_ACTIONS, DIALOG_CONTENT } from "./dialogStyles";
 import type { SendSigned, SignedResult } from "./useSignedAction";
 
 type Step =
@@ -64,6 +71,7 @@ export function SignDialog({
   onDone: (result: SignedResult) => void;
 }) {
   const queryClient = useQueryClient();
+  const passwordId = useId();
   const statements = useStatements(site);
   // Only statements fetched after this time are shown (on open, and again
   // after "read again"), so the text is the server's current one.
@@ -145,147 +153,131 @@ export function SignDialog({
 
   const sending = step.name === "sending";
 
+  // Radix Dialog (shadcn): focus is trapped inside while it is open.
   return (
-    <Dialog.Root
+    <Dialog
       open
       onOpenChange={(next) => {
         if (!next && !sending) close();
       }}
     >
-      <Dialog.Portal>
-        <Dialog.Overlay className="sign-dialog__overlay" />
-        <Dialog.Content
-          className="sign-dialog"
-          onEscapeKeyDown={(e) => {
-            // The outcome of an action on its way must be seen.
-            if (sending) e.preventDefault();
-          }}
-          onCloseAutoFocus={(e) => {
-            e.preventDefault();
-            if (returnFocus?.isConnected === true) returnFocus.focus();
-          }}
-          onPointerDownOutside={(e) => e.preventDefault()}
-          onInteractOutside={(e) => e.preventDefault()}
-        >
-          <Dialog.Title className="sign-dialog__title">{copy.sign.title(action)}</Dialog.Title>
-          <Dialog.Description className="muted">{copy.sign.intro}</Dialog.Description>
+      <DialogContent
+        showCloseButton={false}
+        className={DIALOG_CONTENT}
+        onEscapeKeyDown={(e) => {
+          // The outcome of an action on its way must be seen.
+          if (sending) e.preventDefault();
+        }}
+        onCloseAutoFocus={(e) => {
+          e.preventDefault();
+          if (returnFocus?.isConnected === true) returnFocus.focus();
+        }}
+        onPointerDownOutside={(e) => e.preventDefault()}
+        onInteractOutside={(e) => e.preventDefault()}
+      >
+        <div className="grid gap-2">
+          <DialogTitle className="text-lg leading-tight">{copy.sign.title(action)}</DialogTitle>
+          <DialogDescription>{copy.sign.intro}</DialogDescription>
+        </div>
 
-          {step.name === "statement" && (
-            <StatementStep
-              shown={shown}
-              loadError={statements.isError && shown === undefined ? userMessage(statements.error) : null}
-              onRetryLoad={() => void statements.refetch()}
-              read={read}
-              onRead={setRead}
-              onContinue={() => setStep({ name: "password", notice: null })}
-              onCancel={close}
-            />
-          )}
+        {step.name === "statement" && (
+          <StatementStep
+            shown={shown}
+            loadError={statements.isError && shown === undefined ? userMessage(statements.error) : null}
+            onRetryLoad={() => void statements.refetch()}
+            read={read}
+            onRead={setRead}
+            onContinue={() => setStep({ name: "password", notice: null })}
+            onCancel={close}
+          />
+        )}
 
-          {step.name === "password" && (
-            <form className="form" method="post" onSubmit={(e) => void sign(e)}>
-              <label className="field">
-                <span>{copy.sign.password}</span>
-                <input
-                  name="password"
-                  type="password"
-                  autoComplete="current-password"
-                  required
-                  autoFocus
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                />
-              </label>
-              <p className="muted small">{copy.sign.passwordIntro}</p>
-              {step.notice !== null && (
-                <p className="notice notice--error" role="alert">
-                  <span aria-hidden="true" className="notice__icon">
-                    !
-                  </span>
-                  {step.notice}
-                </p>
-              )}
-              {busy && (
-                <p className="muted" role="status">
-                  {copy.sign.checking}
-                </p>
-              )}
-              <div className="sign-dialog__actions">
-                <button type="submit" className="button button--primary" disabled={busy}>
-                  {copy.sign.submit}
-                </button>
-                <button
-                  type="button"
-                  className="button"
-                  onClick={() => setStep({ name: "statement" })}
-                  disabled={busy}
-                >
-                  {copy.sign.back}
-                </button>
-                <button type="button" className="button button--quiet" onClick={close}>
-                  {copy.sign.cancel}
-                </button>
-              </div>
-            </form>
-          )}
-
-          {sending && (
-            <p className="sign-dialog__sending" role="status">
-              {copy.sign.sending}
-            </p>
-          )}
-
-          {step.name === "outcome" && (
-            <>
-              <Outcome event={step.event} context={context} autoFocus />
-              <div className="sign-dialog__actions">
-                {errorName(step.event) === "StatementMismatch" && (
-                  <button type="button" className="button button--primary" onClick={readAgain}>
-                    {copy.sign.readAgain}
-                  </button>
-                )}
-                {errorName(step.event) === "ReauthenticationStale" && (
-                  <button
-                    type="button"
-                    className="button button--primary"
-                    onClick={() => setStep({ name: "password", notice: null })}
-                  >
-                    {copy.sign.tryAgain}
-                  </button>
-                )}
-                <button type="button" className="button" onClick={close}>
-                  {copy.sign.close}
-                </button>
-              </div>
-            </>
-          )}
-
-          {step.name === "failed" && (
-            <>
-              <p className="notice notice--error" role="alert">
-                <span aria-hidden="true" className="notice__icon">
-                  !
-                </span>
-                {step.message}
+        {step.name === "password" && (
+          <form className="grid gap-4" method="post" onSubmit={(e) => void sign(e)}>
+            <div className="grid gap-2">
+              <Label htmlFor={passwordId}>{copy.sign.password}</Label>
+              <Input
+                id={passwordId}
+                name="password"
+                type="password"
+                autoComplete="current-password"
+                required
+                autoFocus
+                className="h-11"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+              <p className="text-xs text-muted-foreground">{copy.sign.passwordIntro}</p>
+            </div>
+            {step.notice !== null && (
+              <Notice tone="problem" role="alert">
+                {step.notice}
+              </Notice>
+            )}
+            {busy && (
+              <p className="text-sm text-muted-foreground" role="status">
+                {copy.sign.checking}
               </p>
-              <p className="muted small">{copy.sign.retryNeedsPassword}</p>
-              <div className="sign-dialog__actions">
-                <button
-                  type="button"
-                  className="button button--primary"
-                  onClick={() => setStep({ name: "password", notice: null })}
-                >
+            )}
+            <div className={DIALOG_ACTIONS}>
+              <Button type="submit" disabled={busy}>
+                {copy.sign.submit}
+              </Button>
+              <Button type="button" variant="outline" onClick={() => setStep({ name: "statement" })} disabled={busy}>
+                {copy.sign.back}
+              </Button>
+              <Button type="button" variant="ghost" onClick={close}>
+                {copy.sign.cancel}
+              </Button>
+            </div>
+          </form>
+        )}
+
+        {sending && (
+          <p className="text-sm font-semibold" role="status">
+            {copy.sign.sending}
+          </p>
+        )}
+
+        {step.name === "outcome" && (
+          <>
+            <Outcome event={step.event} context={context} autoFocus />
+            <div className={DIALOG_ACTIONS}>
+              {errorName(step.event) === "StatementMismatch" && (
+                <Button type="button" onClick={readAgain}>
+                  {copy.sign.readAgain}
+                </Button>
+              )}
+              {errorName(step.event) === "ReauthenticationStale" && (
+                <Button type="button" onClick={() => setStep({ name: "password", notice: null })}>
                   {copy.sign.tryAgain}
-                </button>
-                <button type="button" className="button" onClick={close}>
-                  {copy.sign.close}
-                </button>
-              </div>
-            </>
-          )}
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+                </Button>
+              )}
+              <Button type="button" variant="outline" onClick={close}>
+                {copy.sign.close}
+              </Button>
+            </div>
+          </>
+        )}
+
+        {step.name === "failed" && (
+          <>
+            <Notice tone="problem" role="alert">
+              {step.message}
+            </Notice>
+            <p className="text-xs text-muted-foreground">{copy.sign.retryNeedsPassword}</p>
+            <div className={DIALOG_ACTIONS}>
+              <Button type="button" onClick={() => setStep({ name: "password", notice: null })}>
+                {copy.sign.tryAgain}
+              </Button>
+              <Button type="button" variant="outline" onClick={close}>
+                {copy.sign.close}
+              </Button>
+            </div>
+          </>
+        )}
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -306,29 +298,27 @@ function StatementStep({
   onContinue: () => void;
   onCancel: () => void;
 }) {
+  const ackId = useId();
   if (loadError !== null) {
     return (
       <>
-        <p className="notice notice--error" role="alert">
-          <span aria-hidden="true" className="notice__icon">
-            !
-          </span>
+        <Notice tone="problem" role="alert">
           {copy.sign.loadFailed} {loadError}
-        </p>
-        <div className="sign-dialog__actions">
-          <button type="button" className="button button--primary" onClick={onRetryLoad}>
+        </Notice>
+        <div className={DIALOG_ACTIONS}>
+          <Button type="button" onClick={onRetryLoad}>
             {copy.errors.retry}
-          </button>
-          <button type="button" className="button button--quiet" onClick={onCancel}>
+          </Button>
+          <Button type="button" variant="ghost" onClick={onCancel}>
             {copy.sign.cancel}
-          </button>
+          </Button>
         </div>
       </>
     );
   }
   if (shown === undefined) {
     return (
-      <p className="muted" role="status">
+      <p className="text-sm text-muted-foreground" role="status">
         {copy.sign.loading}
       </p>
     );
@@ -336,37 +326,42 @@ function StatementStep({
   if (shown === null) {
     return (
       <>
-        <p className="notice">{copy.sign.missingStatement}</p>
-        <div className="sign-dialog__actions">
-          <button type="button" className="button" onClick={onCancel}>
+        <Notice>{copy.sign.missingStatement}</Notice>
+        <div className={DIALOG_ACTIONS}>
+          <Button type="button" variant="outline" onClick={onCancel}>
             {copy.sign.close}
-          </button>
+          </Button>
         </div>
       </>
     );
   }
+  // The full statement, in a bordered scroll area, before the password.
   return (
     <>
-      <div
-        className="sign-dialog__statement"
-        role="region"
-        aria-label={copy.sign.statementLabel}
-        tabIndex={0}
-      >
-        {shown.text}
+      <div className="grid gap-1.5">
+        <div
+          className="max-h-[40vh] overflow-y-auto rounded-lg border bg-muted/40 px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          role="region"
+          aria-label={copy.sign.statementLabel}
+          tabIndex={0}
+        >
+          {shown.text}
+        </div>
+        <p className="text-xs text-muted-foreground">{copy.sign.statementMeta(shown.id, shown.version, shown.pack)}</p>
       </div>
-      <p className="muted small">{copy.sign.statementMeta(shown.id, shown.version, shown.pack)}</p>
-      <label className="sign-dialog__ack">
-        <input type="checkbox" checked={read} onChange={(e) => onRead(e.target.checked)} />
-        <span>{copy.sign.readAck}</span>
-      </label>
-      <div className="sign-dialog__actions">
-        <button type="button" className="button button--primary" disabled={!read} onClick={onContinue}>
+      <div className="flex items-center gap-3 rounded-lg border px-3 py-2.5">
+        <Checkbox id={ackId} checked={read} onCheckedChange={(v) => onRead(v === true)} className="size-5" />
+        <Label htmlFor={ackId} className="text-sm leading-snug font-medium">
+          {copy.sign.readAck}
+        </Label>
+      </div>
+      <div className={DIALOG_ACTIONS}>
+        <Button type="button" disabled={!read} onClick={onContinue}>
           {copy.sign.continue}
-        </button>
-        <button type="button" className="button button--quiet" onClick={onCancel}>
+        </Button>
+        <Button type="button" variant="ghost" onClick={onCancel}>
           {copy.sign.cancel}
-        </button>
+        </Button>
       </div>
     </>
   );

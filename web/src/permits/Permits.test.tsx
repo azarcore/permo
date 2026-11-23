@@ -252,6 +252,17 @@ describe("permits", () => {
     expect(within(crumbs).getByText("HOT-1")).toHaveAttribute("aria-current", "page");
   });
 
+  it("waiting_on_comes_before_details_in_the_dom", async () => {
+    // Reading (and tab) order: what the permit waits on, with its actions,
+    // comes before the details, also when the columns stack on a phone.
+    current = permitView({ allowed_transitions: ["approve"] });
+    mockFetch(...siteRoutes());
+    await openDetail();
+    const waiting = screen.getByRole("region", { name: "Waiting on" });
+    const details = screen.getByRole("region", { name: "Details" });
+    expect(waiting.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("pick_a_permit_when_none_selected", async () => {
     mockFetch(...siteRoutes());
     renderApp("/sites/s1/permits");
@@ -984,7 +995,7 @@ describe("permits", () => {
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     siteFails = false;
-    const banner = screen.getByText(copy.shell.siteRefreshFailed(copy.errors.server)).closest(".notice");
+    const banner = screen.getByText(copy.shell.siteRefreshFailed(copy.errors.server)).closest('[role="alert"]');
     await user.click(within(banner as HTMLElement).getByRole("button", { name: copy.errors.retry }));
     await waitFor(() =>
       expect(screen.queryByText(copy.shell.siteRefreshFailed(copy.errors.server))).toBeNull(),

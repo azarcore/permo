@@ -1,9 +1,16 @@
-import { useEffect, useState } from "react";
+import { ChevronRightIcon } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router";
+
+import { Badge } from "@/components/ui/badge";
+import { Card } from "@/components/ui/card";
 
 import { userMessage } from "../api/client";
 import { useSites } from "../api/sites";
+import { ErrorNotice, Notice } from "../app/ErrorNotice";
+import { PageHeader } from "../app/PageHeader";
 import { paths } from "../app/paths";
+import { BrandMark } from "../app/Sidebar";
 import { copy, roleLabel } from "../copy";
 import type { LeftSiteState } from "../live/LiveProvider";
 
@@ -23,29 +30,33 @@ function useLeftSiteNotice(): string | null {
   return notice;
 }
 
+/** The picker's page: the light grey canvas, a narrow column, outside the site shell. */
+function Page({ children }: { children: ReactNode }) {
+  return (
+    <main className="min-h-dvh bg-canvas px-4 py-10" id="main">
+      <div className="mx-auto grid w-full max-w-xl gap-6">{children}</div>
+    </main>
+  );
+}
+
 export function SitePicker() {
   const sites = useSites();
   const notice = useLeftSiteNotice();
 
   if (sites.isPending) {
     return (
-      <main className="page" id="main">
-        <p className="muted" role="status">
+      <Page>
+        <p className="text-sm text-muted-foreground" role="status">
           {copy.sites.loading}
         </p>
-      </main>
+      </Page>
     );
   }
   if (sites.isError) {
     return (
-      <main className="page" id="main">
-        <div className="notice" role="alert">
-          <p>{userMessage(sites.error)}</p>
-          <button type="button" className="button" onClick={() => void sites.refetch()}>
-            {copy.errors.retry}
-          </button>
-        </div>
-      </main>
+      <Page>
+        <ErrorNotice message={userMessage(sites.error)} onRetry={() => void sites.refetch()} />
+      </Page>
     );
   }
   const only = sites.data.length === 1 ? sites.data[0] : undefined;
@@ -53,37 +64,49 @@ export function SitePicker() {
   if (only !== undefined && notice === null) return <Navigate to={paths.map(only.site)} replace />;
 
   return (
-    <main className="page" id="main">
-      <header className="page__header">
-        <span className="brand">{copy.appName}</span>
-        <h1>{copy.sites.title}</h1>
-      </header>
+    <Page>
+      <span className="flex items-center gap-2.5">
+        <BrandMark />
+        <span className="text-[0.9375rem] font-semibold tracking-tight">{copy.appName}</span>
+      </span>
+      <PageHeader title={copy.sites.title} />
       {notice !== null && (
-        <p className="notice" role="alert">
+        <Notice tone="problem" role="alert">
           {notice}
-        </p>
+        </Notice>
       )}
       {sites.data.length === 0 ? (
-        <p className="notice">{copy.sites.none}</p>
+        <Notice>{copy.sites.none}</Notice>
       ) : (
-        <ul className="site-list">
-          {sites.data.map((s) => (
-            <li key={s.site}>
-              <Link className="site-row" to={paths.map(s.site)}>
-                <span className="site-row__name">{s.site}</span>
-                <span className="visually-hidden">{copy.sites.rolesLabel}: </span>
-                <span className="chips">
-                  {(s.roles_of_caller.length > 0 ? s.roles_of_caller : [copy.sites.noRoles]).map((r) => (
-                    <span className="chip" key={r}>
-                      {s.roles_of_caller.length > 0 ? roleLabel(r) : r}
+        <Card className="gap-0 overflow-hidden rounded-xl py-0 shadow-xs">
+          <ul className="divide-y">
+            {sites.data.map((s) => (
+              <li key={s.site}>
+                <Link
+                  className="group flex min-h-14 items-center gap-3 px-5 py-3.5 text-foreground no-underline outline-none hover:bg-muted/60 focus-visible:bg-accent"
+                  to={paths.map(s.site)}
+                >
+                  <span className="grid min-w-0 flex-1 gap-1.5">
+                    <span className="font-semibold break-words">{s.site}</span>
+                    <span className="sr-only">{copy.sites.rolesLabel}: </span>
+                    <span className="flex flex-wrap gap-1.5">
+                      {(s.roles_of_caller.length > 0 ? s.roles_of_caller : [copy.sites.noRoles]).map((r) => (
+                        <Badge variant="secondary" key={r}>
+                          {s.roles_of_caller.length > 0 ? roleLabel(r) : r}
+                        </Badge>
+                      ))}
                     </span>
-                  ))}
-                </span>
-              </Link>
-            </li>
-          ))}
-        </ul>
+                  </span>
+                  <ChevronRightIcon
+                    aria-hidden="true"
+                    className="size-4 shrink-0 text-muted-foreground group-hover:text-foreground"
+                  />
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </Card>
       )}
-    </main>
+    </Page>
   );
 }

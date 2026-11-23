@@ -2,7 +2,8 @@
 // in a memory router.
 
 import { render } from "@testing-library/react";
-import { MemoryRouter } from "react-router";
+import type { ReactNode } from "react";
+import { MemoryRouter, useLocation } from "react-router";
 import { vi } from "vitest";
 
 import { AppProviders, makeQueryClient } from "../app/App";
@@ -63,17 +64,28 @@ export function on(method: string, path: string, res: (req: SeenRequest) => Resp
   return (req) => (req.method === method && req.url === path ? res(req) : undefined);
 }
 
+/** The router's current path and query, for tests that follow navigation. */
+export function LocationProbe() {
+  const { pathname, search } = useLocation();
+  return <output data-testid="location">{pathname + search}</output>;
+}
+
 /**
  * `retries: true` keeps the app's retry policy (2 retries on 5xx/network,
- * with its backoff); by default a failed request is not retried.
+ * with its backoff); by default a failed request is not retried. `extra` is
+ * rendered inside the router and providers, after the app.
  */
-export function renderApp(path: string, { retries = false }: { retries?: boolean } = {}) {
+export function renderApp(
+  path: string,
+  { retries = false, extra }: { retries?: boolean; extra?: ReactNode } = {},
+) {
   const client = makeQueryClient();
   if (!retries) client.setDefaultOptions({ queries: { retry: false } });
   return render(
     <MemoryRouter initialEntries={[path]}>
       <AppProviders client={client}>
         <AppRoutes />
+        {extra}
       </AppProviders>
     </MemoryRouter>,
   );

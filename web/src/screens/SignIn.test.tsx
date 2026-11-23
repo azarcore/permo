@@ -90,7 +90,7 @@ describe("sign in", () => {
     renderApp("/sites/s1/map");
 
     const user = userEvent.setup();
-    await user.click(await screen.findByText("Account"));
+    await user.click(await screen.findByRole("button", { name: "Account" }));
     await user.click(screen.getByRole("button", { name: "Sign out" }));
 
     expect(await screen.findByRole("heading", { name: "Sign in" })).toBeInTheDocument();
@@ -145,7 +145,7 @@ describe("sign in", () => {
     renderApp("/sites/s1/map");
 
     const user = userEvent.setup();
-    await user.click(await screen.findByText("Account"));
+    await user.click(await screen.findByRole("button", { name: "Account" }));
     await user.click(screen.getByRole("button", { name: "Sign out" }));
     await submitSignIn("ana", PASSWORD);
     expect(await screen.findByRole("heading", { name: "Map" })).toBeInTheDocument();

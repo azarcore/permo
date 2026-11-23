@@ -5,6 +5,8 @@ const seg = encodeURIComponent;
 export const paths = {
   signIn: "/sign-in",
   sites: "/",
+  /** The site home: the Overview. */
+  overview: (site: string) => `/sites/${seg(site)}`,
   map: (site: string) => `/sites/${seg(site)}/map`,
   permits: (site: string) => `/sites/${seg(site)}/permits`,
   permit: (site: string, permit: string) => `/sites/${seg(site)}/permits/${seg(permit)}`,
@@ -13,6 +15,18 @@ export const paths = {
   me: (site: string) => `/sites/${seg(site)}/me`,
   areas: (site: string) => `/sites/${seg(site)}/areas`,
 };
+
+/** Navigation state the map reads with `?space=`: a fresh pick re-selects its room. */
+export interface SpacePickState {
+  spacePick: number;
+}
+
+/** The map with `space` selected; `keep` holds query parameters to keep (the question). */
+export function mapSpacePath(site: string, space: string, keep: URLSearchParams = new URLSearchParams()): string {
+  const q = new URLSearchParams(keep);
+  q.set("space", space);
+  return `${paths.map(site)}?${q.toString()}`;
+}
 
 /** C0 control characters or DEL (URL parsers silently strip some). */
 function hasControlChars(s: string): boolean {

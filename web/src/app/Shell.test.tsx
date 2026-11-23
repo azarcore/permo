@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TOKEN_KEY } from "../api/auth";
 import { copy } from "../copy";
-import { json, mockFetch, on, renderApp, type Route } from "../test/harness";
+import { json, LocationProbe, mockFetch, on, renderApp, type Route } from "../test/harness";
 
 const permit = (id: string, state: string) => ({
   id,
@@ -12,6 +12,51 @@ const permit = (id: string, state: string) => ({
   holder: "ana",
   window: { start: "2026-11-23T08:00:00Z", end: null },
 });
+
+const box = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => ({
+  type: "box",
+  min: { x: x0, y: y0, z: z0 },
+  max: { x: x1, y: y1, z: z1 },
+});
+
+/** A permit drawn over the level 2 plant room (for its title). */
+const withVolume = (p: ReturnType<typeof permit>) => ({
+  ...p,
+  work_type: "core/gas-line",
+  volume: box(1, 1, 5, 3, 3, 7),
+  allowed_transitions: [],
+});
+
+/** A model and catalog the search can read (rooms, work type names). */
+function searchRoutes(): Route[] {
+  return [
+    on("GET", "/api/sites/s1/model", () =>
+      json(200, {
+        site: "s1",
+        name: "B",
+        seq: 3,
+        spaces: [
+          { id: "L2", name: "Level 2", parent: null, level: true, tags: [], shape: box(0, 0, 4, 20, 20, 8) },
+          { id: "L2-plant", name: "Level 2 plant room", parent: "L2", level: false, tags: [], shape: box(0, 0, 4, 10, 10, 8) },
+          { id: "L2-office", name: "Level 2 office", parent: "L2", level: false, tags: [], shape: box(10, 0, 4, 20, 10, 8) },
+        ],
+      }),
+    ),
+    on("GET", "/api/sites/s1/catalog", () =>
+      json(200, {
+        seq: 3,
+        work_types: [
+          { id: "core/hot-work", name: "Hot work" },
+          { id: "core/gas-line", name: "Gas-line work" },
+        ],
+        permit_types: [],
+        controls: [],
+        override: null,
+      }),
+    ),
+    on("GET", "/api/sites/s1/areas", () => json(200, [])),
+  ];
+}
 
 function routes(permits: unknown[], extra: Route[] = [], roles = ["requester", "site-admin"]): Route[] {
   return [
@@ -178,5 +223,129 @@ describe("shell", () => {
     await screen.findByText("requester");
     expect(screen.queryByRole("link", { name: copy.me.overrides })).toBeNull();
     expect(screen.queryByRole("link", { name: copy.me.areas })).toBeNull();
+  });
+
+  it("sidebar_lists_sections_and_hides_manager_items", async () => {
+    phone(false);
+    mockFetch(...routes([], [], ["requester"]));
+    const first = renderApp("/sites/s1/permits");
+    const nav = await screen.findByRole("navigation", { name: copy.shell.nav });
+    const link = (name: RegExp) => within(nav).getByRole("link", { name });
+    expect(within(nav).getByText(copy.shell.workspace)).toBeInTheDocument();
+    expect(link(/^Overview$/)).toHaveAttribute("href", "/sites/s1");
+    expect(link(/^Map$/)).toHaveAttribute("href", "/sites/s1/map");
+    expect(link(/^Permits/)).toHaveAttribute("href", "/sites/s1/permits");
+    expect(link(/^Check here$/)).toHaveAttribute("href", "/sites/s1/check");
+    // The current section is marked; Overview is not "current" for every page.
+    expect(link(/^Permits/)).toHaveAttribute("aria-current", "page");
+    expect(link(/^Overview$/)).not.toHaveAttribute("aria-current");
+    // Manager items only for safety managers (the server re-checks).
+    expect(within(nav).queryByRole("link", { name: /^Overrides$/ })).toBeNull();
+    expect(within(nav).queryByRole("link", { name: /^Areas$/ })).toBeNull();
+    // More than one site: a way to switch.
+    expect(await screen.findByRole("link", { name: copy.shell.switchSite })).toHaveAttribute("href", "/");
+    first.unmount();
+
+    mockFetch(...routes([], [], ["area-authority"]));
+    renderApp("/sites/s1/permits");
+    const managerNav = await screen.findByRole("navigation", { name: copy.shell.nav });
+    expect(await within(managerNav).findByRole("link", { name: /^Overrides$/ })).toHaveAttribute(
+      "href",
+      "/sites/s1/overrides",
+    );
+    expect(within(managerNav).getByRole("link", { name: /^Areas$/ })).toHaveAttribute("href", "/sites/s1/areas");
+  });
+
+  it("breadcrumb_names_site_section_item", async () => {
+    phone(false);
+    mockFetch(...routes([]));
+    const first = renderApp("/sites/s1/permits/P-1");
+    const crumbs = await screen.findByRole("navigation", { name: copy.shell.breadcrumb });
+    expect(within(crumbs).getByRole("link", { name: "s1" })).toHaveAttribute("href", "/sites/s1");
+    expect(within(crumbs).getByRole("link", { name: "Permits" })).toHaveAttribute("href", "/sites/s1/permits");
+    expect(within(crumbs).getByText("P-1")).toHaveAttribute("aria-current", "page");
+    first.unmount();
+
+    // A section page: the section is the current crumb; the site home is Overview.
+    mockFetch(...routes([]));
+    const second = renderApp("/sites/s1/check");
+    const check = await screen.findByRole("navigation", { name: copy.shell.breadcrumb });
+    expect(within(check).getByText(copy.shell.check)).toHaveAttribute("aria-current", "page");
+    expect(within(check).queryByRole("link", { name: copy.shell.check })).toBeNull();
+    second.unmount();
+
+    mockFetch(...routes([]));
+    renderApp("/sites/s1");
+    const home = await screen.findByRole("navigation", { name: copy.shell.breadcrumb });
+    expect(within(home).getByText(copy.shell.overview)).toHaveAttribute("aria-current", "page");
+  });
+
+  it("search_opens_a_permit", async () => {
+    phone(false);
+    mockFetch(
+      ...searchRoutes(),
+      ...routes([
+        { ...withVolume(permit("HOT-1", "active")), work_type: "core/hot-work" },
+        withVolume(permit("GAS-2", "requested")),
+        withVolume(permit("OLD-3", "closed")),
+      ]),
+    );
+    renderApp("/sites/s1/me", { extra: <LocationProbe /> });
+    const box = await screen.findByRole("combobox", { name: copy.shell.search });
+    fireEvent.change(box, { target: { value: "gas" } });
+    const list = await screen.findByRole("listbox");
+    // Matched by id; the title comes from the work type and the room.
+    expect(within(list).queryByRole("option", { name: /HOT-1/ })).toBeNull();
+    fireEvent.change(box, { target: { value: "hot work" } });
+    const option = await within(screen.getByRole("listbox")).findByRole("option", { name: /HOT-1/ });
+    expect(option).toHaveTextContent("Hot work in the level 2 plant room");
+    fireEvent.click(option);
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/sites/s1/permits/HOT-1"));
+    // The search closes and clears.
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(box).toHaveValue("");
+
+    // The keyboard picks too.
+    fireEvent.change(box, { target: { value: "gas-2" } });
+    await screen.findByRole("listbox");
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/sites/s1/permits/GAS-2"));
+  });
+
+  it("search_opens_a_room_on_the_map", async () => {
+    phone(false);
+    mockFetch(...searchRoutes(), ...routes([]));
+    renderApp("/sites/s1/me", { extra: <LocationProbe /> });
+    const box = await screen.findByRole("combobox", { name: copy.shell.search });
+    fireEvent.change(box, { target: { value: "plant" } });
+    const option = await within(await screen.findByRole("listbox")).findByRole("option", {
+      name: /Level 2 plant room/,
+    });
+    fireEvent.click(option);
+    await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/sites/s1/map?space=L2-plant"));
+    // The map opens with that room selected.
+    expect(await screen.findByRole("region", { name: "Level 2 plant room" })).toBeInTheDocument();
+  });
+
+  it("phone_sidebar_is_a_sheet", async () => {
+    phone(true);
+    mockFetch(...routes([], [], ["site-admin"]));
+    renderApp("/sites/s1/me", { extra: <LocationProbe /> });
+    await screen.findByRole("navigation", { name: copy.shell.tabs });
+    expect(screen.queryByRole("navigation", { name: copy.shell.nav })).toBeNull();
+    // Search sits behind an icon on a phone.
+    expect(screen.queryByRole("combobox", { name: copy.shell.search })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: copy.shell.openSearch }));
+    expect(await screen.findByRole("combobox", { name: copy.shell.search })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: copy.shell.menu }));
+    const sheet = await screen.findByRole("dialog");
+    const nav = within(sheet).getByRole("navigation", { name: copy.shell.nav });
+    expect(within(nav).getByRole("link", { name: /^Areas$/ })).toBeInTheDocument();
+    fireEvent.click(within(nav).getByRole("link", { name: /^Overview$/ }));
+    // Choosing a section closes the sheet.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/sites\/s1$/);
   });
 });

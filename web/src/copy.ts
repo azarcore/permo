@@ -165,6 +165,19 @@ export const copy = {
   shell: {
     skipToContent: "Skip to content",
     allSites: "All sites",
+    switchSite: "Switch site",
+    workspace: "Workspace",
+    overview: "Overview",
+    areas: "Areas",
+    breadcrumb: "Breadcrumb",
+    search: "Find a permit or room",
+    openSearch: "Search",
+    searchPermits: "Permits",
+    searchRooms: "Rooms",
+    searchNone: "Nothing matches.",
+    menu: "Menu",
+    roles: "Your roles",
+    noRoles: "No roles on this site.",
     siteLabel: "Site",
     nav: "Site sections",
     map: "Map",
@@ -204,6 +217,7 @@ export const copy = {
 
   map: {
     title: "Map",
+    subtitle: "The server's answer for every space. Select one to see why.",
     loading: "Loading the site…",
     workType: "Work type",
     noWorkTypes: "The site's rule packs define no work types.",
@@ -623,6 +637,25 @@ export const copy = {
     noReasons: "The server gave no reasons.",
     permits: "Permits involved",
     controls: "Needed controls",
+  },
+
+  overview: {
+    title: "Overview",
+    subtitle: "What is open on this site and what waits on you, as the server holds it now.",
+    openMap: "Open the map",
+    stats: "Site in numbers",
+    openPermits: "Open permits",
+    openPermitsHint: (total: number) => (total === 1 ? "of 1 permit on this site" : `of ${total} permits on this site`),
+    waitingOnYou: "Waiting on you",
+    waitingHint: "permits with a step you can take",
+    activeOverrides: "Active overrides",
+    overridesHint: "emergency overrides in effect",
+    closedAreas: "Closed areas",
+    areasHint: "closed right now",
+    loadingValue: "Loading",
+    waitingNone: "Nothing waits on you.",
+    overridesNone: "No emergency override is in effect.",
+    viewAll: "All permits",
   },
 
   me: {

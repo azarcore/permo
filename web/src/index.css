@@ -3,9 +3,9 @@
  * neutral base colour, light only) and the verdict tokens.
  *
  * Safety colours (--ok, --ctl, --no and their -bg pairs, plus --emergency)
- * are for verdicts and the emergency override only; the action colour is
- * shadcn's near-black --primary. As Tailwind colours they are verdict-ok,
- * verdict-ok-bg, …, emergency; theme.guard.test.ts allows those utilities
+ * are for verdicts and the emergency override only; the brand and action
+ * colour is blue (--primary #2563EB), never a verdict. As Tailwind colours
+ * the safety tokens are verdict-ok, verdict-ok-bg, …, emergency; theme.guard.test.ts allows those utilities
  * only in an allow-listed set of files, and theme.test.ts checks the
  * stylesheets. Grey (--unk, --unk-bg) means "not current", never green.
  *
@@ -33,20 +33,24 @@
   --card-foreground: oklch(0.145 0 0);
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
+  /* Blue: buttons, the active navigation item, links and focus. */
+  --primary: #2563eb;
+  --primary-foreground: #ffffff;
   --secondary: oklch(0.97 0 0);
   --secondary-foreground: oklch(0.205 0 0);
   --muted: oklch(0.97 0 0);
   --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
+  /* A soft blue: the active navigation item and ghost hovers. */
+  --accent: #eff6ff;
+  --accent-foreground: #1d4ed8;
   /* shadcn's red would be a fourth "danger" colour; nothing but a verdict
      or the emergency override may be red, so destructive is the ink. */
   --destructive: oklch(0.145 0 0);
   --border: oklch(0.922 0 0);
   --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
+  --ring: #2563eb;
+  /* The light grey page behind the white cards. */
+  --canvas: #f8fafc;
 
   /* Verdicts: values unchanged from the 2026-11-23 design. */
   --ok: #1e7a4c;
@@ -89,6 +93,7 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-canvas: var(--canvas);
 
   --color-verdict-ok: var(--ok);
   --color-verdict-ok-bg: var(--ok-bg);

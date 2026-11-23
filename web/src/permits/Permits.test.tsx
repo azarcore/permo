@@ -248,7 +248,8 @@ describe("permits", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "Hot work in the level 2 plant room" }),
     ).toBeInTheDocument();
-    expect(screen.getByText("HOT-1")).toBeInTheDocument();
+    // The permit's own tag (the breadcrumb names it too).
+    expect(within(screen.getByRole("main")).getByText("HOT-1")).toBeInTheDocument();
     expect(await screen.findByText("Held by Alice")).toBeInTheDocument();
     const steps = within(screen.getByRole("list", { name: "Progress" })).getAllByRole("listitem");
     expect(steps.map((li) => li.getAttribute("data-step-state"))).toEqual(["current", "todo", "todo", "todo"]);

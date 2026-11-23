@@ -9,6 +9,7 @@ import { OverridesReport } from "../override/OverridesReport";
 import { PermitDetail } from "../permits/PermitDetail";
 import { PermitList } from "../permits/PermitList";
 import { Me } from "../screens/Me";
+import { Overview } from "../screens/Overview";
 import { SignIn } from "../screens/SignIn";
 import { SitePicker } from "../screens/SitePicker";
 import { paths } from "./paths";
@@ -45,7 +46,7 @@ export function AppRoutes() {
           </RequireAuth>
         }
       >
-        <Route index element={<Navigate to="map" replace />} />
+        <Route index element={<Overview />} />
         <Route path="map" element={<MapScreen />} />
         <Route path="permits" element={<PermitList />} />
         <Route path="permits/:permit" element={<PermitDetail />} />

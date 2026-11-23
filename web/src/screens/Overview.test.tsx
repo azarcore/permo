@@ -1,0 +1,176 @@
+import { screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { TOKEN_KEY } from "../api/auth";
+import { copy } from "../copy";
+import { json, mockFetch, on, renderApp, type Route } from "../test/harness";
+
+const box = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => ({
+  type: "box",
+  min: { x: x0, y: y0, z: z0 },
+  max: { x: x1, y: y1, z: z1 },
+});
+
+const HOUR = 3_600_000;
+const iso = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString().replace(/\.\d{3}Z$/, "Z");
+
+function permit(id: string, state: string, extra: Record<string, unknown> = {}) {
+  return {
+    id,
+    permit_type: "core/gas-line",
+    work_type: "core/gas-line",
+    holder: "ana",
+    state,
+    approved: false,
+    volume: box(1, 1, 5, 3, 3, 7),
+    window: { start: "2026-11-23T08:00:00Z", end: null },
+    controls: [],
+    allowed_transitions: [],
+    can_confirm: [],
+    can_override: false,
+    ...extra,
+  };
+}
+
+const override = (expiresInMs: number) => ({
+  by: "olga",
+  category: "fire",
+  expires_at: iso(expiresInMs),
+  from: "approved",
+  reason: "Leak",
+  signed_at: iso(-HOUR),
+});
+
+function routes(permits: unknown[], areas: unknown[] = [], extra: Route[] = []): Route[] {
+  return [
+    ...extra,
+    on("GET", "/api/whoami", () => json(200, { actor: "ana", account: "acct" })),
+    on("GET", "/api/sites", () => json(200, [{ site: "s1", roles_of_caller: ["requester"] }])),
+    on("GET", "/api/sites/s1", () => json(200, { site: "s1", seq: 3, packs: [], roles_of_caller: ["requester"] })),
+    on("GET", "/api/sites/s1/permits", () => json(200, permits)),
+    on("GET", "/api/sites/s1/areas", () => json(200, areas)),
+    on("GET", "/api/sites/s1/members", () => json(200, [{ actor: "ana", name: "Ana Reyes", roles: [] }])),
+    on("GET", "/api/sites/s1/model", () =>
+      json(200, {
+        site: "s1",
+        name: "B",
+        seq: 3,
+        spaces: [
+          { id: "L2", name: "Level 2", parent: null, level: true, tags: [], shape: box(0, 0, 4, 20, 20, 8) },
+          { id: "L2-plant", name: "Level 2 plant room", parent: "L2", level: false, tags: [], shape: box(0, 0, 4, 10, 10, 8) },
+        ],
+      }),
+    ),
+    on("GET", "/api/sites/s1/catalog", () =>
+      json(200, {
+        seq: 3,
+        work_types: [{ id: "core/gas-line", name: "Gas-line work" }],
+        permit_types: [],
+        controls: [],
+        override: null,
+      }),
+    ),
+  ];
+}
+
+/** A number card: its label names it; the value is its big number. */
+const card = (label: string) => screen.getByRole("group", { name: label });
+
+beforeEach(() => {
+  sessionStorage.setItem(TOKEN_KEY, "tok");
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn((query: string) => ({
+      matches: false,
+      media: query,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    })),
+  );
+});
+
+describe("overview", () => {
+  it("overview_counts_from_server_data", async () => {
+    mockFetch(
+      ...routes(
+        [
+          permit("P-1", "requested", { allowed_transitions: ["approve"] }),
+          permit("P-2", "active"),
+          permit("P-3", "active_overridden", { override: override(HOUR) }),
+          // An override row on a permit no longer overridden does not count.
+          permit("P-4", "approved", { override: override(HOUR) }),
+          permit("P-5", "expired", { allowed_transitions: ["close"] }),
+          permit("P-6", "closed"),
+          permit("P-7", "cancelled"),
+        ],
+        [
+          { area: "A-NOW", label: "Now", volume: box(0, 0, 0, 1, 1, 1), window: { start: iso(-HOUR), end: iso(HOUR) } },
+          { area: "A-OPEN", label: "Open", volume: box(0, 0, 0, 1, 1, 1), window: { start: iso(-HOUR), end: null } },
+          { area: "A-PAST", label: "Past", volume: box(0, 0, 0, 1, 1, 1), window: { start: iso(-2 * HOUR), end: iso(-HOUR) } },
+          { area: "A-SOON", label: "Soon", volume: box(0, 0, 0, 1, 1, 1), window: { start: iso(HOUR), end: null } },
+        ],
+      ),
+    );
+    renderApp("/sites/s1");
+    expect(await screen.findByRole("heading", { level: 1, name: copy.overview.title })).toBeInTheDocument();
+    // Open: not closed, rejected or cancelled (expired still blocks).
+    expect(await within(card(copy.overview.openPermits)).findByText("5")).toBeInTheDocument();
+    expect(within(card(copy.overview.openPermits)).getByText(copy.overview.openPermitsHint(7))).toBeInTheDocument();
+    expect(within(card(copy.overview.waitingOnYou)).getByText("2")).toBeInTheDocument();
+    expect(within(card(copy.overview.activeOverrides)).getByText("1")).toBeInTheDocument();
+    expect(await within(card(copy.overview.closedAreas)).findByText("2")).toBeInTheDocument();
+  });
+
+  it("overview_counts_wait_for_data_never_a_guessed_zero", async () => {
+    mockFetch(
+      ...routes([], [], [
+        (req) =>
+          req.url === "/api/sites/s1/permits" || req.url === "/api/sites/s1/areas"
+            ? new Promise<Response>(() => undefined)
+            : undefined,
+      ]),
+    );
+    renderApp("/sites/s1");
+    await screen.findByRole("heading", { level: 1, name: copy.overview.title });
+    for (const label of [
+      copy.overview.openPermits,
+      copy.overview.waitingOnYou,
+      copy.overview.activeOverrides,
+      copy.overview.closedAreas,
+    ]) {
+      expect(within(card(label)).queryByText("0")).toBeNull();
+      expect(within(card(label)).getByText(copy.overview.loadingValue)).toBeInTheDocument();
+    }
+  });
+
+  it("waiting_on_you_lists_permits_with_allowed_transitions", async () => {
+    mockFetch(
+      ...routes([
+        permit("P-1", "requested", { allowed_transitions: ["approve", "reject"] }),
+        permit("P-2", "active"),
+        permit("P-3", "active_overridden", { override: override(HOUR), allowed_transitions: [] }),
+      ]),
+    );
+    renderApp("/sites/s1");
+    const waiting = await screen.findByRole("region", { name: copy.overview.waitingOnYou });
+    const link = await within(waiting).findByRole("link", { name: /P-1/ });
+    expect(link).toHaveAttribute("href", "/sites/s1/permits/P-1");
+    expect(within(waiting).getByText("Gas-line work in the level 2 plant room")).toBeInTheDocument();
+    expect(within(waiting).queryByRole("link", { name: /P-2/ })).toBeNull();
+    expect(within(waiting).queryByRole("link", { name: /P-3/ })).toBeNull();
+
+    // Overrides in effect, each with its countdown to the server's expiry.
+    const overrides = screen.getByRole("region", { name: copy.overview.activeOverrides });
+    expect(within(overrides).getByRole("link", { name: /P-3/ })).toHaveAttribute("href", "/sites/s1/permits/P-3");
+    expect(within(overrides).getByRole("timer")).toHaveTextContent(/^.*Ends in /);
+  });
+
+  it("waiting_on_you_says_so_when_nothing_waits", async () => {
+    mockFetch(...routes([permit("P-2", "active")]));
+    renderApp("/sites/s1");
+    const waiting = await screen.findByRole("region", { name: copy.overview.waitingOnYou });
+    expect(await within(waiting).findByText(copy.overview.waitingNone)).toBeInTheDocument();
+    const overrides = screen.getByRole("region", { name: copy.overview.activeOverrides });
+    expect(within(overrides).getByText(copy.overview.overridesNone)).toBeInTheDocument();
+  });
+});

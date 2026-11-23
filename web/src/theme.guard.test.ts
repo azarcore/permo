@@ -70,6 +70,16 @@ const EIGHT_TOKENS: Record<string, string> = {
   "unk-bg": "#ECEEF0",
 };
 
+/**
+ * Requests a stylesheet would make to another origin: `url(http…)` and
+ * `@import` of an http(s) URL. Comments are ignored (licence notices keep
+ * their links; a URL in a comment fetches nothing).
+ */
+export function externalFetches(css: string): string[] {
+  const text = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  return [...text.matchAll(/url\(\s*(['"]?)https?:[^)]*\)|@import[^;]*https?:[^;]*;/gi)].map((m) => m[0]);
+}
+
 const read = (name: string) => readFileSync(resolve(SRC, name), "utf8");
 const uncomment = (css: string) => css.replace(/\/\*[\s\S]*?\*\//g, "");
 
@@ -116,6 +126,16 @@ describe("safety colour guard (source)", () => {
   });
 
   it("no_external_urls_in_styles", () => {
-    for (const name of ["index.css", "theme.css"]) expect(read(name), name).not.toMatch(/https?:/i);
+    for (const name of ["index.css", "theme.css"]) expect(externalFetches(read(name)), name).toEqual([]);
+  });
+
+  it("the_url_check_ignores_comments_and_catches_fetches", () => {
+    // A licence notice's link is text, not a request.
+    expect(externalFetches("/*! tailwindcss | MIT License | https://tailwindcss.com */ a { color: red; }")).toEqual([]);
+    expect(externalFetches('@import "./theme.css" layer(legacy); b { background: url(./x.png); }')).toEqual([]);
+    expect(externalFetches("a { background: url(https://x) }")).toHaveLength(1);
+    expect(externalFetches("a { background: url( 'http://x/y.png') }")).toHaveLength(1);
+    expect(externalFetches('@import url("https://fonts.example/css");')).toHaveLength(1);
+    expect(externalFetches('@import "https://fonts.example/css";')).toHaveLength(1);
   });
 });

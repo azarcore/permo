@@ -131,25 +131,34 @@ export function MapScreen() {
   // The router applies a navigation as a transition, so `restored` is cleared
   // only once the URL carries the question: clearing it in the same effect
   // could render a frame with neither (the default question, wrongly asked).
-  const pushed = useRef(false);
+  // It must never stay set for good, though (it suppresses remembering the
+  // question): it is also cleared when the write changes nothing, and when the
+  // URL changes in any way after the write (that navigation has landed, or a
+  // newer one replaced it).
+  const search = params.toString();
+  const searchAtWrite = useRef<string | null>(null);
   useEffect(() => {
-    if (restored === null || pushed.current) return;
-    pushed.current = true;
+    if (restored === null || searchAtWrite.current !== null) return;
+    let noop = false;
     setParams(
       (prev) => {
         const next = new URLSearchParams(prev);
         if (restored.work !== null) next.set("work", restored.work);
         if (restored.at !== null) next.set("at", restored.at);
         if (restored.until !== null) next.set("until", restored.until);
+        noop = next.toString() === prev.toString();
         return next;
       },
       { replace: true },
     );
-  }, [restored, setParams]);
+    searchAtWrite.current = search;
+    if (noop) setRestored(null);
+  }, [restored, setParams, search]);
   const questionInUrl = urlWork !== null || urlAt !== null || urlUntil !== null;
   useEffect(() => {
-    if (restored !== null && questionInUrl) setRestored(null);
-  }, [restored, questionInUrl]);
+    if (restored === null || searchAtWrite.current === null) return;
+    if (questionInUrl || search !== searchAtWrite.current) setRestored(null);
+  }, [restored, questionInUrl, search]);
   useEffect(() => {
     if (restored === null) writeQuestion(site, { work: urlWork, at: urlAt, until: urlUntil });
   }, [site, restored, urlWork, urlAt, urlUntil]);

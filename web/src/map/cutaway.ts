@@ -69,9 +69,8 @@ export function offsetForVolume(
 }
 
 /**
- * The shape's plan outline as a solid from `zMin` to `zMax`: a floor slab
- * under a level, or a thin plate for a room that holds others. A sphere
- * becomes a cylinder of its radius.
+ * The shape's plan outline as a solid from `zMin` to `zMax` (used for the
+ * floor slab under a level). A sphere becomes a cylinder of its radius.
  */
 export function footprint(shape: Shape, zMin: number, zMax: number): Shape {
   switch (shape.type) {

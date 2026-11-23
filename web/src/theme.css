@@ -518,7 +518,13 @@ a {
 }
 .verdict--unknown {
   --verdict-colour: var(--verdict-unknown);
-  border-style: dashed;
+  border-style: dotted;
+}
+.verdict--unknown .verdict__icon {
+  background: var(--unk-bg);
+  color: var(--ink);
+  border: 1.5px solid var(--ink);
+  box-sizing: border-box;
 }
 .verdict--large {
   font-size: 1.125rem;
@@ -1767,14 +1773,15 @@ button.plan__level[aria-pressed="true"] {
 .plan__area .plan__outline {
   fill: none;
   pointer-events: none;
-  stroke: var(--act);
+  stroke: var(--ink);
   stroke-width: 2;
 }
 .plan__area .plan__outline {
+  stroke: var(--ink-2);
   stroke-dasharray: 6 4;
 }
 .plan__id {
-  fill: var(--act);
+  fill: var(--ink);
   stroke: var(--sheet);
   stroke-width: 3px;
   paint-order: stroke;
@@ -1965,6 +1972,13 @@ button.plan__level[aria-pressed="true"] {
   background: var(--sheet);
   border: 2px solid var(--act);
   color: var(--act);
+}
+/* Skipped: approved was bypassed by an emergency override. */
+.steps__step--skipped {
+  background: var(--unk-bg);
+  border-top-style: dashed;
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
 }
 /* A side state is a plain mark on its step, not a verdict colour. */
 .steps__step--marked {

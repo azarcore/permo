@@ -111,6 +111,30 @@ describe("theme tokens", () => {
     expect(bad, `safety colour used outside verdict/override rules: ${bad.join(" | ")}`).toEqual([]);
   });
 
+  it("unknown_verdict_is_dotted_with_an_ink_icon_on_grey", () => {
+    const own = all.find((r) => r.selector === ".verdict--unknown");
+    expect(own?.body).toMatch(/border-style:\s*dotted/);
+    const icon = all.find((r) => r.selector === ".verdict--unknown .verdict__icon");
+    expect(icon?.body).toMatch(/background:\s*var\(--unk-bg\)/);
+    expect(icon?.body).toMatch(/color:\s*var\(--ink\)/);
+  });
+
+  it("plan_overlays_use_ink_not_the_action_colour", () => {
+    for (const sel of [".plan__volume .plan__outline, .plan__area .plan__outline", ".plan__area .plan__outline", ".plan__id"]) {
+      const r = all.find((x) => x.selector.replace(/\s+/g, " ") === sel);
+      expect(r, sel).toBeDefined();
+      expect(r?.body, sel).not.toContain("--act");
+    }
+  });
+
+  it("scene_fallback_colours_match_the_token_table", () => {
+    const src = readFileSync(resolve(__dirname, "map/Scene3D.tsx"), "utf8");
+    const block = /TOKEN_FALLBACK[^{]*\{([^}]*)\}/.exec(src)?.[1] ?? "";
+    const pairs = [...block.matchAll(/"--([\w-]+)":\s*"(#[0-9A-Fa-f]{6})"/g)];
+    expect(pairs.length).toBeGreaterThan(0);
+    for (const m of pairs) expect((m[2] ?? "").toLowerCase(), `--${m[1]}`).toBe((TOKENS[m[1] ?? ""] ?? "").toLowerCase());
+  });
+
   it("no_external_urls", () => {
     expect(css).not.toMatch(/url\(\s*["']?https?:/i);
     expect(css).not.toMatch(/@import\s+url\(\s*["']?http/i);

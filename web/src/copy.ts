@@ -174,7 +174,7 @@ export const copy = {
     me: "Me",
     tabs: "Main sections",
     account: "Account",
-    signedInAs: (actor: string) => `Signed in as ${actor}`,
+    signedInAs: (name: string) => `Signed in as ${name}`,
     signOut: "Sign out",
     loadingSite: "Loading site…",
     siteRefreshFailed: (why: string) => `Could not refresh this site's details. ${why}`,
@@ -204,7 +204,6 @@ export const copy = {
 
   map: {
     title: "Map",
-    intro: "Which spaces are safe for which work, and why.",
     loading: "Loading the site…",
     workType: "Work type",
     noWorkTypes: "The site's rule packs define no work types.",
@@ -258,12 +257,9 @@ export const copy = {
   },
 
   decision: {
-    reasons: "Why",
     noReasons: "No reasons given.",
     source: "Source",
     controls: "Required controls",
-    relatedPermits: "Related permits",
-    related: "Also involved",
     evaluatedAt: (when: string) => `Decided by the server at ${when}`,
     notCurrent:
       "Not current: live updates are not connected, so this may have changed. Do not rely on it.",
@@ -281,6 +277,7 @@ export const copy = {
     reasonCount: (n: number) => `${n} reasons`,
     source: "Source",
     noReasons: "The server gave no reasons.",
+    lastKnown: "Last known reasons (not current)",
     relatedPermits: "Permits involved",
     holds: "holds it.",
     someone: "Someone",
@@ -379,10 +376,13 @@ export const copy = {
     newPermit: "New permit",
     hideNew: "Hide the form",
     back: "All permits",
-    requestedBy: (name: string) => `Requested by ${name}`,
+    heldBy: (name: string) => `Held by ${name}`,
     progress: "Progress",
     steps: { requested: "Requested", approved: "Approved", active: "Active", closed: "Closed" },
-    stepState: { done: "done", current: "now", todo: "not yet" },
+    stepState: { done: "done", current: "now", todo: "not yet", skipped: "skipped" },
+    skippedMark: "skipped (override)",
+    approvedLabel: "Approved",
+    approvedNo: "No",
     marks: {
       blocked: "blocked",
       overridden: "overridden",
@@ -648,9 +648,5 @@ export const copy = {
     controlExpired: (k: string) => `${k} has expired. Confirm it again.`,
     constraint: (c: string) => `A site rule (${c}) is not met.`,
     cannotCheck: (message: string) => `Permo couldn't check this: ${message}`,
-  },
-
-  people: {
-    you: "you",
   },
 } as const;

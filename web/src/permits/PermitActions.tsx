@@ -185,7 +185,8 @@ export function PermitActions({
                   </button>
                 ))}
               </div>
-              <p className="muted small">{stale ? copy.permits.actionsOff : copy.permits.actionsHint}</p>
+              {/* Stale: the "Waiting on" line carries the not-current note. */}
+              {!stale && <p className="muted small">{copy.permits.actionsHint}</p>}
             </>
           )}
 

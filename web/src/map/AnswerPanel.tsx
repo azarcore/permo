@@ -3,23 +3,19 @@
 // permits involved, and the controls needed. Display only: nothing here
 // decides or infers anything.
 
+import type { ReactNode } from "react";
 import { Link, useParams } from "react-router";
 
 import type { Decision } from "../api/events";
 import { useMembers, type SpaceView } from "../api/queries";
 import { paths } from "../app/paths";
 import { copy, localName } from "../copy";
+import { actorLabel } from "../people/ActorName";
 import { phraseReasons, type PhraseContext } from "../outcome/phrases";
 import { whenShort } from "../permits/format";
 import { shownVerdict, type VerdictShown } from "../verdict/Verdict";
 
 const PERMIT_REF = "permit:";
-
-/** The holder's name; never the raw id (an unknown holder is "Someone"). */
-function holderName(members: readonly { actor: string; name?: string | null }[] | undefined, id: string): string {
-  const name = members?.find((m) => m.actor === id)?.name;
-  return name !== undefined && name !== null && name !== "" ? name : copy.answer.someone;
-}
 
 const ICONS: Record<VerdictShown, string> = { green: "✓", conditional: "!", red: "✕", unknown: "?" };
 
@@ -60,6 +56,16 @@ export function AnswerPanel({
     }
   }
 
+  const wrap = (body: ReactNode) =>
+    current ? (
+      body
+    ) : (
+      <details className="answer__last">
+        <summary>{copy.answer.lastKnown}</summary>
+        {body}
+      </details>
+    );
+
   const headingId = `answer-${space.id}`;
   return (
     <section className="answer" aria-labelledby={headingId}>
@@ -75,8 +81,11 @@ export function AnswerPanel({
         <span className="answer__word">{word}</span>
       </p>
       {!current && decision !== undefined && <p className="answer__stale small">{notCurrentText}</p>}
-      {decision !== undefined && (
-        <>
+      {/* Not current: only the grey verdict and the note show; what the
+          server last said is kept, closed, behind a disclosure. */}
+      {decision !== undefined &&
+        wrap(
+          <>
           {lines.length === 0 ? (
             <p className="muted">{copy.answer.noReasons}</p>
           ) : (
@@ -121,7 +130,7 @@ export function AnswerPanel({
                       </Link>
                       {p !== undefined && (
                         <p className="small">
-                          {!members.isPending && `${holderName(members.data, p.holder)} ${copy.answer.holds}`}
+                          {!members.isPending && `${actorLabel(members.data, p.holder)} ${copy.answer.holds}`}
                           {p.window.end != null && ` ${copy.answer.plannedEnd(whenShort(p.window.end))}`}
                         </p>
                       )}
@@ -142,8 +151,8 @@ export function AnswerPanel({
             </>
           )}
           <p className="muted small">{copy.answer.answeredBy(whenShort(decision.evaluated_at))}</p>
-        </>
-      )}
+        </>,
+        )}
     </section>
   );
 }

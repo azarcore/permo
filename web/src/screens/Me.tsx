@@ -7,6 +7,7 @@ import { useAuth } from "../api/auth";
 import { useMembers } from "../api/queries";
 import { isSafetyManager, useSite, useSites } from "../api/sites";
 import { paths } from "../app/paths";
+import { actorLabel } from "../people/ActorName";
 import { copy, roleLabel } from "../copy";
 
 export function Me() {
@@ -15,8 +16,8 @@ export function Me() {
   const members = useMembers(site);
   const siteQuery = useSite(site);
   const sites = useSites();
-  const name = members.data?.find((m) => m.actor === actor)?.name;
-  const shownName = name !== undefined && name !== null && name !== "" ? name : (actor ?? "");
+  // The name, never the id; nothing while the member list loads.
+  const shownName = actor === null || members.isPending ? "" : actorLabel(members.data, actor);
   const roles = siteQuery.data?.roles_of_caller ?? [];
 
   return (

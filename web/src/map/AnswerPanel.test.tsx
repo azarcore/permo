@@ -112,6 +112,33 @@ describe("AnswerPanel", () => {
     }
   });
 
+  it("not_current_hides_reasons_cards_and_controls_behind_a_closed_disclosure", async () => {
+    const { container } = show({
+      current: false,
+      decision: dec({ controls: [{ kind: "fire-watch", params: {} }] } as Partial<Decision>),
+    });
+    expect(screen.getByText("Not current")).toBeInTheDocument();
+    const disclosure = container.querySelector("details.answer__last");
+    expect(disclosure).not.toBeNull();
+    expect(disclosure).not.toHaveAttribute("open");
+    expect(within(disclosure as HTMLElement).getByText("Last known reasons (not current)")).toBeInTheDocument();
+    // Everything the server last said is inside it; nothing outside.
+    const outside = (text: RegExp | string) =>
+      screen.queryAllByText(text).filter((el) => !(disclosure as HTMLElement).contains(el));
+    expect(outside(/is under way here/)).toHaveLength(0);
+    expect(outside("Permits involved")).toHaveLength(0);
+    expect(outside("Needed controls")).toHaveLength(0);
+    expect(outside(/Answered by the Permo server/)).toHaveLength(0);
+    expect(screen.queryByText("The server gave no reasons.")).toBeNull();
+    await userEvent.click(screen.getByText("Last known reasons (not current)"));
+    expect(within(disclosure as HTMLElement).getByText("Needed controls")).toBeVisible();
+  });
+
+  it("current_answer_has_no_last_known_disclosure", () => {
+    const { container } = show();
+    expect(container.querySelector("details.answer__last")).toBeNull();
+  });
+
   it("verdict_alone_is_live_region", () => {
     const { container } = show();
     const live = container.querySelectorAll("[aria-live]");

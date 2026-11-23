@@ -5,8 +5,9 @@ import { Link, NavLink, Outlet, useParams } from "react-router";
 
 import { useAuth } from "../api/auth";
 import { userMessage } from "../api/client";
-import { usePermits } from "../api/queries";
+import { useMembers, usePermits } from "../api/queries";
 import { isSafetyManager, useSite, useSites } from "../api/sites";
+import { actorLabel } from "../people/ActorName";
 import { ENDED_STATES } from "../permits/lifecycle";
 import { copy } from "../copy";
 import { LiveIndicator, NotLiveBanner } from "../live/LiveIndicator";
@@ -17,13 +18,17 @@ import { TabBar } from "./TabBar";
 import { PHONE, useMediaQuery } from "./useMediaQuery";
 
 
-function AccountMenu() {
+function AccountMenu({ site }: { site: string }) {
   const { actor, signOut } = useAuth();
+  const members = useMembers(site);
   return (
     <details className="account">
       <summary className="button button--quiet">{copy.shell.account}</summary>
       <div className="account__panel">
-        {actor !== null && <p className="muted mono small">{copy.shell.signedInAs(actor)}</p>}
+        {/* The name, never the id; nothing while the member list loads. */}
+        {actor !== null && !members.isPending && (
+          <p className="muted small">{copy.shell.signedInAs(actorLabel(members.data, actor))}</p>
+        )}
         <button type="button" className="button" onClick={() => void signOut()}>
           {copy.shell.signOut}
         </button>
@@ -86,7 +91,7 @@ function SiteFrame({ site }: { site: string }) {
         )}
         <div className="shell__tools">
           <LiveIndicator />
-          {!phone && <AccountMenu />}
+          {!phone && <AccountMenu site={site} />}
         </div>
       </header>
       <main id="main" className="shell__main" tabIndex={-1}>

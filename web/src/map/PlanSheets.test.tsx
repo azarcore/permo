@@ -206,6 +206,26 @@ describe("PlanSheets", () => {
     expect(screen.queryByRole("button", { name: /^Building/ })).toBeNull();
   });
 
+  it("other_sheet_range_ignores_the_spanning_rooms_filtered_out", () => {
+    const building = {
+      id: "bldg",
+      name: "Building",
+      parent: null,
+      level: false,
+      tags: [],
+      shape: box(0, 0, 0, 60, 30, 12),
+    } as unknown as SpaceView;
+    // Above the yard (z 0 to 3): only the building's range reached it.
+    const high = { id: "HIGH-1", volume: box(72, 2, 8, 76, 6, 10) } as unknown as PermitView;
+    render(<PlanSheets {...props({ spaces: [...spaces, building], permits: [high] })} />);
+    expect(within(screen.getByRole("group", { name: "Other plan" })).queryByText("HIGH-1")).toBeNull();
+    // It is still drawn where it is inside the yard's range.
+    cleanup();
+    const low = { id: "LOW-1", volume: box(72, 2, 1, 76, 6, 2) } as unknown as PermitView;
+    render(<PlanSheets {...props({ spaces: [...spaces, building], permits: [low] })} />);
+    expect(within(screen.getByRole("group", { name: "Other plan" })).getByText("LOW-1")).toBeTruthy();
+  });
+
   it("container_on_level_is_outline_only", () => {
     // L2-office holds L2-desk: an outline, not a button, with no verdict label.
     const { container } = render(<PlanSheets {...props()} />);

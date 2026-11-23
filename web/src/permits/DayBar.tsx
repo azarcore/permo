@@ -19,7 +19,7 @@ function midnight(d: Date): number {
 export function DayBar({ start, end }: { start: string; end: string }) {
   const s = new Date(start);
   const e = new Date(end);
-  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime()) || e.getTime() < s.getTime()) return <></>;
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime()) || e.getTime() < s.getTime()) return null;
 
   const from = midnight(s);
   // Up to the midnight at or after the end (a window ending at midnight stops there).

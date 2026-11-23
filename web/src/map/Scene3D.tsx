@@ -61,7 +61,10 @@ interface Palette {
   edge: Record<VerdictShown, string>;
 }
 
-/** Fallbacks: the token values, should the stylesheet not be loaded. */
+/**
+ * Fallbacks: the token values, should the stylesheet not be loaded. Keep in
+ * step with the token table in theme.css (web/src/theme.test.ts pins those).
+ */
 const TOKEN_FALLBACK: Record<string, string> = {
   "--paper": "#F2F4F5",
   "--sheet": "#FFFFFF",
@@ -96,15 +99,9 @@ function readPalette(): Palette {
   };
 }
 
-/** The theme's colours, re-read when the colour scheme changes. */
+/** The theme's colours (there is no dark mode, so they are read once). */
 function usePalette(): Palette {
-  const [palette, setPalette] = useState(readPalette);
-  useEffect(() => {
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const update = () => setPalette(readPalette());
-    media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
-  }, []);
+  const [palette] = useState(readPalette);
   return palette;
 }
 
@@ -268,7 +265,8 @@ function Room({
   const { geoms, edges } = useShapeGeometry(shape, !edgesOnly);
   const style = VERDICT_STYLES[verdict];
   const map = fills[verdict];
-  const edge = palette.edge[verdict];
+  // A container is not a room: its edges are the neutral drawing colour, not a verdict's.
+  const edge = edgesOnly ? palette.draw : palette.edge[verdict];
   const onClick = clickTo(id, onSelect);
   return (
     <group>

@@ -154,6 +154,16 @@ export function planSheets(spaces: readonly SpaceView[]): PlanSheet[] {
   return [...levels, ...sheets.filter((s) => s.level === null)];
 }
 
+/**
+ * The sheet with only `rooms` on it. The "Other" sheet's range follows its
+ * rooms, so it is taken again from the ones left; a level keeps its own.
+ */
+export function withRooms(sheet: PlanSheet, rooms: PlanRoom[]): PlanSheet {
+  if (sheet.level !== null) return { ...sheet, rooms };
+  const all = rooms.reduce((acc, r) => merge(acc, bounds3(r.space.shape)), NONE);
+  return { ...sheet, rooms, zMin: all.min[2], zMax: all.max[2], drawMin: all.min[2], drawMax: all.max[2] };
+}
+
 /** The ids of spaces that are the parent of another space (containers). */
 export function parentIds(spaces: readonly SpaceView[]): Set<string> {
   return new Set(spaces.flatMap((s) => (s.parent == null ? [] : [s.parent])));

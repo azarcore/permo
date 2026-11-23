@@ -25,11 +25,11 @@ import { copy, localName, roleLabel } from "../copy";
 import { useShownCurrent } from "../live/LiveProvider";
 import { Countdown } from "../override/Countdown";
 import { OverrideAction } from "../override/OverrideDialog";
-import { ActorName } from "../people/ActorName";
+import { ActorName, actorLabel } from "../people/ActorName";
 import { roomsOverlapping } from "../map/plan";
 import { Verdict, shownVerdict } from "../verdict/Verdict";
 import { DayBar } from "./DayBar";
-import { when, whenShort } from "./format";
+import { whenShort } from "./format";
 import { History } from "./History";
 import { lifecycle, permitTitle, STEPS, waitingOn } from "./lifecycle";
 import { PermitActions } from "./PermitActions";
@@ -54,12 +54,6 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
 }
 
 const ICONS = { green: "✓", conditional: "!", red: "✕", unknown: "?" } as const;
-
-/** The requester's name; never the raw id. */
-function requesterName(members: readonly { actor: string; name?: string | null }[] | undefined, id: string): string {
-  const name = members?.find((m) => m.actor === id)?.name;
-  return name !== undefined && name !== null && name !== "" ? name : copy.answer.someone;
-}
 
 export function PermitDetail() {
   const { site = "", permit: id = "" } = useParams();
@@ -90,7 +84,7 @@ export function PermitDetail() {
           {title}
         </h1>
         {p !== undefined && !members.isPending && (
-          <p className="tag__by muted">{copy.permits.requestedBy(requesterName(members.data, p.holder))}</p>
+          <p className="tag__by muted">{copy.permits.heldBy(actorLabel(members.data, p.holder))}</p>
         )}
       </header>
 
@@ -103,7 +97,7 @@ export function PermitDetail() {
       {p !== undefined && (
         <div className="permit__layout">
           <div className="permit__main">
-            <StepBar state={p.state} />
+            <StepBar state={p.state} approved={p.approved} />
             <PermitFacts p={p} rooms={rooms} spaces={spaces} />
             <Controls p={p} />
             <LastDecision
@@ -121,6 +115,7 @@ export function PermitDetail() {
                 p={p}
                 callerRoles={siteQuery.data?.roles_of_caller ?? []}
                 catalog={catalog.data}
+                stale={permit.status !== "success"}
               />
               <PermitActions
                 site={site}
@@ -140,15 +135,23 @@ export function PermitDetail() {
   );
 }
 
-function StepBar({ state }: { state: string }) {
+function StepBar({ state, approved }: { state: string; approved: boolean }) {
   const { step, mark } = lifecycle(state);
   const at = step === null ? -1 : STEPS.indexOf(step);
   return (
     <>
       <ol className="steps" aria-label={copy.permits.progress}>
         {STEPS.map((name, i) => {
-          const status = i < at ? "done" : i === at ? "current" : "todo";
-          const text = `${copy.permits.steps[name]}${name === step && mark !== null ? `: ${copy.permits.marks[mark]}` : ""}`;
+          // Overridden straight from requested: the permit was never approved.
+          const skipped = name === "approved" && !approved && step === "active";
+          const status = skipped ? "skipped" : i < at ? "done" : i === at ? "current" : "todo";
+          const text = `${copy.permits.steps[name]}${
+            skipped
+              ? `: ${copy.permits.skippedMark}`
+              : name === step && mark !== null
+                ? `: ${copy.permits.marks[mark]}`
+                : ""
+          }`;
           return (
             <li
               key={name}
@@ -177,6 +180,7 @@ function PermitFacts({ p, rooms, spaces }: { p: PermitView; rooms: readonly Spac
   return (
     <section className="permit__section" aria-label={copy.permits.details}>
       <dl className="facts">
+        {!p.approved && <Fact label={copy.permits.approvedLabel}>{copy.permits.approvedNo}</Fact>}
         <Fact label={copy.permits.where}>
           <p className="facts__line">
             {rooms.length === 0
@@ -205,10 +209,13 @@ function WaitingLine({
   p,
   callerRoles,
   catalog,
+  stale,
 }: {
   p: PermitView;
   callerRoles: readonly string[];
   catalog: ReturnType<typeof useCatalog>["data"];
+  /** Old data: PermitActions offers no action on it, so the line must not promise one. */
+  stale: boolean;
 }) {
   const w =
     catalog === undefined
@@ -218,7 +225,11 @@ function WaitingLine({
       : waitingOn(p, callerRoles, catalog);
   return (
     <p className="permit__waiting-line">
-      {w.kind === "you" ? copy.permits.waitingYou(w.roles.map(roleLabel).join(", ")) : copy.permits.waitingNothing}
+      {w.kind === "you"
+        ? stale
+          ? copy.permits.actionsOff
+          : copy.permits.waitingYou(w.roles.map(roleLabel).join(", "))
+        : copy.permits.waitingNothing}
     </p>
   );
 }
@@ -260,7 +271,7 @@ function SideBlocks({ p, current }: { p: PermitView; current: boolean }) {
             <Fact label={copy.permits.overrideCategory}>{ov.category}</Fact>
             <Fact label={copy.permits.overrideReason}>{ov.reason}</Fact>
             <Fact label={copy.permits.overrideExpires}>
-              <time dateTime={ov.expires_at}>{when(ov.expires_at)}</time>
+              <time dateTime={ov.expires_at}>{whenShort(ov.expires_at)}</time>
             </Fact>
           </dl>
           <Countdown expiresAt={ov.expires_at} current={current} />
@@ -274,7 +285,7 @@ function SideBlocks({ p, current }: { p: PermitView; current: boolean }) {
           <p>
             {copy.permits.handoverText} <ActorName id={handover.to} /> {copy.permits.handoverBy}{" "}
             <ActorName id={handover.offered_by} /> {copy.permits.handoverAt}{" "}
-            <time dateTime={handover.offered_at}>{when(handover.offered_at)}</time>
+            <time dateTime={handover.offered_at}>{whenShort(handover.offered_at)}</time>
           </p>
         </Section>
       )}
@@ -299,7 +310,7 @@ function Controls({ p }: { p: PermitView }) {
                 <span>
                   {copy.permits.confirmedBy} <ActorName id={c.confirmed_by} />
                   {c.valid_until !== undefined && c.valid_until !== null && (
-                    <>, {copy.permits.validUntil(when(c.valid_until))}</>
+                    <>, {copy.permits.validUntil(whenShort(c.valid_until))}</>
                   )}
                 </span>
               )}
@@ -348,7 +359,7 @@ function LastDecision({ p, current }: { p: PermitView; current: boolean }) {
               ))}
             </p>
           )}
-          <p className="muted small">{copy.decision.evaluatedAt(when(decision.evaluated_at))}</p>
+          <p className="muted small">{copy.decision.evaluatedAt(whenShort(decision.evaluated_at))}</p>
         </>
       )}
     </Section>

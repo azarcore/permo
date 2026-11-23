@@ -238,7 +238,7 @@ describe("permits", () => {
     );
     renderApp("/sites/s1/permits/HOT-1");
     await screen.findByRole("heading", { level: 1, name: "Hot work in the level 2 plant room" });
-    expect(screen.queryByText(/Requested by/)).toBeNull();
+    expect(screen.queryByText(/Held by/)).toBeNull();
   });
 
   it("tag_header_and_step_bar", async () => {
@@ -249,7 +249,7 @@ describe("permits", () => {
       await screen.findByRole("heading", { level: 1, name: "Hot work in the level 2 plant room" }),
     ).toBeInTheDocument();
     expect(screen.getByText("HOT-1")).toBeInTheDocument();
-    expect(await screen.findByText("Requested by Alice")).toBeInTheDocument();
+    expect(await screen.findByText("Held by Alice")).toBeInTheDocument();
     const steps = within(screen.getByRole("list", { name: "Progress" })).getAllByRole("listitem");
     expect(steps.map((li) => li.getAttribute("data-step-state"))).toEqual(["current", "todo", "todo", "todo"]);
     expect(steps[0]).toHaveAttribute("aria-current", "step");
@@ -264,6 +264,75 @@ describe("permits", () => {
     const steps = within(await screen.findByRole("list", { name: "Progress" })).getAllByRole("listitem");
     expect(within(steps[1] as HTMLElement).getByText("Approved: blocked")).toBeInTheDocument();
     expect(steps.map((li) => li.getAttribute("data-step-state"))).toEqual(["done", "current", "todo", "todo"]);
+  });
+
+  it("holder_is_labelled_held_by_not_requested_by", async () => {
+    current = permitView({ state: "active", approved: true, holder: "u-bob" });
+    mockFetch(...siteRoutes());
+    await openDetail();
+    expect(await screen.findByText("Held by Bob")).toBeInTheDocument();
+    expect(screen.queryByText(/Requested by/)).toBeNull();
+  });
+
+  it("override_from_requested_skips_the_approved_step", async () => {
+    for (const state of ["active_overridden", "suspended", "suspended_system"]) {
+      current = permitView({ state, approved: false });
+      mockFetch(...siteRoutes());
+      const { unmount } = renderApp("/sites/s1/permits/HOT-1");
+      const steps = within(await screen.findByRole("list", { name: "Progress" })).getAllByRole("listitem");
+      expect(steps.map((li) => li.getAttribute("data-step-state")), state).toEqual(["done", "skipped", "current", "todo"]);
+      expect(within(steps[1] as HTMLElement).getByText("Approved: skipped (override)")).toBeInTheDocument();
+      const facts = screen.getByRole("region", { name: "Details" });
+      expect(within(facts).getByText("Approved")).toBeInTheDocument();
+      expect(within(facts).getByText("No")).toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it("approved_permit_overridden_keeps_approved_done", async () => {
+    current = permitView({ state: "active_overridden", approved: true });
+    mockFetch(...siteRoutes());
+    await openDetail();
+    const steps = within(await screen.findByRole("list", { name: "Progress" })).getAllByRole("listitem");
+    expect(steps.map((li) => li.getAttribute("data-step-state"))).toEqual(["done", "done", "current", "todo"]);
+    const facts = screen.getByRole("region", { name: "Details" });
+    expect(within(facts).queryByText("No")).toBeNull();
+  });
+
+  it("waiting_line_does_not_promise_buttons_on_old_data", async () => {
+    current = permitView({ allowed_transitions: ["approve"] });
+    const stream = pushableStream();
+    let failing = false;
+    mockFetch(
+      stream.route,
+      (req) =>
+        failing && req.url === "/api/sites/s1/permits/HOT-1"
+          ? json(500, { error: "internal", message: "boom" })
+          : undefined,
+      ...siteRoutes(),
+    );
+    await openDetail();
+    const waiting = await screen.findByRole("region", { name: "Waiting on" });
+    expect(await within(waiting).findByText("You, as requester")).toBeInTheDocument();
+    failing = true;
+    stream.push(frame(41, "permit_transitioned"));
+    expect(await within(waiting).findByText(copy.permits.actionsOff)).toBeInTheDocument();
+    expect(within(waiting).queryByText(/^You, as/)).toBeNull();
+    expect(within(waiting).getAllByText(copy.permits.actionsOff)).toHaveLength(1);
+    expect(within(waiting).getByRole("button", { name: "Approve" })).toBeDisabled();
+  });
+
+  it("times_on_the_detail_are_short_local_times", async () => {
+    current = permitView({
+      state: "active_overridden",
+      approved: true,
+      override: { by: "u-bob", category: "fire", reason: "x", expires_at: "2020-03-04T09:05:00", from: "approved" },
+      last_decision: { ...greenDecision, evaluated_at: "2020-03-04T09:06:00" },
+    });
+    mockFetch(...siteRoutes());
+    await openDetail();
+    expect(await screen.findByText("4 Mar 2020 09:05")).toBeInTheDocument();
+    expect(screen.getByText(/Decided by the server at 4 Mar 2020 09:06/)).toBeInTheDocument();
   });
 
   it("where_overlaps_and_exact_volume", async () => {

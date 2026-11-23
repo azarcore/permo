@@ -120,7 +120,7 @@ describe("cutawayLayout", () => {
     expect(room("yard")?.dz).toBe(0);
   });
 
-  it("containers_and_spanning_other_spaces_are_edges_only", () => {
+  it("only_spaces_that_hold_others_are_edges_only", () => {
     const layout = cutawayLayout(withBuilding, null);
     const edgesOnly = (id: string) => layout.rooms.find((r) => r.space.id === id)?.edgesOnly;
     expect(edgesOnly("L2-office")).toBe(true); // holds the desk area

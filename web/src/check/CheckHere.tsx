@@ -23,7 +23,7 @@ import {
 import { ErrorNotice } from "../app/ErrorNotice";
 import { copy, localName } from "../copy";
 import { useLive, type Live } from "../live/LiveProvider";
-import { groupByLevel } from "../map/SpaceList";
+import { groupByLevel, levelOf } from "../map/SpaceList";
 import type { PhraseContext } from "../outcome/phrases";
 import { PhoneVerdict } from "./PhoneVerdict";
 
@@ -117,8 +117,12 @@ export function CheckHere() {
       requestedWorkType: workType === undefined ? undefined : names.get(workType.id),
     };
   }, [workTypes, permits.data, areas.data, workType]);
-  const parent = space?.parent == null ? undefined : spaces.find((s) => s.id === space.parent);
-  const levelName = parent?.level === true ? parent.name : null;
+  // The nearest level above the space (as on the map), not just its parent.
+  const levelId = useMemo(
+    () => (space === undefined ? null : levelOf(space, new Map(spaces.map((s) => [s.id, s])))),
+    [space, spaces],
+  );
+  const levelName = levelId === null || levelId === space?.id ? null : (spaces.find((s) => s.id === levelId)?.name ?? null);
 
   const check = useMutation({
     mutationFn: async ({ space: s, workType: w }: CheckInput): Promise<CheckResult> => {

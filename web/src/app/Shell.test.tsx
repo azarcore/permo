@@ -131,6 +131,34 @@ describe("shell", () => {
     await waitFor(() => expect(sessionStorage.getItem(TOKEN_KEY)).toBeNull());
   });
 
+  it("desktop_account_menu_shows_the_name_never_the_id", async () => {
+    phone(false);
+    mockFetch(...routes([]));
+    renderApp("/sites/s1/me");
+    expect(await screen.findByText("Signed in as Ana Reyes")).toBeInTheDocument();
+    expect(screen.queryByText(/Signed in as ana$/)).toBeNull();
+  });
+
+  it("account_menu_says_nothing_while_members_load_and_someone_for_unknown", async () => {
+    phone(false);
+    mockFetch(
+      (req) => (req.url === "/api/sites/s1/members" ? new Promise<Response>(() => undefined) : undefined),
+      ...routes([]),
+    );
+    renderApp("/sites/s1/me");
+    await screen.findByRole("navigation", { name: copy.shell.nav });
+    expect(screen.queryByText(/Signed in as/)).toBeNull();
+    expect(screen.queryByText("ana")).toBeNull();
+  });
+
+  it("me_never_shows_the_actor_id", async () => {
+    phone(true);
+    mockFetch(on("GET", "/api/sites/s1/members", () => json(200, [])), ...routes([]));
+    renderApp("/sites/s1/me");
+    expect(await screen.findByText("Someone", { selector: ".me__name" })).toBeInTheDocument();
+    expect(screen.queryByText("ana")).toBeNull();
+  });
+
   it("me_shows_manager_links_for_safety_managers", async () => {
     phone(true);
     mockFetch(...routes([], [], ["area-authority"]));

@@ -16,6 +16,7 @@ import {
   projectShape,
   scaleBarMetres,
   spansLevels,
+  withRooms,
   zOnSheet,
   type PlanPart,
   type PlanSheet,
@@ -123,10 +124,12 @@ export function PlanSheets({
     const all = planSheets(spaces);
     return all
       .filter((s) => level === null || s.level?.id === level)
-      .map((s) => ({
-        ...s,
-        rooms: s.rooms.filter((r) => !(s.level === null && spansLevels(r.space.shape, all))),
-      }))
+      .map((s) =>
+        withRooms(
+          s,
+          s.rooms.filter((r) => !(s.level === null && spansLevels(r.space.shape, all))),
+        ),
+      )
       .filter((s) => s.level !== null || s.rooms.length > 0);
   }, [spaces, level]);
   const boxes = sheets.map(sheetBox);

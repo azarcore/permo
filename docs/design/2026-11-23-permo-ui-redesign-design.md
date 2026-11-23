@@ -52,7 +52,7 @@ Success: someone who has never seen Permo opens the demo and, without help, can 
    - "Where", naming the rooms the volume overlaps (§6.4), with exact coordinates behind a disclosure;
    - "When", as text plus a day bar;
    - controls and history as a timeline.
-   - A side panel, "Waiting on", says who acts next: "You, as area authority" when the server lists a transition this user can take, otherwise the role the catalog says can. It holds the action buttons (primary action first) and the server's current answer for the permit's room.
+   - A side panel, "Waiting on", says who acts next: "You, as area authority" when the server lists a transition this user can take, otherwise "Nothing for you to do on this permit" (the server's `allowed_transitions` is the only source; no other people's roles are guessed). It holds the action buttons (primary action first) and the server's current answer for the permit's room.
 6. **Phone "Check here":** where you are, then a full-width verdict block with a one-word answer ("No.", "Yes.", "Yes, with controls.", "Not current"), one plain sentence of why, and the recorded-check note. Two large buttons: "Check again" and "Different work or place".
 7. **Navigation:** a top bar on desktop (Map, Permits with an open count, Overrides when the role sees them, live status, the user's name). On a phone, a bottom tab bar: Map, Check here, Permits, Me.
 8. **Every other screen gets the same restyle:** sign in, site picker, permit list, create permit, sign dialog, override dialog and countdown, overrides report, area controls. Area controls move from below the map into their own screen ("Areas"), reached from the map's toolbar by people whose roles allow them.
@@ -129,7 +129,7 @@ Rules for the phrasing:
 - It is labelled "Overlaps", never "In", because it is computed for display and isn't a safety fact.
 
 ### 6.5 Waiting on
-- From `allowed_transitions` (what this user can do now). If that is empty, the catalog's approvals give the roles for the permit type's next step. If neither is known, it says "No action open".
+- From `allowed_transitions` (what this user can do now). If that is empty, it says "Nothing for you to do on this permit": no other people's roles are guessed (see §6.7 item 1).
 - The "Right now in this room" answer on the permit uses the verdict map the client already holds for the permit's work type. It is shown with the same greying rules.
 
 ### 6.6 Copy
@@ -146,6 +146,7 @@ Rules for the phrasing:
   - `approved` and `approved_blocked` → Approved;
   - `active`, `active_overridden`, `suspended`, `suspended_system` and `awaiting_close` → Active;
   - `closed`, `expired`, `rejected` and `cancelled` → Closed.
+  - A permit in an active-step state whose `approved` is false (overridden straight from requested) shows the Approved step as "skipped (override)", not done, with an "Approved: No" fact.
 - These states also get a side mark: blocked, overridden, suspended, suspended by the system, closing, expired, rejected and cancelled.
 
 **2. Phrases.** There is one server reason per hazard tag. They are grouped by related permit, and the count is shown.

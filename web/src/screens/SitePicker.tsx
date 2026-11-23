@@ -4,12 +4,14 @@ import { Link, Navigate, useLocation, useNavigate } from "react-router";
 
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
+import { cn } from "@/lib/utils";
 
 import { userMessage } from "../api/client";
 import { useSites } from "../api/sites";
 import { ErrorNotice, Notice } from "../app/Notice";
 import { PageHeader } from "../app/PageHeader";
 import { paths } from "../app/paths";
+import { SOFT_CARD } from "../app/soft";
 import { BrandMark } from "../app/BrandMark";
 import { copy, roleLabel } from "../copy";
 import type { LeftSiteState } from "../live/LiveProvider";
@@ -78,7 +80,7 @@ export function SitePicker() {
       {sites.data.length === 0 ? (
         <Notice>{copy.sites.none}</Notice>
       ) : (
-        <Card className="gap-0 overflow-hidden rounded-2xl border-hairline py-0 shadow-none">
+        <Card className={cn(SOFT_CARD, "gap-0 overflow-hidden py-0")}>
           <ul className="divide-y divide-hairline">
             {sites.data.map((s) => (
               <li key={s.site}>

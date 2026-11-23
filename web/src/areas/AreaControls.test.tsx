@@ -146,6 +146,7 @@ describe("area controls", () => {
     expect(item).toHaveTextContent("EVAC-1");
     expect(await within(item).findByText("Level 2 plant room")).toBeInTheDocument();
 
+    expect(within(item).getByRole("button", { name: "Reopen Plant room evacuated" })).toHaveClass("h-11");
     await user.click(within(item).getByRole("button", { name: "Reopen Plant room evacuated" }));
     await user.click(within(item).getByRole("button", { name: "Reopen" }));
     await r.findByText("Done");

@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils";
 import type { Decision } from "../api/events";
 import type { SpaceView } from "../api/queries";
 import { paths } from "../app/paths";
+import { ID_PILL } from "../app/soft";
 import { copy, localName } from "../copy";
 import { phraseReasons, type PhraseContext } from "../outcome/phrases";
 import { whenShort } from "../permits/format";
@@ -156,7 +157,7 @@ export function PhoneVerdict({
                 return (
                   // A permit link is a control: at least 44 px tall.
                   <li key={id} className="flex min-h-11 items-center gap-2">
-                    <Badge asChild variant="outline" className="h-11 min-w-11 justify-center rounded-xl border-transparent bg-pill px-3 font-mono font-bold text-primary">
+                    <Badge asChild variant="outline" className={cn(ID_PILL, "h-11 min-w-11 justify-center rounded-xl px-3")}>
                       <Link to={paths.permit(site, id)}>{id}</Link>
                     </Badge>
                     {work !== undefined && <span className="text-sm">{work}</span>}

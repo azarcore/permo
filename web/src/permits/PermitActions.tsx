@@ -177,7 +177,7 @@ export function PermitActions({
                     type="button"
                     variant={variant(i)}
                     size="lg"
-                    className="w-full font-bold"
+                    className="h-11 w-full font-bold md:h-10"
                     aria-expanded={name === "suspend" || name === "handover" ? asking?.kind === name : undefined}
                     disabled={stale}
                     onClick={() => start(name)}
@@ -191,7 +191,7 @@ export function PermitActions({
                     type="button"
                     variant={variant(permit.allowed_transitions.length + i)}
                     size="lg"
-                    className="w-full font-bold"
+                    className="h-11 w-full font-bold md:h-10"
                     disabled={stale}
                     onClick={() => void confirmControl(kind)}
                   >

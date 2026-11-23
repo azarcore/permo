@@ -24,7 +24,7 @@ import { toRfc3339, useAreas, useModel, useSiteName, type AreaView } from "../ap
 import { isSafetyManager, useSite } from "../api/sites";
 import { ErrorNotice, Notice } from "../app/Notice";
 import { PageHeader } from "../app/PageHeader";
-import { IdPill, SOFT_CARD } from "../app/soft";
+import { DARK_BUTTON, IdPill, SOFT_CARD } from "../app/soft";
 import { copy } from "../copy";
 import { Outcome } from "../outcome/Outcome";
 import { fromLocalInput, toLocalInput, whenShort } from "../permits/format";
@@ -206,11 +206,10 @@ function AreaPanel({ site }: { site: string }) {
                       </div>
                     </div>
                   ) : (
-                    <Button
+                    <button
                       type="button"
-                      size="sm"
                       // The dark "secondary strong" row button.
-                      className="w-fit rounded-[10px] bg-foreground px-3.5 font-bold text-background shadow-none hover:bg-foreground/85"
+                      className={cn(DARK_BUTTON, "disabled:pointer-events-none disabled:opacity-50")}
                       disabled={busy}
                       aria-label={copy.areas.reopen(a.label)}
                       ref={(el) => {
@@ -220,7 +219,7 @@ function AreaPanel({ site }: { site: string }) {
                       onClick={() => setConfirming(a.area)}
                     >
                       {copy.areas.reopenShort}
-                    </Button>
+                    </button>
                   )}
                 </li>
               ))}

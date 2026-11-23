@@ -15,17 +15,15 @@ export const CARD_TITLE = "text-[0.9375rem] leading-tight font-extrabold trackin
 
 /** The dark "secondary strong" row button (the Overview's "Review"). */
 export const DARK_BUTTON =
-  "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[10px] bg-foreground px-3.5 text-xs font-bold text-background no-underline outline-none hover:bg-foreground/85 focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:ring-inset";
+  "inline-flex h-11 shrink-0 items-center gap-1.5 rounded-xl bg-foreground px-3.5 md:h-9 text-xs font-bold text-background no-underline outline-none hover:bg-foreground/85 focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:ring-inset";
+
+/** The id pill's look: monospace in a blue-tinted pill (also on a Badge asChild link). */
+export const ID_PILL = "rounded-[10px] border-transparent bg-pill px-2.5 py-1 font-mono font-bold text-primary";
 
 /** A permit or area id: monospace in a blue-tinted pill. */
 export function IdPill({ id, className }: { id: string; className?: string }) {
   return (
-    <span
-      className={cn(
-        "inline-block shrink-0 rounded-[10px] bg-pill px-2.5 py-1 font-mono text-xs font-bold text-primary",
-        className,
-      )}
-    >
+    <span className={cn("inline-block shrink-0 text-xs", ID_PILL, className)}>
       {id}
     </span>
   );

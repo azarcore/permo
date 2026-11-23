@@ -326,6 +326,14 @@ describe("permits", () => {
     expect(buttons).toEqual(["Approve", "Reject"]);
   });
 
+  it("phone_action_buttons_are_44px_tall", async () => {
+    current = permitView({ allowed_transitions: ["approve", "reject"] });
+    mockFetch(...siteRoutes());
+    await openDetail();
+    const actions = await screen.findByRole("region", { name: "Actions" });
+    for (const b of within(actions).getAllByRole("button")) expect(b).toHaveClass("h-11");
+  });
+
   it("no_actions_when_server_allows_none", async () => {
     mockFetch(...siteRoutes());
     await openDetail();

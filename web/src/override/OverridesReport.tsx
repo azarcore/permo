@@ -13,6 +13,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { cn } from "@/lib/utils";
 
 import { ApiError, userMessage } from "../api/client";
+import { ID_PILL, SOFT_CARD } from "../app/soft";
 import { useOverrides, useSiteName, type OverrideReportRow } from "../api/queries";
 import { ErrorNotice, Notice } from "../app/Notice";
 import { PageHeader } from "../app/PageHeader";
@@ -53,7 +54,7 @@ export function OverridesReport() {
       )}
 
       {overrides.isSuccess && (
-        <Card className="gap-0 overflow-hidden rounded-2xl border-hairline py-0 shadow-none">
+        <Card className={cn(SOFT_CARD, "gap-0 overflow-hidden py-0")}>
           {rows.length === 0 ? (
             <p className="px-5 py-8 text-center text-sm text-muted-foreground">{copy.overrides.none}</p>
           ) : (
@@ -84,7 +85,7 @@ export function OverridesReport() {
                     className={cn(r.active && "shadow-[inset_4px_0_0_var(--emergency)]")}
                   >
                     <TableCell className="py-3 pl-5 align-top">
-                      <Badge asChild variant="outline" className="rounded-[10px] border-transparent bg-pill px-2.5 py-1 font-mono font-bold text-primary">
+                      <Badge asChild variant="outline" className={ID_PILL}>
                         <Link to={paths.permit(site, r.permit)}>{r.permit}</Link>
                       </Badge>
                     </TableCell>

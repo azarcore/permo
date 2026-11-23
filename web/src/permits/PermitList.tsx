@@ -15,7 +15,7 @@ import { userMessage } from "../api/client";
 import { usePermits, type PermitView } from "../api/queries";
 import { ErrorNotice } from "../app/Notice";
 import { paths } from "../app/paths";
-import { SOFT_CARD } from "../app/soft";
+import { ID_PILL, SOFT_CARD } from "../app/soft";
 import { copy, stateName } from "../copy";
 import { whenShort } from "./format";
 import { ENDED_STATES, lifecycle } from "./lifecycle";
@@ -103,7 +103,7 @@ export function PermitList({
                   >
                     <TableCell className="py-3 pl-4 align-top whitespace-normal">
                       <div className="grid justify-items-start gap-1">
-                        <Badge asChild variant="outline" className="rounded-[10px] border-transparent bg-pill px-2.5 py-1 font-mono font-bold text-primary">
+                        <Badge asChild variant="outline" className={ID_PILL}>
                           <Link
                             to={{ pathname: paths.permit(site, p.id), search }}
                             aria-current={isSelected ? "page" : undefined}

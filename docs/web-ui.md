@@ -109,19 +109,30 @@ tests keep it so:
 ## The Overview
 
 - **Hero**: a gradient panel (`linear-gradient(120deg, #EEF4FF, #F5F0FF,
-  #FFF6EE)`, radius 20). The headline counts the permits that wait on you, with
-  singular and plural wording. The summary under it says how many spaces allow
-  the current work "right now"; while the data is not current, or the verdict
-  map is still loading, it says "The map is not current.", never a count.
+  #FFF6EE)` from the `--hero-*` tokens in `web/src/index.css`, radius 20). The
+  headline counts the permits that wait on you, with singular and plural
+  wording; while the permits are not current it says "Permits may not be
+  current." instead of a count. The summary under it says how many spaces allow
+  the current work "right now"; while the data is not current, the verdict map
+  or the site model is still loading, or there are no rooms, it says "The map
+  is not current.", never a count (never "0 of 0").
+- **Spaces** are counted one way everywhere (`roomSpaces` in
+  `web/src/map/plan.ts`): spaces on a level that are neither levels nor
+  containers, exactly what the plans and the mini-map draw. The sidebar's site
+  card ("3 levels · 4 spaces" for the demo building) and the hero summary use
+  the same set.
 - **Mini-map** (`web/src/map/MiniMap.tsx`): an isometric SVG of the levels,
   drawn from the same verdict map as the map screen. A room with no verdict is
   grey and dotted, never green; open permits are blue outlines. It is one link
   to the map, named "Site map right now. Open the map"; its visible caption sits
-  beside the link so the link's name is its label alone.
+  beside the link so the link's name is its label alone, and the link is
+  described by that caption, so "Not current" reaches a screen reader too.
 - **Today on site** (`web/src/screens/SiteActivity.tsx`): the latest events as
   one sentence each with a letter-initial avatar and a time. An actor not in
   the member list is "Someone", an unknown event kind gets a neutral sentence;
-  a raw id never shows.
+  a raw id never shows. An area is named by its label, closed and reopened
+  alike (its id when the area list no longer has it). The account avatar in
+  the top bar uses the same initials.
 - **Avatars** take a colour from a fixed palette by a hash of the actor id:
   violet `#7C3AED`, sky `#0369A1`, indigo `#4F46E5`, fuchsia `#A21CAF`, slate
   `#475569` (the spec's `#8B5CF6`, `#0EA5E9`, `#6366F1`, `#D946EF` and `#64748B`
@@ -282,7 +293,7 @@ The tests (`web/e2e/workflow.spec.ts`) run in order against one site: the map
 shows the plant room red with the server's reasons behind Details (SR-WEB-002), a full permit
 life with signing, a second window updating live, check here on a phone
 viewport (no horizontal scroll, 44 px targets, and the phone Overview with its hero
-headline and no sideways scroll at 375 px), a concurrent transition shown
+headline, no sideways scroll and 44 px targets at 375 px), a concurrent transition shown
 as a recorded refusal, closing an area, a refused live feed greying the map
 (the stream is refused and the page reloaded, so it never connects; a live
 connection cut mid-session, a stale feed and a resync are covered by the

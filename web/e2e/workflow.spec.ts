@@ -39,6 +39,40 @@ async function chooseWork(page: Page, name: string) {
 const currentStep = (page: Page) =>
   page.getByRole("list", { name: "Progress" }).locator('li[aria-current="step"]');
 
+/** At 375 px: no horizontal scrolling, and every visible control is at least 44 × 44 px. */
+async function assertPhoneLayout(page: Page) {
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  expect(overflow, "no horizontal scrolling at 375 px").toBeLessThanOrEqual(0);
+  // Every visible control is at least 44 × 44 px (a checkbox or radio
+  // counts by its label).
+  const small = await page.evaluate(() => {
+    const out: string[] = [];
+    const controls = document.querySelectorAll<HTMLElement>(
+      "button, a[href], select, input, textarea, summary",
+    );
+    for (const el of controls) {
+      const target =
+        el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio")
+          ? (el.closest("label") ?? el)
+          : el;
+      const r = target.getBoundingClientRect();
+      const style = getComputedStyle(target);
+      if (r.width === 0 || r.height === 0 || style.visibility === "hidden") continue;
+      // The skip link is off screen until focused.
+      if (r.bottom < 0 || r.right < 0) continue;
+      if (r.width < 44 || r.height < 44) {
+        out.push(
+          `${target.tagName.toLowerCase()} "${(target.textContent ?? "").trim().slice(0, 30)}" ${Math.round(r.width)}×${Math.round(r.height)}`,
+        );
+      }
+    }
+    return out;
+  });
+  expect(small, "controls smaller than 44 × 44 px").toEqual([]);
+}
+
 async function showView(page: Page, name: "Plans" | "3D") {
   await page
     .getByRole("radiogroup", { name: "View" })
@@ -158,44 +192,11 @@ test("check_here_on_phone", async ({ browser }) => {
   await page.goto(`/sites/${SITE}/check`);
   await waitLive(page);
 
-  async function assertPhoneLayout() {
-    const overflow = await page.evaluate(
-      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
-    );
-    expect(overflow, "no horizontal scrolling at 375 px").toBeLessThanOrEqual(0);
-    // Every visible control is at least 44 × 44 px (a checkbox or radio
-    // counts by its label).
-    const small = await page.evaluate(() => {
-      const out: string[] = [];
-      const controls = document.querySelectorAll<HTMLElement>(
-        "button, a[href], select, input, textarea, summary",
-      );
-      for (const el of controls) {
-        const target =
-          el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio")
-            ? (el.closest("label") ?? el)
-            : el;
-        const r = target.getBoundingClientRect();
-        const style = getComputedStyle(target);
-        if (r.width === 0 || r.height === 0 || style.visibility === "hidden") continue;
-        // The skip link is off screen until focused.
-        if (r.bottom < 0 || r.right < 0) continue;
-        if (r.width < 44 || r.height < 44) {
-          out.push(
-            `${target.tagName.toLowerCase()} "${(target.textContent ?? "").trim().slice(0, 30)}" ${Math.round(r.width)}×${Math.round(r.height)}`,
-          );
-        }
-      }
-      return out;
-    });
-    expect(small, "controls smaller than 44 × 44 px").toEqual([]);
-  }
-
   await expect(page.getByRole("heading", { name: "Where are you?" })).toBeVisible();
-  await assertPhoneLayout();
+  await assertPhoneLayout(page);
   await page.getByRole("button", { name: "Level 2 plant room" }).click();
   await expect(page.getByRole("heading", { name: "What work?" })).toBeVisible();
-  await assertPhoneLayout();
+  await assertPhoneLayout(page);
   await page.getByRole("button", { name: "Hot work" }).click();
 
   const panel = page.locator("section.phone-answer");
@@ -205,7 +206,7 @@ test("check_here_on_phone", async ({ browser }) => {
   await panel.getByText("Why", { exact: true }).click();
   await expect(panel.locator(".phone-answer__details")).toContainText("gas-line-work");
   await expect(page.getByText("This check is recorded in the site log.")).toBeVisible();
-  await assertPhoneLayout();
+  await assertPhoneLayout(page);
   await context.close();
 });
 
@@ -558,5 +559,7 @@ test("phone_check_shows_word", async ({ browser }) => {
   await waitLive(page);
   await expect(page.getByText(/is waiting on you\.|are waiting on you\.|Nothing is waiting on you\./)).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  // The Overview's targets are 44 px too (hero buttons, "All permits", rows).
+  await assertPhoneLayout(page);
   await context.close();
 });

@@ -1,0 +1,427 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Permo redesign</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&display=swap" rel="stylesheet">
+<style>
+:root{
+  --paper:#F2F4F5; --sheet:#FFFFFF; --ink:#18202B; --ink-2:#4A5563; --line:#C9D1D8; --draw:#7E8C99;
+  --act:#3340A8; --act-ink:#FFFFFF;
+  --ok:#1E7A4C; --ok-bg:#E3F2EA; --ctl:#A35F00; --ctl-bg:#FBEFD9; --no:#B0281F; --no-bg:#FBE5E2; --unk:#7D8790; --unk-bg:#ECEEF0;
+  --r-s:4px; --r-m:10px;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:Archivo,system-ui,sans-serif;font-size:16px;line-height:1.45;font-variant-numeric:tabular-nums}
+.narrow{font-stretch:75%}
+a{color:var(--act)}
+:focus-visible{outline:3px solid var(--act);outline-offset:2px}
+
+/* frame */
+.switch{display:flex;gap:8px;align-items:center;padding:12px 16px;background:var(--ink);color:#fff;flex-wrap:wrap}
+.switch b{font-weight:600;margin-right:8px}
+.switch button{font:inherit;background:transparent;color:#fff;border:1px solid #fff6;border-radius:var(--r-s);padding:6px 12px;cursor:pointer}
+.switch button[aria-pressed=true]{background:#fff;color:var(--ink)}
+section.screen{display:none;max-width:1280px;margin:0 auto;padding:0 16px 48px}
+section.screen.on{display:block}
+.note{max-width:760px;color:var(--ink-2);margin:20px 0 28px}
+.note strong{color:var(--ink)}
+
+/* app chrome */
+.app{background:var(--sheet);border:1px solid var(--line);border-radius:var(--r-m);overflow:hidden}
+.top{display:flex;align-items:center;gap:24px;padding:0 20px;height:56px;border-bottom:1px solid var(--line)}
+.brand{font-weight:800;font-stretch:110%;letter-spacing:.01em}
+.site{color:var(--ink-2);font-stretch:85%}
+.nav{display:flex;gap:4px;margin-left:12px}
+.nav a{padding:8px 12px;border-radius:var(--r-s);color:var(--ink);text-decoration:none;font-weight:500}
+.nav a.cur{background:var(--paper)}
+.nav .count{font-stretch:75%;color:var(--ink-2);margin-left:4px}
+.spacer{flex:1}
+.live{display:flex;align-items:center;gap:6px;color:var(--ink-2);font-size:14px}
+.live i{width:8px;height:8px;border-radius:50%;background:var(--act)}
+.who{font-weight:500}
+
+/* question bar */
+.ask{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;padding:22px 24px 18px;font-size:28px;font-weight:600;font-stretch:90%;border-bottom:1px solid var(--line)}
+.pick{font:inherit;color:var(--act);background:none;border:0;border-bottom:2px solid var(--act);padding:0 2px;cursor:pointer}
+.pick::after{content:" ▾";font-size:.6em;vertical-align:.2em}
+
+/* map layout */
+.mapgrid{display:grid;grid-template-columns:minmax(0,1fr) 380px}
+.board{padding:20px 24px 24px;border-right:1px solid var(--line);min-width:0}
+.answer{padding:24px}
+.legend{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;color:var(--ink-2);margin-top:14px}
+.legend span{display:flex;align-items:center;gap:6px}
+.sw{width:18px;height:12px;border-radius:2px;border:1.5px solid}
+.sw.ok{background:var(--ok-bg);border-color:var(--ok)}
+.sw.ctl{background:repeating-linear-gradient(45deg,var(--ctl-bg) 0 3px,#fff 3px 6px);border-color:var(--ctl)}
+.sw.no{background:var(--no-bg);border-color:var(--no)}
+.sw.unk{background:var(--unk-bg);border:1.5px dashed var(--unk)}
+.sw.vol{background:none;border:2px solid var(--ink)}
+
+/* svg drawing */
+svg text{font-family:Archivo,sans-serif}
+.lvl-name{font-size:15px;font-weight:700;fill:var(--ink)}
+.lvl-datum{font-size:12px;fill:var(--ink-2);font-stretch:75%}
+.room{stroke-width:2.5;cursor:pointer}
+.room.ok{fill:var(--ok-bg);stroke:var(--ok)}
+.room.no{fill:url(#hatch);stroke:var(--no)}
+.room.sel{stroke:var(--ink);stroke-width:4}
+.wall{fill:none;stroke:var(--ink);stroke-width:5}
+.grid-l{stroke:var(--line);stroke-width:1;stroke-dasharray:6 5}
+.bubble{fill:#fff;stroke:var(--draw);stroke-width:1.2}
+.bubble-t{font-size:11px;fill:var(--ink-2);text-anchor:middle;dominant-baseline:central}
+.rlabel{font-size:13px;font-weight:600;fill:var(--ink);pointer-events:none}
+.rverd{font-size:12px;font-weight:600;pointer-events:none}
+.vol{fill:none;stroke:var(--ink);stroke-width:2;stroke-dasharray:none}
+.vol-t{font-size:12px;font-weight:700;fill:var(--ink)}
+
+/* verdict chip */
+.v{display:inline-flex;align-items:center;gap:6px;font-weight:700;border-radius:999px;padding:2px 10px 2px 4px;font-size:14px}
+.v i{display:grid;place-items:center;width:18px;height:18px;border-radius:50%;color:#fff;font-style:normal;font-size:12px}
+.v.ok{background:var(--ok-bg);color:var(--ok)} .v.ok i{background:var(--ok)}
+.v.no{background:var(--no-bg);color:var(--no)} .v.no i{background:var(--no)}
+.v.ctl{background:var(--ctl-bg);color:var(--ctl)} .v.ctl i{background:var(--ctl)}
+
+/* answer panel */
+.place{font-size:14px;color:var(--ink-2);font-stretch:85%}
+.answer h2{margin:2px 0 14px;font-size:26px;font-stretch:90%;line-height:1.15}
+.big-no{display:flex;align-items:center;gap:12px;background:var(--no-bg);color:var(--no);border-left:6px solid var(--no);padding:12px 14px;border-radius:var(--r-s);font-size:22px;font-weight:800;font-stretch:95%}
+.big-no i{display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:var(--no);color:#fff;font-style:normal;font-size:17px;flex:none}
+.reasons{margin:18px 0 0;padding:0;list-style:none}
+.reasons li{padding:12px 0;border-top:1px solid var(--line)}
+.reasons li:first-child{border-top:0}
+.reasons b{display:block}
+.reasons small{color:var(--ink-2);font-size:14px}
+.permit-ref{display:flex;gap:12px;align-items:center;margin-top:8px;padding:12px;border:1px solid var(--line);border-radius:var(--r-s)}
+.permit-ref{text-decoration:none;color:var(--ink)}
+.permit-ref .id{white-space:nowrap;font-weight:800;font-stretch:80%;font-size:18px}
+.permit-ref small{display:block;color:var(--ink-2);font-size:13px}
+.decided{margin-top:16px;font-size:13px;color:var(--ink-2)}
+.btn{font:inherit;font-weight:600;border-radius:var(--r-s);padding:10px 16px;cursor:pointer;border:1.5px solid var(--act);background:#fff;color:var(--act)}
+.btn.primary{background:var(--act);color:var(--act-ink)}
+.btn.block{display:block;width:100%;text-align:center;padding:14px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:18px}
+
+/* space list under the drawing */
+.spaces{margin-top:22px;border-top:1px solid var(--line)}
+.spaces div{display:flex;justify-content:space-between;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)}
+.spaces .lv{font-stretch:75%;color:var(--ink-2);width:36px;display:inline-block}
+
+/* B: cutaway */
+.iso .slab{fill:#ffffffb0;stroke:var(--draw);stroke-width:1.2}
+.iso .roomtop.no{fill:url(#hatch);stroke:var(--no);stroke-width:2}
+.iso .roomtop.ok{fill:var(--ok-bg);stroke:var(--ok);stroke-width:2}
+.iso .side{fill:#E6EAED;stroke:var(--draw);stroke-width:1}
+.iso .side.no{fill:#F2CFCB;stroke:var(--no)}
+.iso .side.ok{fill:#C9E5D5;stroke:var(--ok)}
+.iso .side.sel,.iso .roomtop.sel{stroke:var(--ink);stroke-width:3}
+.iso .side.vol3,.iso .roomtop.vol3{fill:var(--ink);stroke:var(--ink)}
+.iso .ghost{fill:none;stroke:var(--line);stroke-width:1.2;stroke-dasharray:4 4}
+
+/* permit screen */
+.permit{display:grid;grid-template-columns:minmax(0,1fr) 340px}
+.pmain{padding:24px;border-right:1px solid var(--line);min-width:0}
+.pside{padding:24px}
+.back{font-size:14px}
+.tag{display:flex;gap:18px;align-items:flex-start;margin:12px 0 22px}
+.tag .hole{width:58px;height:58px;border-radius:var(--r-m);background:var(--ink);color:#fff;display:grid;place-items:center;font-weight:800;font-stretch:70%;font-size:15px;flex:none}
+.tag h1{margin:0;font-size:32px;font-stretch:90%;line-height:1.1}
+.tag p{margin:4px 0 0;color:var(--ink-2)}
+.rail{display:flex;margin:6px 0 26px;padding:0;list-style:none;counter-reset:s}
+.rail li{flex:1;position:relative;padding-top:22px;font-size:14px;color:var(--ink-2)}
+.rail li::before{content:"";position:absolute;top:6px;left:0;right:0;height:3px;background:var(--line)}
+.rail li::after{content:"";position:absolute;top:0;left:0;width:15px;height:15px;border-radius:50%;background:#fff;border:3px solid var(--line)}
+.rail li.done::before,.rail li.done::after{background:var(--ink);border-color:var(--ink)}
+.rail li.now{color:var(--ink);font-weight:700}
+.rail li.now::after{background:#fff;border-color:var(--act);box-shadow:0 0 0 4px #3340A833}
+.facts{display:grid;grid-template-columns:150px 1fr;gap:10px 16px;margin:0}
+.facts dt{color:var(--ink-2)}
+.facts dd{margin:0}
+.when{position:relative;height:30px;margin-top:6px;background:var(--paper);border-radius:var(--r-s)}
+.when b{position:absolute;left:10%;width:17%;top:0;bottom:0;background:var(--ink);border-radius:var(--r-s)}
+.when span{position:absolute;top:34px;font-size:12px;color:var(--ink-2)}
+h3{font-size:18px;margin:30px 0 10px;font-stretch:90%}
+.log{list-style:none;margin:0;padding:0 0 0 18px;border-left:2px solid var(--line)}
+.log li{position:relative;padding:0 0 16px 6px}
+.log li::before{content:"";position:absolute;left:-25px;top:5px;width:10px;height:10px;border-radius:50%;background:var(--ink)}
+.log small{display:block;color:var(--ink-2);font-size:13px}
+.next{background:var(--paper);border-radius:var(--r-m);padding:18px}
+.next .lbl{font-size:14px;color:var(--ink-2)}
+.next .person{font-size:20px;font-weight:700;margin:2px 0 4px}
+
+/* phone */
+.phones{display:flex;gap:32px;flex-wrap:wrap;align-items:flex-start}
+.phone{width:375px;max-width:100%;min-height:740px;background:var(--sheet);border:1px solid var(--line);border-radius:28px;overflow:hidden;display:flex;flex-direction:column}
+.ph-top{display:flex;justify-content:space-between;align-items:center;padding:16px 20px;border-bottom:1px solid var(--line)}
+.ph-body{padding:20px;flex:1;display:flex;flex-direction:column}
+.ph-where{font-size:15px;color:var(--ink-2)}
+.ph-where b{color:var(--ink);font-size:20px;display:block;font-stretch:90%}
+.ph-verdict{margin:22px 0 6px;border-radius:var(--r-m);padding:24px 20px;color:#fff}
+.ph-verdict.no{background:var(--no)}
+.ph-verdict.ok{background:var(--ok)}
+.ph-verdict .word{font-size:56px;font-weight:800;font-stretch:80%;line-height:1}
+.ph-verdict .what{font-size:18px;margin-top:6px}
+.ph-why{font-size:17px;margin:14px 0}
+.ph-small{font-size:13px;color:var(--ink-2)}
+.ph-actions{margin-top:auto;display:grid;gap:10px}
+.tabbar{display:flex;border-top:1px solid var(--line)}
+.tabbar a{flex:1;text-align:center;padding:12px 0 16px;font-size:13px;text-decoration:none;color:var(--ink-2)}
+.tabbar a.cur{color:var(--act);font-weight:700}
+
+@media (max-width:960px){
+  .mapgrid,.permit{grid-template-columns:1fr}
+  .board,.pmain{border-right:0;border-bottom:1px solid var(--line)}
+  .nav{display:none}
+  .ask{font-size:22px}
+}
+</style>
+</head>
+<body>
+
+<div class="switch" role="toolbar" aria-label="Mockup screens">
+  <b>Permo redesign mockup</b>
+  <button aria-pressed="true" data-s="a">Map: plan sheets (A)</button>
+  <button aria-pressed="false" data-s="b">Map: cutaway model (B)</button>
+  <button aria-pressed="false" data-s="p">Permit</button>
+  <button aria-pressed="false" data-s="m">Phone</button>
+</div>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <pattern id="hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="8" height="8" fill="#FBE5E2"/><line x1="0" y1="0" x2="0" y2="8" stroke="#B0281F" stroke-width="1.6" opacity=".55"/>
+    </pattern>
+  </defs>
+</svg>
+
+<!-- ============ A: plan sheets ============ -->
+<section class="screen on" id="s-a">
+  <p class="note"><strong>Direction A, plan sheets.</strong> The map opens as a question: "Can I do hot work, right now?" Each level is drawn as a flat floor plan, stacked top to bottom like drawing sheets, with room names and answers printed on the rooms. Click a room and the right side answers it in plain words. 3D stays one click away for people who want it. Phones get the same plans, one level at a time.</p>
+  <div class="app">
+    <div class="top">
+      <span class="brand">Permo</span><span class="site">Demo site</span>
+      <nav class="nav"><a class="cur" href="#">Map</a><a href="#">Permits<span class="count">4</span></a><a href="#">Overrides</a></nav>
+      <span class="spacer"></span>
+      <span class="live"><i></i>Live</span><span class="who">Bob</span>
+    </div>
+    <div class="ask">Can I do <button class="pick">hot work</button> <button class="pick">right now</button><span style="margin-left:-6px">?</span></div>
+    <div class="mapgrid">
+      <div class="board">
+        <svg viewBox="0 0 720 560" width="100%" role="img" aria-label="Floor plans of levels 3, 2 and 1">
+          <!-- grid bubbles -->
+          <g>
+            <line class="grid-l" x1="120" y1="22" x2="120" y2="540"/><line class="grid-l" x1="330" y1="22" x2="330" y2="540"/><line class="grid-l" x1="540" y1="22" x2="540" y2="540"/><line class="grid-l" x1="700" y1="22" x2="700" y2="540"/>
+            <circle class="bubble" cx="120" cy="14" r="11"/><text class="bubble-t" x="120" y="14">A</text>
+            <circle class="bubble" cx="330" cy="14" r="11"/><text class="bubble-t" x="330" y="14">B</text>
+            <circle class="bubble" cx="540" cy="14" r="11"/><text class="bubble-t" x="540" y="14">C</text>
+            <circle class="bubble" cx="700" cy="14" r="11"/><text class="bubble-t" x="700" y="14">D</text>
+          </g>
+          <!-- L3 -->
+          <text class="lvl-name" x="0" y="64">Level 3</text><text class="lvl-datum" x="0" y="82">+8.40 m</text>
+          <rect class="wall" x="120" y="44" width="580" height="120"/>
+          <rect class="room ok" x="540" y="44" width="160" height="120"/>
+          <text class="rlabel" x="552" y="68">Roof access</text>
+          <text class="rverd" x="552" y="88" fill="#1E7A4C">✓ Allowed</text>
+          <text class="rlabel" x="134" y="68" fill="#4A5563" style="font-weight:500">Open roof</text>
+
+          <!-- L2 -->
+          <text class="lvl-name" x="0" y="234">Level 2</text><text class="lvl-datum" x="0" y="252">+4.20 m</text>
+          <rect class="wall" x="120" y="214" width="580" height="150"/>
+          <rect class="room no" x="120" y="214" width="210" height="150"/>
+          <text class="rlabel" x="134" y="238">Office</text>
+          <text class="rverd" x="134" y="258" fill="#B0281F">✕ Not allowed</text>
+          <rect class="room no sel" x="330" y="214" width="210" height="150"/>
+          <text class="rlabel" x="344" y="238">Plant room</text>
+          <text class="rverd" x="344" y="258" fill="#B0281F">✕ Not allowed</text>
+          <rect class="vol" x="420" y="290" width="70" height="50" rx="3" fill="#fff"/>
+          <text class="vol-t" x="455" y="320" text-anchor="middle">GAS-1</text>
+          <text class="rlabel" x="554" y="238" fill="#4A5563" style="font-weight:500">Corridor</text>
+
+          <!-- L1 -->
+          <text class="lvl-name" x="0" y="434">Level 1</text><text class="lvl-datum" x="0" y="452">±0.00 m</text>
+          <rect class="wall" x="120" y="414" width="580" height="126"/>
+          <rect class="room no" x="330" y="414" width="210" height="126"/>
+          <text class="rlabel" x="344" y="438">Plant room</text>
+          <text class="rverd" x="344" y="458" fill="#B0281F">✕ Not allowed</text>
+          <text class="rlabel" x="134" y="438" fill="#4A5563" style="font-weight:500">Lobby</text>
+        </svg>
+        <div class="legend">
+          <span><i class="sw ok"></i>Allowed</span><span><i class="sw ctl"></i>Allowed with controls</span><span><i class="sw no"></i>Not allowed</span><span><i class="sw unk"></i>Not current</span><span><i class="sw vol"></i>Work under a permit</span>
+          <span class="spacer"></span><a href="#">Show in 3D</a>
+        </div>
+      </div>
+      <aside class="answer">
+        <div class="place">Level 2</div>
+        <h2>Plant room</h2>
+        <div class="big-no"><i>✕</i>No, not right now</div>
+        <ul class="reasons">
+          <li><b>Gas-line work is under way here.</b><small>It can leave a flammable atmosphere, and hot work makes sparks and flame.</small></li>
+          <li><b>Hot work is never allowed next to gas-line work.</b><small>Rule from the facility maintenance pack.</small></li>
+        </ul>
+        <a class="permit-ref" href="#"><span class="id">GAS-1</span><span>Gas-line work<small>Ivan issued it. Planned to end today at 06:42.</small></span></a>
+        <div class="row"><button class="btn">Check a later time</button><button class="btn">Request a permit</button></div>
+        <p class="decided">Answered by the Permo server at 02:42:07.</p>
+      </aside>
+    </div>
+  </div>
+</section>
+
+<!-- ============ B: cutaway ============ -->
+<section class="screen" id="s-b">
+  <p class="note"><strong>Direction B, cutaway model.</strong> This keeps 3D as the main view, but as a proper building: solid floor slabs pulled apart like a cutaway, rooms with height and colour, and permit work shown as a dark block. It's more striking and easier to show off, but harder to read on a phone and harder to tap precisely. The question bar and the answer panel are the same as in A.</p>
+  <div class="app">
+    <div class="top">
+      <span class="brand">Permo</span><span class="site">Demo site</span>
+      <nav class="nav"><a class="cur" href="#">Map</a><a href="#">Permits<span class="count">4</span></a><a href="#">Overrides</a></nav>
+      <span class="spacer"></span>
+      <span class="live"><i></i>Live</span><span class="who">Bob</span>
+    </div>
+    <div class="ask">Can I do <button class="pick">hot work</button> <button class="pick">right now</button><span style="margin-left:-6px">?</span></div>
+    <div class="mapgrid">
+      <div class="board">
+        <svg class="iso" id="iso" viewBox="0 0 720 640" width="100%" role="img" aria-label="Cutaway model of the building"></svg>
+        <div class="legend">
+          <span><i class="sw ok"></i>Allowed</span><span><i class="sw ctl"></i>Allowed with controls</span><span><i class="sw no"></i>Not allowed</span><span><i class="sw unk"></i>Not current</span><span><i class="sw vol" style="background:var(--ink)"></i>Work under a permit</span>
+          <span class="spacer"></span><a href="#">Show as plans</a>
+        </div>
+      </div>
+      <aside class="answer">
+        <div class="place">Level 2</div>
+        <h2>Plant room</h2>
+        <div class="big-no"><i>✕</i>No, not right now</div>
+        <ul class="reasons">
+          <li><b>Gas-line work is under way here.</b><small>It can leave a flammable atmosphere, and hot work makes sparks and flame.</small></li>
+          <li><b>Hot work is never allowed next to gas-line work.</b><small>Rule from the facility maintenance pack.</small></li>
+        </ul>
+        <a class="permit-ref" href="#"><span class="id">GAS-1</span><span>Gas-line work<small>Ivan issued it. Planned to end today at 06:42.</small></span></a>
+        <p class="decided">Answered by the Permo server at 02:42:07.</p>
+      </aside>
+    </div>
+  </div>
+</section>
+
+<!-- ============ Permit ============ -->
+<section class="screen" id="s-p">
+  <p class="note"><strong>Permit.</strong> A permit reads like the physical tag it replaces. It shows what the work is and where, a step bar for its life from request to close, and the time window as a bar instead of two timestamps. The side panel says who acts next and offers only that action. The location is named as a room, not as coordinates.</p>
+  <div class="app">
+    <div class="top">
+      <span class="brand">Permo</span><span class="site">Demo site</span>
+      <nav class="nav"><a href="#">Map</a><a class="cur" href="#">Permits<span class="count">4</span></a><a href="#">Overrides</a></nav>
+      <span class="spacer"></span>
+      <span class="live"><i></i>Live</span><span class="who">Bob</span>
+    </div>
+    <div class="permit">
+      <div class="pmain">
+        <a class="back" href="#">All permits</a>
+        <div class="tag"><div class="hole">SHOT-1</div><div><h1>Hot work in the level 2 office</h1><p>Requested by Alice for welding a bracket</p></div></div>
+        <ol class="rail">
+          <li class="done">Requested</li><li class="now">Approve</li><li>Issue</li><li>Work</li><li>Close</li>
+        </ol>
+        <dl class="facts">
+          <dt>Where</dt><dd>Level 2, office (a box inside it)</dd>
+          <dt>When</dt><dd>Today, 02:42 to 06:42 (4 hours)
+            <div class="when" aria-hidden="true"><b></b><span style="left:10%">02:42</span><span style="left:27%">06:42</span><span style="right:0">24:00</span></div></dd>
+        </dl>
+        <h3 style="margin-top:46px">Safety controls</h3>
+        <p style="margin:0;color:var(--ink-2)">None needed yet. A fire watch and a gas test are added when the permit is issued.</p>
+        <h3>History</h3>
+        <ul class="log">
+          <li><b>Alice requested the permit</b><small>Today 02:42</small></li>
+          <li><b>Alice created the permit</b><small>Today 02:42</small></li>
+        </ul>
+      </div>
+      <aside class="pside">
+        <div class="next">
+          <div class="lbl">Waiting on</div>
+          <div class="person">You, as area authority</div>
+          <p style="margin:0 0 14px;color:var(--ink-2)">Approve the work, or reject it with a reason.</p>
+          <button class="btn primary block">Approve</button>
+          <div style="height:8px"></div>
+          <button class="btn block">Reject</button>
+        </div>
+        <h3>Right now in this room</h3>
+        <div class="v no"><i>✕</i>Not allowed</div>
+        <p style="color:var(--ink-2);font-size:14px">Gas-line work GAS-1 is under way next door. You can still approve: the server checks again when the permit is issued.</p>
+      </aside>
+    </div>
+  </div>
+</section>
+
+<!-- ============ Phone ============ -->
+<section class="screen" id="s-m">
+  <p class="note"><strong>Phone, "check here".</strong> On a phone the answer fills the screen: one word, big enough to read at arm's length, with the reason underneath in plain words. Navigation moves to a bottom tab bar. The second phone shows the same plans as A, one level at a time.</p>
+  <div class="phones">
+    <div class="phone">
+      <div class="ph-top"><span class="brand">Permo</span><span class="live"><i></i>Live</span></div>
+      <div class="ph-body">
+        <div class="ph-where">You're checking<b>Level 2 plant room</b></div>
+        <div class="ph-verdict no"><div class="word">No.</div><div class="what">Hot work is not allowed here right now.</div></div>
+        <p class="ph-why">Gas-line work (GAS-1) is under way in this room. It can leave a flammable atmosphere.</p>
+        <p class="ph-small">Answered by the server at 02:42:18. This check is recorded in the site log.</p>
+        <div class="ph-actions">
+          <button class="btn primary block">Check again</button>
+          <button class="btn block">Different work or place</button>
+        </div>
+      </div>
+      <nav class="tabbar"><a href="#">Map</a><a class="cur" href="#">Check here</a><a href="#">Permits</a><a href="#">Me</a></nav>
+    </div>
+    <div class="phone">
+      <div class="ph-top"><span class="brand">Permo</span><span class="live"><i></i>Live</span></div>
+      <div class="ph-body">
+        <div style="font-size:20px;font-weight:600;font-stretch:90%">Can I do <span style="color:var(--act);border-bottom:2px solid var(--act)">hot work</span> <span style="color:var(--act);border-bottom:2px solid var(--act)">now</span>?</div>
+        <div style="display:flex;gap:6px;margin:16px 0 10px"><button class="btn" style="padding:6px 12px">L1</button><button class="btn primary" style="padding:6px 12px">L2</button><button class="btn" style="padding:6px 12px">L3</button></div>
+        <svg viewBox="0 0 340 200" width="100%" role="img" aria-label="Level 2 floor plan">
+          <rect class="wall" x="4" y="4" width="332" height="190"/>
+          <rect class="room no" x="4" y="4" width="120" height="190"/>
+          <text class="rlabel" x="14" y="26">Office</text><text class="rverd" x="14" y="44" fill="#B0281F">✕ No</text>
+          <rect class="room no sel" x="124" y="4" width="120" height="190"/>
+          <text class="rlabel" x="134" y="26">Plant room</text><text class="rverd" x="134" y="44" fill="#B0281F">✕ No</text>
+          <rect class="vol" x="160" y="100" width="60" height="44" rx="3" fill="#fff"/><text class="vol-t" x="190" y="126" text-anchor="middle">GAS-1</text>
+          <text class="rlabel" x="254" y="26" fill="#4A5563" style="font-weight:500">Corridor</text>
+        </svg>
+        <div class="spaces">
+          <div><span>Office</span><span class="v no"><i>✕</i>No</span></div>
+          <div><span>Plant room</span><span class="v no"><i>✕</i>No</span></div>
+        </div>
+      </div>
+      <nav class="tabbar"><a class="cur" href="#">Map</a><a href="#">Check here</a><a href="#">Permits</a><a href="#">Me</a></nav>
+    </div>
+  </div>
+</section>
+
+<script>
+document.querySelectorAll('.switch button').forEach(b=>b.addEventListener('click',()=>{
+  document.querySelectorAll('.switch button').forEach(x=>x.setAttribute('aria-pressed',x===b));
+  document.querySelectorAll('section.screen').forEach(s=>s.classList.toggle('on',s.id==='s-'+b.dataset.s));
+}));
+</script>
+<script>
+(function(){
+  const svg=document.getElementById('iso'), NS='http://www.w3.org/2000/svg';
+  const C=0.866*34, S=0.5*34, H=34;
+  const P=(x,y,z,oy)=>[300+(x-y)*C, oy+(x+y)*S - z*H];
+  const poly=(pts,cls,extra)=>{const e=document.createElementNS(NS,'polygon');e.setAttribute('points',pts.map(p=>p.join(',')).join(' '));e.setAttribute('class',cls);if(extra)for(const k in extra)e.setAttribute(k,extra[k]);svg.appendChild(e);return e;};
+  const text=(x,y,t,cls,fill)=>{const e=document.createElementNS(NS,'text');e.setAttribute('x',x);e.setAttribute('y',y);e.setAttribute('class',cls);if(fill)e.setAttribute('fill',fill);e.textContent=t;svg.appendChild(e);};
+  function box(b,oy,cls,extra){const [x0,y0,x1,y1,z0,z1]=b;
+    poly([P(x1,y0,z0,oy),P(x1,y1,z0,oy),P(x1,y1,z1,oy),P(x1,y0,z1,oy)],'side '+cls,extra);
+    poly([P(x0,y1,z0,oy),P(x1,y1,z0,oy),P(x1,y1,z1,oy),P(x0,y1,z1,oy)],'side '+cls,extra);
+    poly([P(x0,y0,z1,oy),P(x1,y0,z1,oy),P(x1,y1,z1,oy),P(x0,y1,z1,oy)],'roomtop '+cls,extra);}
+  const levels=[
+    {name:'Level 3',datum:'+8.40 m',oy:40,rooms:[{b:[7,0,10,4,0,1.1],c:'ok',t:'Roof access \u2713',f:'#1E7A4C'}]},
+    {name:'Level 2',datum:'+4.20 m',oy:215,rooms:[{b:[0,0,3.5,4,0,1.1],c:'no',t:'Office \u2715',f:'#B0281F'},{b:[3.5,0,7,4,0,1.1],c:'no sel',t:'Plant room \u2715',f:'#B0281F'}],vol:[4.6,1.4,5.8,2.6,1.1,1.6]},
+    {name:'Level 1',datum:'\u00b10.00 m',oy:390,rooms:[{b:[3.5,0,7,4,0,1.1],c:'no',t:'Plant room \u2715',f:'#B0281F'}]}
+  ];
+  for(const l of levels.slice().reverse()){
+    poly([P(0,0,0,l.oy),P(10,0,0,l.oy),P(10,4,0,l.oy),P(0,4,0,l.oy)],'slab');
+    for(const r of l.rooms) box(r.b,l.oy,r.c);
+    if(l.vol){box(l.vol,l.oy,'vol3');const q=P(l.vol[2],l.vol[1],l.vol[5],l.oy);text(q[0]+6,q[1]-4,'GAS-1','vol-t');}
+    text(8,l.oy+40,l.name,'lvl-name');text(8,l.oy+58,l.datum,'lvl-datum');
+  }
+  for(const l of levels) for(const r of l.rooms){const q=P(r.b[0],r.b[1],r.b[5],l.oy);text(q[0]+8,q[1]-8,r.t,'rlabel');}
+})();
+</script>
+</body>
+</html>

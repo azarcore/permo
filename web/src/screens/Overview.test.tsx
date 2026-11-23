@@ -173,4 +173,44 @@ describe("overview", () => {
     const overrides = screen.getByRole("region", { name: copy.overview.activeOverrides });
     expect(within(overrides).getByText(copy.overview.overridesNone)).toBeInTheDocument();
   });
+
+  it("overview_permits_failure_shows_an_alert_with_retry_not_loading", async () => {
+    let fail = true;
+    mockFetch(
+      ...routes([permit("P-1", "requested", { allowed_transitions: ["approve"] })], [], [
+        (req) =>
+          fail && req.url === "/api/sites/s1/permits" ? json(500, { error: "internal", message: "boom" }) : undefined,
+      ]),
+    );
+    renderApp("/sites/s1");
+    const alert = await screen.findByRole("alert");
+    for (const label of [copy.overview.openPermits, copy.overview.waitingOnYou, copy.overview.activeOverrides]) {
+      expect(within(card(label)).queryByText(copy.overview.loadingValue)).toBeNull();
+      expect(within(card(label)).getByText(copy.overview.notLoaded)).toBeInTheDocument();
+    }
+    // Areas loaded fine: their card counts.
+    expect(await within(card(copy.overview.closedAreas)).findByText("0")).toBeInTheDocument();
+    const waiting = screen.getByRole("region", { name: copy.overview.waitingOnYou });
+    expect(within(waiting).queryByText(copy.permits.loading)).toBeNull();
+
+    fail = false;
+    within(alert).getByRole("button", { name: copy.errors.retry }).click();
+    expect(await within(waiting).findByRole("link", { name: /P-1/ })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("overview_areas_failure_affects_only_closed_areas", async () => {
+    mockFetch(
+      ...routes([permit("P-1", "requested")], [], [
+        (req) => (req.url === "/api/sites/s1/areas" ? json(500, { error: "internal", message: "boom" }) : undefined),
+      ]),
+    );
+    renderApp("/sites/s1");
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByRole("button", { name: copy.errors.retry })).toBeInTheDocument();
+    expect(within(card(copy.overview.closedAreas)).queryByText(copy.overview.loadingValue)).toBeNull();
+    expect(within(card(copy.overview.closedAreas)).getByText(copy.overview.notLoaded)).toBeInTheDocument();
+    expect(await within(card(copy.overview.openPermits)).findByText("1")).toBeInTheDocument();
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+  });
 });

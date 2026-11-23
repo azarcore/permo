@@ -129,9 +129,9 @@ function AccountMenu({ site }: { site: string }) {
           <p className="text-sm font-medium break-words">{copy.shell.signedInAs(actorLabel(members.data, actor))}</p>
         )}
         <div className="grid gap-1.5">
-          <p className="text-xs text-muted-foreground">{copy.shell.roles}</p>
+          <p className="text-xs text-muted-foreground">{copy.me.roles}</p>
           {roles.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{copy.shell.noRoles}</p>
+            <p className="text-sm text-muted-foreground">{copy.me.noRoles}</p>
           ) : (
             <ul className="flex flex-wrap gap-1.5">
               {roles.map((r) => (

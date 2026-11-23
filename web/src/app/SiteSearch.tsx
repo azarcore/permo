@@ -165,7 +165,8 @@ export function SiteSearch({
         aria-label={copy.shell.search}
         aria-autocomplete="list"
         aria-expanded={shown && results.length > 0}
-        aria-controls={`${id}-list`}
+        // Only while the listbox exists (an id must name an element).
+        aria-controls={shown && results.length > 0 ? `${id}-list` : undefined}
         aria-activedescendant={shown && results.length > 0 ? optionId(current) : undefined}
         placeholder={copy.shell.search}
         autoComplete="off"

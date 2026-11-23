@@ -10,6 +10,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { useAuth } from "../api/auth";
 import { useMembers } from "../api/queries";
 import { isSafetyManager, useSite, useSites } from "../api/sites";
+import { PageHeader } from "../app/PageHeader";
 import { paths } from "../app/paths";
 import { actorLabel } from "../people/ActorName";
 import { copy, roleLabel } from "../copy";
@@ -29,9 +30,7 @@ export function Me() {
 
   return (
     <section className="mx-auto grid max-w-md gap-4" aria-labelledby="me-title">
-      <h1 id="me-title" className="text-2xl font-semibold tracking-tight">
-        {copy.me.title}
-      </h1>
+      <PageHeader titleId="me-title" title={copy.me.title} />
       <Card>
         <CardContent>
           {/* me__name / me__site are test hooks, not styles. */}

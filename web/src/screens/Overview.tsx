@@ -10,8 +10,10 @@ import { Link, useParams } from "react-router";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
+import { userMessage } from "../api/client";
 import { keys } from "../api/keys";
 import { useAreas, usePermits, type AreaView, type PermitView } from "../api/queries";
+import { ErrorNotice } from "../app/ErrorNotice";
 import { PageHeader } from "../app/PageHeader";
 import { paths } from "../app/paths";
 import { copy, stateName } from "../copy";
@@ -32,7 +34,10 @@ export function closedNow(a: AreaView, now: number): boolean {
   return start <= now && now < end;
 }
 
-function Stat({ label, value, hint }: { label: string; value: number | null; hint: string }) {
+/** A number card's value: a count, or null while loading, or "failed" when its data did not load. */
+type StatValue = number | null | "failed";
+
+function Stat({ label, value, hint }: { label: string; value: StatValue; hint: string }) {
   const id = `stat-${label.replace(/\W+/g, "-").toLowerCase()}`;
   return (
     <Card role="group" aria-labelledby={id} className="gap-0 rounded-xl py-5 shadow-xs">
@@ -41,12 +46,12 @@ function Stat({ label, value, hint }: { label: string; value: number | null; hin
           {label}
         </p>
         <p className="text-3xl leading-none font-semibold tracking-tight tabular-nums">
-          {value === null ? (
+          {value === null || value === "failed" ? (
             <>
               <span aria-hidden="true" className="text-muted-foreground/50">
                 –
               </span>
-              <span className="sr-only">{copy.overview.loadingValue}</span>
+              <span className="sr-only">{value === null ? copy.overview.loadingValue : copy.overview.notLoaded}</span>
             </>
           ) : (
             value
@@ -106,7 +111,12 @@ export function Overview() {
   const open = all?.filter((p) => !ENDED_STATES.has(p.state));
   const waiting = all?.filter((p) => p.allowed_transitions.length > 0);
   const overrides = all?.filter(overrideInEffect);
-  const closedAreas = useMemo(() => {
+  // A failed load (no data to show) is said so, never left as "Loading".
+  const permitsFailed = permits.isError && all === undefined;
+  const areasFailed = areas.isError && areas.data === undefined;
+  const count = (list: readonly unknown[] | undefined): StatValue =>
+    list !== undefined ? list.length : permitsFailed ? "failed" : null;
+  const closedAreas = useMemo((): StatValue => {
     if (areas.data === undefined) return null;
     const now = Date.now();
     return areas.data.filter((a) => closedNow(a, now)).length;
@@ -137,15 +147,20 @@ export function Overview() {
         }
       />
 
+      {permitsFailed && (
+        <ErrorNotice message={userMessage(permits.error)} onRetry={() => void permits.refetch()} />
+      )}
+      {areasFailed && <ErrorNotice message={userMessage(areas.error)} onRetry={() => void areas.refetch()} />}
+
       <div aria-label={copy.overview.stats} role="group" className="grid grid-cols-2 gap-3 md:gap-4 lg:grid-cols-4">
         <Stat
           label={copy.overview.openPermits}
-          value={open?.length ?? null}
+          value={count(open)}
           hint={all === undefined ? "" : copy.overview.openPermitsHint(all.length)}
         />
-        <Stat label={copy.overview.waitingOnYou} value={waiting?.length ?? null} hint={copy.overview.waitingHint} />
-        <Stat label={copy.overview.activeOverrides} value={overrides?.length ?? null} hint={copy.overview.overridesHint} />
-        <Stat label={copy.overview.closedAreas} value={closedAreas} hint={copy.overview.areasHint} />
+        <Stat label={copy.overview.waitingOnYou} value={count(waiting)} hint={copy.overview.waitingHint} />
+        <Stat label={copy.overview.activeOverrides} value={count(overrides)} hint={copy.overview.overridesHint} />
+        <Stat label={copy.overview.closedAreas} value={areasFailed ? "failed" : closedAreas} hint={copy.overview.areasHint} />
       </div>
 
       <div className="grid items-start gap-4 md:gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
@@ -165,7 +180,7 @@ export function Overview() {
           }
         >
           {waiting === undefined ? (
-            <Empty>{copy.permits.loading}</Empty>
+            <Empty>{permitsFailed ? copy.overview.notLoaded : copy.permits.loading}</Empty>
           ) : waiting.length === 0 ? (
             <Empty>{copy.overview.waitingNone}</Empty>
           ) : (
@@ -179,7 +194,7 @@ export function Overview() {
 
         <ListCard title={copy.overview.activeOverrides} id="overview-overrides">
           {overrides === undefined ? (
-            <Empty>{copy.permits.loading}</Empty>
+            <Empty>{permitsFailed ? copy.overview.notLoaded : copy.permits.loading}</Empty>
           ) : overrides.length === 0 ? (
             <Empty>{copy.overview.overridesNone}</Empty>
           ) : (

@@ -292,8 +292,11 @@ describe("shell", () => {
     );
     renderApp("/sites/s1/me", { extra: <LocationProbe /> });
     const box = await screen.findByRole("combobox", { name: copy.shell.search });
+    // aria-controls names the listbox only while it is shown.
+    expect(box).not.toHaveAttribute("aria-controls");
     fireEvent.change(box, { target: { value: "gas" } });
     const list = await screen.findByRole("listbox");
+    expect(box).toHaveAttribute("aria-controls", list.id);
     // Matched by id; the title comes from the work type and the room.
     expect(within(list).queryByRole("option", { name: /HOT-1/ })).toBeNull();
     fireEvent.change(box, { target: { value: "hot work" } });

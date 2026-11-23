@@ -200,10 +200,10 @@ describe("permits", () => {
     current = permitView({ state: "approved_blocked" });
     mockFetch(...siteRoutes());
     renderApp("/sites/s1/permits");
-    const row = (await screen.findByRole("link", { name: "HOT-1" })).closest("tr");
+    const row = (await screen.findByRole("link", { name: "HOT-1" })).closest("li");
     expect(row).not.toBeNull();
     const cells = within(row as HTMLElement);
-    expect(await cells.findByText("Alice")).toBeInTheDocument();
+    expect(await cells.findByText(/^Hot work in the level 2 plant room/i)).toBeInTheDocument();
     expect(cells.getByText(stateName("approved_blocked"))).toBeInTheDocument();
     // An open permit is not listed under "Closed".
     await userEvent.setup().click(screen.getByRole("radio", { name: "Closed" }));
@@ -228,6 +228,17 @@ describe("permits", () => {
     const waiting = await screen.findByRole("region", { name: "Waiting on" });
     expect(within(waiting).queryAllByRole("button")).toHaveLength(0);
     expect(within(waiting).getByText("Nothing for you to do on this permit")).toBeInTheDocument();
+  });
+
+  it("requester_line_waits_for_members_and_never_shows_an_id", async () => {
+    current = permitView({ state: "requested" });
+    mockFetch(
+      (req) => (req.url === "/api/sites/s1/members" ? new Promise<Response>(() => {}) : undefined),
+      ...siteRoutes(),
+    );
+    renderApp("/sites/s1/permits/HOT-1");
+    await screen.findByRole("heading", { level: 1, name: "Hot work in the level 2 plant room" });
+    expect(screen.queryByText(/Requested by/)).toBeNull();
   });
 
   it("tag_header_and_step_bar", async () => {
@@ -383,8 +394,8 @@ describe("permits", () => {
     const options = within(select)
       .getAllByRole("option")
       .map((o) => o.textContent);
-    // The holder (Alice) is not offered; a member without a name shows a short id.
-    expect(options).toEqual(["Choose a member", "Bob", "0f3c9a7e…"]);
+    // The holder (Alice) is not offered; a member without a name shows "Someone".
+    expect(options).toEqual(["Choose a member", "Bob", "Someone"]);
 
     await user.selectOptions(select, "u-bob");
     await user.click(screen.getByRole("button", { name: "Continue to sign" }));

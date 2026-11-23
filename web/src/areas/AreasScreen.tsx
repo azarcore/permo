@@ -13,7 +13,11 @@ export function AreasScreen() {
   const allowed = isSafetyManager(siteQuery.data?.roles_of_caller);
   return (
     <section className="screen areas-screen">
-      {allowed ? (
+      {siteQuery.isPending ? (
+        <p className="muted" role="status">
+          {copy.areas.loading}
+        </p>
+      ) : allowed ? (
         <AreaControls site={site} />
       ) : (
         <>

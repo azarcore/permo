@@ -69,8 +69,8 @@ export function SitePicker() {
         <ul className="site-list">
           {sites.data.map((s) => (
             <li key={s.site}>
-              <Link className="site-card" to={paths.map(s.site)}>
-                <span className="site-card__name">{s.site}</span>
+              <Link className="site-row" to={paths.map(s.site)}>
+                <span className="site-row__name">{s.site}</span>
                 <span className="visually-hidden">{copy.sites.rolesLabel}: </span>
                 <span className="chips">
                   {(s.roles_of_caller.length > 0 ? s.roles_of_caller : [copy.sites.noRoles]).map((r) => (

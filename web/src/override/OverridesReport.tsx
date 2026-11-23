@@ -12,7 +12,7 @@ import { useOverrides, type OverrideReportRow } from "../api/queries";
 import { paths } from "../app/paths";
 import { copy } from "../copy";
 import { ActorName } from "../people/ActorName";
-import { when } from "../permits/format";
+import { whenShort } from "../permits/format";
 
 /** Newest first by `signed_at` (an unparseable time sorts last). */
 function newestFirst(rows: readonly OverrideReportRow[]): OverrideReportRow[] {
@@ -56,7 +56,7 @@ export function OverridesReport() {
             <p className="muted">{copy.overrides.none}</p>
           ) : (
             <div className="table-wrap">
-              <table className="permits__table overrides__table" aria-label={copy.overrides.tableLabel}>
+              <table className="table overrides__table" aria-label={copy.overrides.tableLabel}>
                 <thead>
                   <tr>
                     <th scope="col">{copy.overrides.colPermit}</th>
@@ -82,10 +82,10 @@ export function OverridesReport() {
                       <td className="overrides__reason">{r.reason}</td>
                       <td>{r.category}</td>
                       <td>
-                        <time dateTime={r.signed_at}>{when(r.signed_at)}</time>
+                        <time dateTime={r.signed_at}>{whenShort(r.signed_at)}</time>
                       </td>
                       <td>
-                        <time dateTime={r.expires_at}>{when(r.expires_at)}</time>
+                        <time dateTime={r.expires_at}>{whenShort(r.expires_at)}</time>
                       </td>
                       <td>
                         {r.active ? (

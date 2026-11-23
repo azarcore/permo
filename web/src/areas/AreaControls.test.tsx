@@ -35,6 +35,18 @@ describe("area controls", () => {
     expect(screen.queryByRole("region", { name: "Closed areas" })).toBeNull();
   });
 
+  it("areas_screen_waits_for_roles_before_refusing", async () => {
+    // The site query never answers: no "not allowed" until the roles are known.
+    mockFetch(
+      (req) => (req.url === "/api/sites/s1" ? new Promise<Response>(() => {}) : undefined),
+      on("GET", "/api/sites/s1/areas", () => json(200, areas)),
+      ...siteRoutes({ roles: ["requester"] }),
+    );
+    renderApp("/sites/s1/areas");
+    expect(await screen.findByText(copy.shell.loadingSite)).toBeInTheDocument();
+    expect(screen.queryByText(copy.areas.notAllowed)).toBeNull();
+  });
+
   it("close_area_sends_volume_and_window", async () => {
     const { seen } = mockFetch(
       on("POST", "/api/sites/s1/areas", (req) =>

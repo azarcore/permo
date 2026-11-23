@@ -126,6 +126,7 @@ export function CreatePermit({ site }: { site: string }) {
       <h2 id={titleId}>{copy.create.title}</h2>
       <p className="muted small">{copy.create.intro}</p>
 
+      <h3 className="form__section">{copy.create.sectionWork}</h3>
       <label className="field">
         <span>{copy.create.permitType}</span>
         <select value={permitType?.id ?? ""} onChange={(e) => setTypeId(e.target.value)}>
@@ -162,7 +163,7 @@ export function CreatePermit({ site }: { site: string }) {
           ))}
           {actor !== null && members.data !== undefined && !members.data.some((m) => m.actor === actor) && (
             <option value={actor}>
-              {actorLabel(undefined, actor)} {copy.create.self}
+              {copy.create.you}
             </option>
           )}
         </select>
@@ -170,6 +171,7 @@ export function CreatePermit({ site }: { site: string }) {
 
       <VolumePicker site={site} onChange={setVolume} />
 
+      <h3 className="form__section">{copy.create.sectionWhen}</h3>
       <div className="create-permit__window">
         <label className="field">
           <span>{copy.create.start}</span>

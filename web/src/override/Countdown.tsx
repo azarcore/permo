@@ -7,7 +7,7 @@
 import { useEffect, useState } from "react";
 
 import { copy } from "../copy";
-import { when } from "../permits/format";
+import { whenShort } from "../permits/format";
 
 const SECOND = 1000;
 
@@ -52,7 +52,7 @@ export function Countdown({
           </span>
           {copy.override.endsIn(left)}{" "}
           <span className="muted small">
-            (<time dateTime={expiresAt}>{when(expiresAt)}</time>)
+            (<time dateTime={expiresAt}>{whenShort(expiresAt)}</time>)
           </span>
         </p>
       ) : null}

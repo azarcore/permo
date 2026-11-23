@@ -49,8 +49,8 @@
   --verdict-unknown: var(--unk);
   --on-verdict: #ffffff;
 
-  /* Emergency override: only for that state. */
-  --emergency: #8f1d3f;
+  /* Emergency override: the red of the "no" token, only for that state. */
+  --emergency: var(--no);
   --on-emergency: #ffffff;
 
   --radius: var(--r-s);
@@ -185,9 +185,10 @@ a {
 .notice {
   margin: var(--space-4) 0;
   padding: var(--space-3) var(--space-4);
-  background: var(--surface-2);
-  border-left: 4px solid var(--border-strong);
-  border-radius: var(--radius);
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--draw);
+  border-radius: var(--r-s);
 }
 .notice p {
   margin: 0 0 var(--space-2);
@@ -214,12 +215,30 @@ a {
 
 /* Single-column pages (sign-in, site picker) */
 .page {
-  max-width: 48rem;
+  max-width: 40rem;
   margin: 0 auto;
   padding: var(--space-8) var(--space-4);
 }
 .page--narrow {
-  max-width: 24rem;
+  max-width: 26rem;
+}
+.sheet {
+  padding: var(--space-6);
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+}
+.signin {
+  padding-top: clamp(var(--space-8), 14vh, 6rem);
+}
+.signin .page__header {
+  margin-bottom: var(--space-4);
+}
+.signin .page__header h1 {
+  margin: var(--space-1) 0;
+}
+.signin .page__header p {
+  margin: 0;
 }
 .page__header {
   margin-bottom: var(--space-6);
@@ -232,6 +251,7 @@ a {
 .field {
   display: grid;
   gap: var(--space-1);
+  font-stretch: 75%;
   font-weight: 600;
 }
 .field input {
@@ -250,27 +270,28 @@ a {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: grid;
-  gap: var(--space-3);
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
 }
-.site-card {
+.site-list li + li {
+  border-top: 1px solid var(--line);
+}
+.site-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-3);
+  gap: var(--space-2) var(--space-3);
   min-height: calc(var(--tap) + var(--space-4));
   padding: var(--space-3) var(--space-4);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  color: var(--text);
+  color: var(--ink);
   text-decoration: none;
 }
-.site-card:hover {
-  border-color: var(--border-strong);
+.site-row:hover {
+  background: var(--paper);
 }
-.site-card__name {
+.site-row__name {
   font-weight: 700;
   font-size: 1.125rem;
 }
@@ -281,10 +302,11 @@ a {
 }
 .chip {
   padding: 0 var(--space-2);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--surface-2);
-  color: var(--text-muted);
+  border: 1px solid var(--line);
+  border-radius: var(--r-s);
+  background: var(--paper);
+  color: var(--ink-2);
+  font-stretch: 75%;
   font-size: 0.8125rem;
 }
 
@@ -344,6 +366,7 @@ a {
   align-items: center;
   gap: var(--space-2);
   font-size: 0.875rem;
+  font-stretch: 75%;
   font-weight: 600;
 }
 .live__dot {
@@ -507,10 +530,6 @@ a {
   font-size: 1rem;
 }
 
-/* Site map */
-.map__header p {
-  margin: 0 0 var(--space-4);
-}
 /* The question: "Can I do [work type] [time]?" with popovers. */
 .ask {
   position: relative;
@@ -841,24 +860,6 @@ a {
   font-weight: 600;
 }
 
-.decision {
-  background: var(--surface);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  padding: var(--space-4);
-}
-.decision__title {
-  font-size: 1.25rem;
-  margin: 0 0 var(--space-2);
-}
-.decision h3 {
-  font-size: 1rem;
-  margin: var(--space-4) 0 var(--space-1);
-}
-.decision ul {
-  margin: 0;
-  padding-left: var(--space-4);
-}
 .decision__reasons li {
   margin-bottom: var(--space-2);
 }
@@ -867,30 +868,6 @@ a {
 }
 .decision__message {
   font-weight: 600;
-}
-/* Related permit links are tap targets (44 px) on a phone too. */
-.decision__related {
-  list-style: none;
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-.decision ul.decision__related {
-  padding-left: 0;
-}
-.decision__related a {
-  display: inline-flex;
-  align-items: center;
-  min-height: var(--tap);
-  min-width: var(--tap);
-  padding: 0 var(--space-3);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  text-decoration: none;
-  font-weight: 600;
-}
-.decision__related a:hover {
-  background: var(--surface-2);
 }
 .decision__stale {
   margin: var(--space-2) 0 0;
@@ -915,7 +892,7 @@ a {
 .sign-dialog__overlay {
   position: fixed;
   inset: 0;
-  background: rgb(0 0 0 / 0.55);
+  background: rgb(24 32 43 / 0.55);
   z-index: 20;
 }
 .sign-dialog {
@@ -924,14 +901,14 @@ a {
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  width: min(40rem, calc(100vw - 2rem));
+  width: min(36rem, calc(100vw - 2rem));
   max-height: calc(100vh - 2rem);
   overflow-y: auto;
   padding: var(--space-6);
-  background: var(--surface);
-  color: var(--text);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
+  background: var(--sheet);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
 }
 .sign-dialog__title {
   font-size: 1.25rem;
@@ -942,9 +919,9 @@ a {
   overflow-y: auto;
   margin: var(--space-4) 0 var(--space-2);
   padding: var(--space-3) var(--space-4);
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+  background: var(--paper);
+  border: 1px solid var(--draw);
+  border-radius: var(--r-s);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -1058,32 +1035,112 @@ a {
 .permits__filter legend {
   float: left;
   margin-right: var(--space-2);
+  font-stretch: 75%;
   font-weight: 600;
 }
 .table-wrap {
   overflow-x: auto;
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
 }
-.permits__table {
+.table {
   width: 100%;
   border-collapse: collapse;
-  background: var(--surface);
 }
-.permits__table th,
-.permits__table td {
+.table th,
+.table td {
   padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--line);
   text-align: left;
   vertical-align: top;
 }
-.permits__table th {
-  font-size: 0.875rem;
-  color: var(--text-muted);
+.table tbody tr:last-child td {
+  border-bottom: 0;
 }
-.permits__table a {
+.table th {
+  font-size: 0.8125rem;
+  font-stretch: 75%;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+}
+.table a {
   display: inline-block;
   white-space: nowrap;
   min-height: var(--tap);
   line-height: var(--tap);
+}
+
+/* Permit list: rows on one sheet. The id link stretches over the whole row. */
+.plist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+}
+.plist__row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr) auto;
+  grid-template-areas:
+    "id title state"
+    "id window state";
+  column-gap: var(--space-4);
+  align-items: center;
+  padding: var(--space-3) var(--space-4);
+}
+.plist__row + .plist__row {
+  border-top: 1px solid var(--line);
+}
+.plist__row:hover {
+  background: var(--paper);
+}
+.plist__id {
+  grid-area: id;
+  font-stretch: 75%;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--ink);
+  text-decoration: none;
+}
+.plist__id::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.plist__title {
+  grid-area: title;
+  font-weight: 600;
+}
+.plist__window {
+  grid-area: window;
+  font-stretch: 75%;
+}
+.plist__state {
+  grid-area: state;
+  padding: 0 var(--space-2);
+  border-left: 4px solid var(--act);
+  font-stretch: 75%;
+  font-weight: 600;
+  white-space: nowrap;
+}
+/* A side state (blocked, suspended, ...) is a dashed side mark, not a colour. */
+.plist__state--marked {
+  border-left-style: dashed;
+  border-left-color: var(--draw);
+}
+@media (max-width: 36rem) {
+  .plist__row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "id state"
+      "title title"
+      "window window";
+  }
 }
 .permit__section {
   margin: var(--space-4) 0;
@@ -1167,14 +1224,30 @@ a {
   font-weight: 600;
 }
 .create-permit {
-  max-width: 40rem;
+  max-width: 32rem;
 }
 .create-permit h2 {
   margin: 0;
 }
+/* Section titles of a form: narrow caps over a hairline. */
+.form__section,
+.volume-picker legend {
+  margin: var(--space-2) 0 0;
+  padding: 0 0 var(--space-1);
+  border-bottom: 1px solid var(--line);
+  font-size: 0.8125rem;
+  font-stretch: 75%;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+}
+.volume-picker legend {
+  width: 100%;
+  margin: 0;
+}
 .create-permit__window {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
   gap: var(--space-4);
 }
 .create-permit__errors {
@@ -1185,12 +1258,8 @@ a {
   display: grid;
   gap: var(--space-3);
   margin: 0;
-  padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-}
-.volume-picker legend {
-  font-weight: 600;
+  padding: 0;
+  border: 0;
 }
 .volume-picker__modes {
   display: flex;
@@ -1320,9 +1389,9 @@ a {
 /* Closed areas (own screen) */
 .areas {
   padding: var(--space-4);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
 }
 .areas h1 {
   font-size: 1.375rem;
@@ -1339,8 +1408,8 @@ a {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-  padding: var(--space-2) 0;
-  border-bottom: 1px solid var(--border);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--line);
 }
 .areas__item p {
   margin: 0;
@@ -1349,21 +1418,21 @@ a {
   font-weight: 600;
 }
 .areas__form {
-  max-width: 40rem;
-  margin-top: var(--space-4);
+  max-width: 32rem;
+  margin-top: var(--space-6);
 }
 .areas__form h3 {
   margin: 0;
-  font-size: 1rem;
+  font-size: 1.125rem;
 }
 .areas__confirm {
   display: grid;
   gap: var(--space-2);
   flex-basis: 100%;
   padding: var(--space-3);
-  background: var(--surface-2);
-  border-left: 4px solid var(--border-strong);
-  border-radius: var(--radius);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--r-s);
 }
 .areas__confirm-text {
   font-weight: 600;

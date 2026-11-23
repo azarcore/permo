@@ -89,7 +89,9 @@ export function PermitDetail() {
         <h1 id="permit-title" className="tag__title">
           {title}
         </h1>
-        {p !== undefined && <p className="tag__by muted">{copy.permits.requestedBy(requesterName(members.data, p.holder))}</p>}
+        {p !== undefined && !members.isPending && (
+          <p className="tag__by muted">{copy.permits.requestedBy(requesterName(members.data, p.holder))}</p>
+        )}
       </header>
 
       {permit.isPending && <p className="muted">{copy.permits.loadingPermit}</p>}

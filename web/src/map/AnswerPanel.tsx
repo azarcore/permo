@@ -121,7 +121,7 @@ export function AnswerPanel({
                       </Link>
                       {p !== undefined && (
                         <p className="small">
-                          {holderName(members.data, p.holder)} {copy.answer.holds}
+                          {!members.isPending && `${holderName(members.data, p.holder)} ${copy.answer.holds}`}
                           {p.window.end != null && ` ${copy.answer.plannedEnd(whenShort(p.window.end))}`}
                         </p>
                       )}

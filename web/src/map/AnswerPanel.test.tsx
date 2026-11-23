@@ -119,13 +119,18 @@ describe("AnswerPanel", () => {
     expect(within(live[0] as HTMLElement).getByText("No, not right now")).toBeInTheDocument();
   });
 
-  it("permit_card_links_and_names", () => {
+  it("permit_card_links_and_names", async () => {
     show();
     const link = screen.getByRole("link", { name: /GAS-1/ });
     expect(link).toHaveAttribute("href", "/sites/demo/permits/GAS-1");
     expect(link.textContent).toContain("Gas-line work");
     expect(screen.getByText(/Planned to end/)).toBeInTheDocument();
-    expect(screen.getByText(/holds it/)).toBeInTheDocument();
+    expect(await screen.findByText(/holds it/)).toBeInTheDocument();
+  });
+
+  it("holder_line_waits_for_members", () => {
+    show();
+    expect(screen.queryByText(/holds it/)).toBeNull();
   });
 
   it("unknown_permit_still_linked_by_id", () => {

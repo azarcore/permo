@@ -49,7 +49,8 @@ export function SignIn() {
         : null;
 
   return (
-    <main className="page page--narrow" id="main">
+    <main className="page page--narrow signin" id="main">
+      <div className="sheet">
       <header className="page__header">
         <span className="brand">{copy.appName}</span>
         <h1>{copy.signIn.title}</h1>
@@ -97,6 +98,7 @@ export function SignIn() {
           {busy ? copy.signIn.submitting : copy.signIn.submit}
         </button>
       </form>
+      </div>
     </main>
   );
 }

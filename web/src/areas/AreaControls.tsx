@@ -18,14 +18,15 @@ import { toRfc3339, useAreas, useModel, type AreaView } from "../api/queries";
 import { isSafetyManager, useSite } from "../api/sites";
 import { copy } from "../copy";
 import { Outcome } from "../outcome/Outcome";
-import { fromLocalInput, toLocalInput, when } from "../permits/format";
+import { fromLocalInput, toLocalInput, whenShort } from "../permits/format";
 import { describeVolume, VolumePicker } from "../permits/VolumePicker";
 
 const MINUTE = 60_000;
 
 function windowText(w: AreaView["window"]): string {
-  const end = w.end === undefined || w.end === null ? copy.permits.openEnded : when(w.end);
-  return copy.areas.window(copy.permits.windowRange(when(w.start), end));
+  return w.end === undefined || w.end === null
+    ? copy.areas.windowOpen(whenShort(w.start))
+    : copy.areas.window(whenShort(w.start), whenShort(w.end));
 }
 
 export function AreaControls({ site }: { site: string }) {

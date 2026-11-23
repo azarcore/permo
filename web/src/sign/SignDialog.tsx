@@ -340,7 +340,7 @@ function StatementStep({
     <>
       <div className="grid gap-1.5">
         <div
-          className="max-h-[40vh] overflow-y-auto rounded-lg border bg-muted/40 px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          className="max-h-[40vh] overflow-y-auto rounded-lg border bg-muted/40 px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap outline-none focus-visible:ring-[3px] focus-visible:ring-ring"
           role="region"
           aria-label={copy.sign.statementLabel}
           tabIndex={0}

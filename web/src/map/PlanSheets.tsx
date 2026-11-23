@@ -276,7 +276,7 @@ export function PlanSheets({
               })}
               {/* Drawn beside the room buttons, not in them: the printed words are
                   shorter than a button's name ("No" for "Not allowed"). */}
-              <g className="plan__labels" aria-hidden="true">
+              <g aria-hidden="true">
                 {sheet.rooms.map((room) => {
                   if (parents.has(room.space.id)) return null;
                   const [x0, y0, x1, y1] = partsBounds(room.parts);

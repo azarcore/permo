@@ -165,6 +165,31 @@ describe("overview", () => {
     expect(within(overrides).getByRole("timer")).toHaveTextContent(/^.*Ends in /);
   });
 
+  it("waiting_on_you_counts_a_control_to_confirm", async () => {
+    // Only a control to confirm is open: the permit still waits on the caller.
+    mockFetch(
+      ...routes([
+        permit("P-1", "approved", { approved: true, can_confirm: ["fire-watch"] }),
+        permit("P-2", "active"),
+      ]),
+    );
+    renderApp("/sites/s1");
+    expect(await screen.findByRole("heading", { level: 1, name: copy.overview.title })).toBeInTheDocument();
+    expect(await within(card(copy.overview.waitingOnYou)).findByText("1")).toBeInTheDocument();
+    const waiting = screen.getByRole("region", { name: copy.overview.waitingOnYou });
+    expect(await within(waiting).findByRole("link", { name: /P-1/ })).toHaveAttribute("href", "/sites/s1/permits/P-1");
+    expect(within(waiting).queryByRole("link", { name: /P-2/ })).toBeNull();
+  });
+
+  it("overview_row_link_has_a_full_strength_focus_ring", async () => {
+    mockFetch(...routes([permit("P-1", "requested", { allowed_transitions: ["approve"] })]));
+    renderApp("/sites/s1");
+    const waiting = await screen.findByRole("region", { name: copy.overview.waitingOnYou });
+    const link = await within(waiting).findByRole("link", { name: /P-1/ });
+    for (const c of ["focus-visible:ring-[3px]", "focus-visible:ring-ring", "focus-visible:ring-inset"])
+      expect(link.className.split(/\s+/), c).toContain(c);
+  });
+
   it("waiting_on_you_says_so_when_nothing_waits", async () => {
     mockFetch(...routes([permit("P-2", "active")]));
     renderApp("/sites/s1");

@@ -3,6 +3,7 @@
 
 import { useParams } from "react-router";
 
+import { useSiteName } from "../api/queries";
 import { isSafetyManager, useSite } from "../api/sites";
 import { Notice } from "../app/Notice";
 import { PageHeader } from "../app/PageHeader";
@@ -12,12 +13,13 @@ import { AreaControls } from "./AreaControls";
 export function AreasScreen() {
   const { site = "" } = useParams();
   const siteQuery = useSite(site);
+  const siteName = useSiteName(site);
   const allowed = isSafetyManager(siteQuery.data?.roles_of_caller);
   if (allowed) return <AreaControls site={site} />;
   return (
     // Not a "Closed areas" region: only the controls are (tests tell them apart).
     <div className="grid gap-6">
-      <PageHeader eyebrow={site} title={copy.areas.title} />
+      <PageHeader eyebrow={siteName} title={copy.areas.title} />
       <Notice>{copy.areas.notAllowed}</Notice>
     </div>
   );

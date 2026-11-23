@@ -20,7 +20,6 @@ const TOKENS: Record<string, string> = {
   draw: "#7E8C99",
   // Indigo is gone: the action colour is the blue --primary.
   act: "var(--primary)",
-  "act-ink": "var(--primary-foreground)",
   ok: "#1E7A4C",
   "ok-bg": "#E3F2EA",
   ctl: "#A35F00",

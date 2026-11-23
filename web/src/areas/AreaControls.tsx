@@ -20,7 +20,7 @@ import { Label } from "@/components/ui/label";
 import { api, apiPath, userMessage } from "../api/client";
 import type { EventBody, Recorded, Shape } from "../api/events";
 import { keys } from "../api/keys";
-import { toRfc3339, useAreas, useModel, type AreaView } from "../api/queries";
+import { toRfc3339, useAreas, useModel, useSiteName, type AreaView } from "../api/queries";
 import { isSafetyManager, useSite } from "../api/sites";
 import { ErrorNotice, Notice } from "../app/Notice";
 import { PageHeader } from "../app/PageHeader";
@@ -155,6 +155,7 @@ function AreaPanel({ site }: { site: string }) {
     }
   }
 
+  const siteName = useSiteName(site);
   const titleId = `${id}-title`;
   const formTitleId = `${id}-form`;
   const list = areas.data ?? [];
@@ -162,7 +163,7 @@ function AreaPanel({ site }: { site: string }) {
   // areas__list, areas__confirm and areas__form stay as hooks (the e2e).
   return (
     <section className="grid gap-6" aria-labelledby={titleId}>
-      <PageHeader titleId={titleId} eyebrow={site} title={copy.areas.title} subtitle={copy.areas.intro} />
+      <PageHeader titleId={titleId} eyebrow={siteName} title={copy.areas.title} subtitle={copy.areas.intro} />
 
       {areas.isPending && <p className="text-sm text-muted-foreground">{copy.areas.loading}</p>}
       {areas.isError && <ErrorNotice message={userMessage(areas.error)} onRetry={() => void areas.refetch()} />}
@@ -321,7 +322,7 @@ function AreaPanel({ site }: { site: string }) {
         </Notice>
       )}
       {last !== null && (
-        <div className="areas__last" aria-live="polite">
+        <div aria-live="polite">
           <h3 className="sr-only">{copy.areas.lastOutcome}</h3>
           <Outcome event={last} />
         </div>

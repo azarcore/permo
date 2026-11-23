@@ -81,7 +81,7 @@ export function Verdict({
       >
         {ICONS[shown]}
       </span>
-      <span className="verdict__label">{verdictLabel(shown)}</span>
+      <span>{verdictLabel(shown)}</span>
     </Badge>
   );
 }

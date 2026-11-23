@@ -207,7 +207,32 @@ describe("shell", () => {
     renderApp("/sites/s1/me");
     const button = await screen.findByRole("button", { name: copy.shell.account });
     await waitFor(() => expect(button).toHaveAttribute("data-initials", "AR"));
-    expect(button).toHaveTextContent("");
+    expect(button.textContent).toBe("");
+  });
+
+  it("sidebar_and_eyebrow_show_the_site_name_with_the_id_while_loading", async () => {
+    phone(false);
+    // The model has not loaded: the id stands in.
+    mockFetch(
+      (req) => (req.url === "/api/sites/s1/model" ? new Promise<Response>(() => undefined) : undefined),
+      ...routes([]),
+    );
+    const first = renderApp("/sites/s1");
+    await screen.findByRole("heading", { level: 1, name: copy.overview.title });
+    const aside = () => screen.getByRole("navigation", { name: copy.shell.nav }).parentElement as HTMLElement;
+    expect(within(aside()).getByText("s1")).toBeInTheDocument();
+    first.unmount();
+
+    // Loaded: the sidebar and the page eyebrow both name the site.
+    mockFetch(
+      on("GET", "/api/sites/s1/model", () => json(200, { site: "s1", name: "Demo building", seq: 3, spaces: [] })),
+      ...routes([]),
+    );
+    renderApp("/sites/s1");
+    await screen.findByRole("heading", { level: 1, name: copy.overview.title });
+    await waitFor(() => expect(screen.getAllByText("Demo building")).toHaveLength(2));
+    expect(within(aside()).getByText("Demo building")).toBeInTheDocument();
+    expect(within(aside()).queryByText("s1")).toBeNull();
   });
 
   it("phone_top_bar_buttons_are_44px", async () => {
@@ -335,6 +360,25 @@ describe("shell", () => {
     await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/sites/s1/permits/GAS-2"));
   });
 
+  it("search_says_loading_not_no_match_while_data_loads", async () => {
+    phone(false);
+    let release: (r: Response) => void = () => undefined;
+    mockFetch(
+      (req) => (req.url === "/api/sites/s1/model" ? new Promise<Response>((r) => (release = r)) : undefined),
+      ...searchRoutes(),
+      ...routes([]),
+    );
+    renderApp("/sites/s1/me");
+    const box = await screen.findByRole("combobox", { name: copy.shell.search });
+    fireEvent.change(box, { target: { value: "plant" } });
+    expect(await screen.findByRole("status")).toHaveTextContent(copy.shell.searchLoading);
+    expect(screen.queryByText(copy.shell.searchNone)).toBeNull();
+    // Loaded: no match is said so.
+    release(json(200, { site: "s1", name: "B", seq: 3, spaces: [] }));
+    fireEvent.change(box, { target: { value: "zzz" } });
+    await waitFor(() => expect(screen.getByText(copy.shell.searchNone)).toBeInTheDocument());
+  });
+
   it("search_opens_a_room_on_the_map", async () => {
     phone(false);
     mockFetch(...searchRoutes(), ...routes([]));
@@ -363,6 +407,8 @@ describe("shell", () => {
 
     fireEvent.click(screen.getByRole("button", { name: copy.shell.menu }));
     const sheet = await screen.findByRole("dialog");
+    // Its close button is a 44px target too.
+    expect(within(sheet).getByRole("button", { name: copy.shell.close })).toHaveClass("size-11");
     const nav = within(sheet).getByRole("navigation", { name: copy.shell.nav });
     expect(within(nav).getByRole("link", { name: /^Areas$/ })).toBeInTheDocument();
     fireEvent.click(within(nav).getByRole("link", { name: /^Overview$/ }));

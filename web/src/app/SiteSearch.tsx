@@ -77,6 +77,8 @@ export function SiteSearch({
   }, [q, permits.data, model.data, title]);
 
   const shown = open && q !== "";
+  // Nothing found yet while a source is still loading is not "no match".
+  const loading = permits.isPending || model.isPending;
   const current = Math.min(active, Math.max(results.length - 1, 0));
   const optionId = (i: number) => `${id}-option-${i}`;
 
@@ -186,7 +188,7 @@ export function SiteSearch({
         <div className="absolute top-full right-0 left-0 z-50 mt-1.5 min-w-72 overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-lg">
           {results.length === 0 ? (
             <p role="status" className="px-3 py-3 text-sm text-muted-foreground">
-              {copy.shell.searchNone}
+              {loading ? copy.shell.searchLoading : copy.shell.searchNone}
             </p>
           ) : (
             <div id={`${id}-list`} role="listbox" aria-label={copy.shell.search} className="max-h-96 overflow-y-auto py-1">

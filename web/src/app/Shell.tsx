@@ -10,7 +10,7 @@ import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 
 import { userMessage } from "../api/client";
-import { usePermits } from "../api/queries";
+import { usePermits, useSiteName } from "../api/queries";
 import { isSafetyManager, useSite, useSites } from "../api/sites";
 import { ENDED_STATES } from "../permits/lifecycle";
 import { copy } from "../copy";
@@ -41,6 +41,7 @@ function SiteFrame({ site }: { site: string }) {
   const phone = useMediaQuery(PHONE);
   const [menuOpen, setMenuOpen] = useState(false);
   const permits = usePermits(site);
+  const siteName = useSiteName(site);
   // Nothing while loading (or after a failed first load): never a guessed 0.
   const openPermits =
     permits.data === undefined ? null : permits.data.filter((p) => !ENDED_STATES.has(p.state)).length;
@@ -48,6 +49,7 @@ function SiteFrame({ site }: { site: string }) {
   const sidebar = (onNavigate?: () => void) => (
     <SidebarContent
       site={site}
+      siteName={siteName}
       openPermits={openPermits}
       manager={manager}
       manySites={manySites}

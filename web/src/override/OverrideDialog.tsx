@@ -302,7 +302,7 @@ export function OverrideAction({ permit }: { permit: PermitView }) {
       </Dialog>
 
       {last !== null && (
-        <div className="override-action__last" aria-live="polite">
+        <div aria-live="polite">
           <h3 className="sr-only">{copy.override.lastOutcome}</h3>
           <Outcome event={last.event} context={last.context} />
         </div>

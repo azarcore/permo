@@ -13,7 +13,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { cn } from "@/lib/utils";
 
 import { ApiError, userMessage } from "../api/client";
-import { useOverrides, type OverrideReportRow } from "../api/queries";
+import { useOverrides, useSiteName, type OverrideReportRow } from "../api/queries";
 import { ErrorNotice, Notice } from "../app/Notice";
 import { PageHeader } from "../app/PageHeader";
 import { paths } from "../app/paths";
@@ -32,6 +32,7 @@ function newestFirst(rows: readonly OverrideReportRow[]): OverrideReportRow[] {
 
 export function OverridesReport() {
   const { site = "" } = useParams();
+  const siteName = useSiteName(site);
   const overrides = useOverrides(site);
   const rows = useMemo(() => newestFirst(overrides.data ?? []), [overrides.data]);
   const forbidden = overrides.error instanceof ApiError && overrides.error.status === 403;
@@ -40,7 +41,7 @@ export function OverridesReport() {
     <section className="grid gap-6" aria-labelledby="overrides-title">
       <PageHeader
         titleId="overrides-title"
-        eyebrow={site}
+        eyebrow={siteName}
         title={copy.overrides.title}
         subtitle={overrides.isSuccess ? copy.overrides.intro : undefined}
       />

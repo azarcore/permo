@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { copy } from "@/copy"
 import { cn } from "@/lib/utils"
 import { XIcon } from "lucide-react"
 import { Dialog as SheetPrimitive } from "radix-ui"
@@ -74,9 +75,10 @@ function SheetContent({
       >
         {children}
         {showCloseButton && (
-          <SheetPrimitive.Close className="absolute top-4 right-4 rounded-xs opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none data-[state=open]:bg-secondary">
+          // Permo: a 44px target (it is the phone menu's close), labelled from copy.ts.
+          <SheetPrimitive.Close className="absolute top-2 right-2 grid size-11 place-items-center rounded-md opacity-70 ring-offset-background transition-opacity hover:bg-muted hover:opacity-100 focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none">
             <XIcon className="size-4" />
-            <span className="sr-only">Close</span>
+            <span className="sr-only">{copy.shell.close}</span>
           </SheetPrimitive.Close>
         )}
       </SheetPrimitive.Content>

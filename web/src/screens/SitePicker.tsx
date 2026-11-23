@@ -83,7 +83,7 @@ export function SitePicker() {
             {sites.data.map((s) => (
               <li key={s.site}>
                 <Link
-                  className="group flex min-h-14 items-center gap-3 px-5 py-3.5 text-foreground no-underline outline-none hover:bg-muted/60 focus-visible:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset"
+                  className="group flex min-h-14 items-center gap-3 px-5 py-3.5 text-foreground no-underline outline-none hover:bg-muted/60 focus-visible:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:ring-inset"
                   to={paths.map(s.site)}
                 >
                   <span className="grid min-w-0 flex-1 gap-1.5">

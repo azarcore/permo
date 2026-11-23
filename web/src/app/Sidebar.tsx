@@ -40,7 +40,7 @@ function Item({
         to={to}
         end={end}
         onClick={onNavigate}
-        className="group flex h-9 items-center gap-3 rounded-lg px-3 text-sm font-medium text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-[current=page]:bg-accent aria-[current=page]:text-accent-foreground"
+        className="group flex h-9 items-center gap-3 rounded-lg px-3 text-sm font-medium text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring aria-[current=page]:bg-accent aria-[current=page]:text-accent-foreground"
       >
         <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground group-aria-[current=page]:text-primary" />
         {children}
@@ -51,12 +51,15 @@ function Item({
 
 export function SidebarContent({
   site,
+  siteName,
   openPermits,
   manager,
   manySites,
   onNavigate,
 }: {
   site: string;
+  /** The site's name (its id while the model loads). */
+  siteName: string;
   /** Null while the permits load (never a guessed 0). */
   openPermits: number | null;
   /** The caller is a safety manager here (Overrides and Areas shown). */
@@ -73,7 +76,7 @@ export function SidebarContent({
           <span className="text-[0.9375rem] leading-tight font-semibold tracking-tight">{copy.appName}</span>
           <span className="truncate text-xs text-muted-foreground">
             <span className="sr-only">{copy.shell.siteLabel}: </span>
-            {site}
+            {siteName}
           </span>
           {manySites && (
             <Link

@@ -14,7 +14,7 @@ function Tab({ to, icon: Icon, children }: { to: string; icon: LucideIcon; child
   return (
     <NavLink
       to={to}
-      className="flex min-h-14 flex-1 flex-col items-center justify-center gap-0.5 border-t-2 border-transparent text-xs font-medium text-muted-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-[current=page]:border-primary aria-[current=page]:text-foreground"
+      className="flex min-h-14 flex-1 flex-col items-center justify-center gap-0.5 border-t-2 border-transparent text-xs font-medium text-muted-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring aria-[current=page]:border-primary aria-[current=page]:text-foreground"
     >
       <Icon aria-hidden="true" className="size-5" />
       <span className="flex items-center gap-1">{children}</span>

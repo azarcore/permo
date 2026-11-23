@@ -12,14 +12,14 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 import { userMessage } from "../api/client";
 import { keys } from "../api/keys";
-import { useAreas, usePermits, type AreaView, type PermitView } from "../api/queries";
+import { useAreas, usePermits, useSiteName, type AreaView, type PermitView } from "../api/queries";
 import { ErrorNotice } from "../app/Notice";
 import { PageHeader } from "../app/PageHeader";
 import { paths } from "../app/paths";
 import { copy, stateName } from "../copy";
 import { useShownCurrent } from "../live/LiveProvider";
 import { Countdown } from "../override/Countdown";
-import { ENDED_STATES } from "../permits/lifecycle";
+import { ENDED_STATES, isWaitingOnCaller } from "../permits/lifecycle";
 import { usePermitTitle } from "../permits/usePermitTitle";
 
 /** An override the server reports in effect. */
@@ -82,7 +82,7 @@ function PermitRow({ site, p, title, children }: { site: string; p: PermitView; 
     <li className="border-b last:border-b-0">
       <Link
         to={paths.permit(site, p.id)}
-        className="group flex items-center gap-3 px-5 py-3.5 text-foreground no-underline outline-none hover:bg-muted/60 focus-visible:bg-accent"
+        className="group flex items-center gap-3 px-5 py-3.5 text-foreground no-underline outline-none hover:bg-muted/60 focus-visible:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:ring-inset"
       >
         <span className="shrink-0 rounded-md border bg-muted px-2 py-0.5 font-mono text-xs font-semibold">{p.id}</span>
         <span className="grid min-w-0 flex-1 gap-0.5">
@@ -105,11 +105,12 @@ export function Overview() {
   const permits = usePermits(site);
   const areas = useAreas(site);
   const title = usePermitTitle(site);
+  const siteName = useSiteName(site);
   const current = useShownCurrent(keys.permits(site));
 
   const all = permits.data;
   const open = all?.filter((p) => !ENDED_STATES.has(p.state));
-  const waiting = all?.filter((p) => p.allowed_transitions.length > 0);
+  const waiting = all?.filter(isWaitingOnCaller);
   const overrides = all?.filter(overrideInEffect);
   // A failed load (no data to show) is said so, never left as "Loading".
   const permitsFailed = permits.isError && all === undefined;
@@ -126,7 +127,7 @@ export function Overview() {
     <section className="grid gap-6 md:gap-8" aria-labelledby="overview-title">
       <PageHeader
         titleId="overview-title"
-        eyebrow={site}
+        eyebrow={siteName}
         title={copy.overview.title}
         subtitle={copy.overview.subtitle}
         actions={

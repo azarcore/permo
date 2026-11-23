@@ -22,6 +22,10 @@
 @import "tw-animate-css";
 @import "./theme.css" layer(legacy);
 
+/* Light only: Tailwind's dark: variant follows a .dark class (never set), not
+   prefers-color-scheme, so vendored components never half-switch. */
+@custom-variant dark (&:is(.dark *));
+
 :root {
   color-scheme: light;
 

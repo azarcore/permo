@@ -150,7 +150,7 @@ export function AnswerPanel({
           >
             {VERDICT_GLYPH[shown]}
           </span>
-          <span className="answer__word">{word}</span>
+          <span>{word}</span>
         </p>
         {!current && decision !== undefined && <p className="text-sm font-semibold">{notCurrentText}</p>}
         {/* Not current: only the grey verdict and the note show; what the
@@ -200,7 +200,7 @@ export function AnswerPanel({
                       return (
                         <li key={id} className="grid gap-1 rounded-lg border bg-card p-3">
                           <Link
-                            className="answer__permit flex items-center gap-2 text-sm font-medium underline-offset-4 hover:text-primary hover:underline"
+                            className="flex items-center gap-2 text-sm font-medium underline-offset-4 hover:text-primary hover:underline"
                             to={paths.permit(site, id)}
                           >
                             <span className="rounded-md border bg-muted px-1.5 py-0.5 font-mono text-xs font-semibold">

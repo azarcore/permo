@@ -59,6 +59,14 @@ export function useModel(s: string) {
   });
 }
 
+/**
+ * The site's name for the sidebar and the page eyebrows (spec §2a.2): the
+ * model's name, or the site id while the model loads (or if it fails).
+ */
+export function useSiteName(s: string): string {
+  return useModel(s).data?.name ?? s;
+}
+
 export function useCatalog(s: string) {
   return useQuery({
     queryKey: keys.catalog(s),

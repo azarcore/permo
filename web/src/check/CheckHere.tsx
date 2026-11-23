@@ -23,6 +23,7 @@ import {
   useCatalog,
   useModel,
   usePermits,
+  useSiteName,
   type SpaceView,
   type WorkTypeView,
 } from "../api/queries";
@@ -84,7 +85,7 @@ const STEP_HEADING = "text-lg leading-tight font-semibold tracking-tight outline
 
 /** A space or work type to pick: a full-width row, 48 px or taller. */
 const OPTION =
-  "flex min-h-12 w-full items-center justify-between gap-3 px-4 py-3 text-left text-[0.9375rem] font-medium outline-none hover:bg-muted/60 focus-visible:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset";
+  "flex min-h-12 w-full items-center justify-between gap-3 px-4 py-3 text-left text-[0.9375rem] font-medium outline-none hover:bg-muted/60 focus-visible:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:ring-inset";
 
 /** A 201 that is not a recorded check (never expected from the server). */
 class UnexpectedAnswer extends Error {}
@@ -100,6 +101,7 @@ function matches(space: SpaceView, query: string): boolean {
 
 export function CheckHere() {
   const { site = "" } = useParams();
+  const siteName = useSiteName(site);
   const [params, setParams] = useSearchParams();
   const live = useLive();
   const liveRef = useRef(live);
@@ -190,7 +192,7 @@ export function CheckHere() {
     <section className="mx-auto grid w-full max-w-xl gap-6" aria-labelledby="check-title">
       <PageHeader
         titleId="check-title"
-        eyebrow={site}
+        eyebrow={siteName}
         title={copy.check.title}
         subtitle={step === "space" ? copy.check.intro : undefined}
       />

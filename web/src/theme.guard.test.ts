@@ -1,7 +1,11 @@
 // The source half of the safety-colour guard (theme.test.ts checks the
 // stylesheets). With Tailwind, colour also lives in JSX class names, so a
-// safety colour utility (`bg-verdict-ok`, `text-verdict-no-bg`,
-// `border-emergency`, …) may appear only in the files listed below.
+// safety colour in any form may appear only in the files listed below: a
+// utility with any prefix (`bg-verdict-ok`, `text-verdict-no-bg`,
+// `border-emergency`, `decoration-verdict-ctl`, …), an arbitrary value or
+// inline style naming a safety token (`shadow-[inset_4px_0_0_var(--emergency)]`,
+// `text-[var(--no)]`, `style={{ fill: "var(--ok)" }}`) or one of the six
+// safety hexes (`bg-[#B0281F]`).
 
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
@@ -9,8 +13,8 @@ import { describe, expect, it } from "vitest";
 
 /**
  * The only source files (relative to `src/`) allowed to use a safety colour
- * utility: the verdict, plan room, answer, 3D legend, space list,
- * phone-verdict, override and countdown components.
+ * utility: the verdict, plan room, answer, 3D legend, phone-verdict,
+ * override, overrides report and countdown components.
  *
  * `permits/PermitDetail.tsx` is listed for its "Right now" verdict and its
  * override block only; nothing else in that file may use a safety colour
@@ -24,7 +28,6 @@ export const SAFETY_UTILITY_FILES: readonly string[] = [
   "map/PlanSheets.tsx",
   "map/AnswerPanel.tsx",
   "map/Scene3D.tsx",
-  "map/SpaceList.tsx",
   "check/PhoneVerdict.tsx",
   "override/OverrideDialog.tsx",
   "override/Countdown.tsx",
@@ -32,8 +35,19 @@ export const SAFETY_UTILITY_FILES: readonly string[] = [
   "permits/PermitDetail.tsx",
 ];
 
-export const SAFETY_UTILITY =
-  /\b(?:bg|text|border|ring|fill|stroke|outline|from|to|via)-(?:verdict-(?:ok|ctl|no)(?:-bg)?|emergency)\b/;
+/** A Tailwind utility of a safety colour, whatever its prefix (`bg-`, `shadow-`, `decoration-`, …). */
+export const SAFETY_UTILITY = /[a-z0-9]-(?:verdict-(?:ok|ctl|no)(?:-bg)?|emergency)(?![\w-])/i;
+
+/** A safety token named in CSS: `var(--ok)`, `var(--no-bg)`, `var(--emergency)` (arbitrary values, inline styles). */
+export const SAFETY_VAR = /var\(\s*--(?:ok|ctl|no|emergency)(?:-bg)?\s*[,)]/i;
+
+/** The six safety hexes, any case. */
+export const SAFETY_HEX = /#(?:1E7A4C|E3F2EA|A35F00|FBEFD9|B0281F|FBE5E2)(?![0-9a-f])/i;
+
+/** Whether a source text uses a safety colour in any form. */
+export function usesSafetyColour(text: string): boolean {
+  return SAFETY_UTILITY.test(text) || SAFETY_VAR.test(text) || SAFETY_HEX.test(text);
+}
 
 const SRC = __dirname;
 
@@ -52,10 +66,10 @@ function sources(dir: string): string[] {
   return out;
 }
 
-/** Files (outside the allow-list) whose text uses a safety colour utility. */
+/** Files (outside the allow-list) whose text uses a safety colour in any form. */
 export function safetyUtilityViolations(files: Record<string, string>): string[] {
   return Object.entries(files)
-    .filter(([rel, text]) => !SAFETY_UTILITY_FILES.includes(rel) && SAFETY_UTILITY.test(text))
+    .filter(([rel, text]) => !SAFETY_UTILITY_FILES.includes(rel) && usesSafetyColour(text))
     .map(([rel]) => rel);
 }
 
@@ -71,13 +85,16 @@ const EIGHT_TOKENS: Record<string, string> = {
 };
 
 /**
- * Requests a stylesheet would make to another origin: `url(http…)` and
- * `@import` of an http(s) URL. Comments are ignored (licence notices keep
- * their links; a URL in a comment fetches nothing).
+ * Requests a stylesheet would make to another origin: `url(http…)`,
+ * protocol-relative `url(//host…)` and `@import` of such a URL. Comments are
+ * ignored (licence notices keep their links; a URL in a comment fetches
+ * nothing).
  */
 export function externalFetches(css: string): string[] {
   const text = css.replace(/\/\*[\s\S]*?\*\//g, "");
-  return [...text.matchAll(/url\(\s*(['"]?)https?:[^)]*\)|@import[^;]*https?:[^;]*;/gi)].map((m) => m[0]);
+  return [
+    ...text.matchAll(/url\(\s*(['"]?)(?:https?:|\/\/)[^)]*\)|@import[^;]*(?:https?:|['"(]\s*\/\/)[^;]*;/gi),
+  ].map((m) => m[0]);
 }
 
 const read = (name: string) => readFileSync(resolve(SRC, name), "utf8");
@@ -108,6 +125,61 @@ describe("safety colour guard (source)", () => {
     // Allowed files, grey and look-alikes pass.
     expect(safetyUtilityViolations({ "verdict/Verdict.tsx": '"bg-verdict-no text-verdict-no-bg"' })).toEqual([]);
     expect(safetyUtilityViolations({ "app/Shell.tsx": '"bg-verdict-unk text-verdict-unk-bg bg-primary"' })).toEqual([]);
+  });
+
+  it("the_scan_catches_every_form_of_a_safety_colour", () => {
+    const caught = (text: string) => safetyUtilityViolations({ "app/Shell.tsx": text });
+    // Arbitrary values.
+    expect(caught('"shadow-[inset_4px_0_0_var(--emergency)]"')).toEqual(["app/Shell.tsx"]);
+    expect(caught('"text-[var(--no)]"')).toEqual(["app/Shell.tsx"]);
+    expect(caught('"bg-[var(--ok-bg)]"')).toEqual(["app/Shell.tsx"]);
+    expect(caught('"border-[var(--ctl,_red)]"')).toEqual(["app/Shell.tsx"]);
+    // The six safety hexes, any case.
+    for (const hex of ["#1E7A4C", "#e3f2ea", "#A35F00", "#fbefd9", "#B0281F", "#FBE5E2"])
+      expect(caught(`"bg-[${hex}]"`), hex).toEqual(["app/Shell.tsx"]);
+    // Inline styles.
+    expect(caught('style={{ fill: "var(--ok)" }}')).toEqual(["app/Shell.tsx"]);
+    expect(caught('style={{ color: "var( --no-bg )" }}')).toEqual(["app/Shell.tsx"]);
+    // Other prefixes and variants.
+    expect(caught('"decoration-verdict-no"')).toEqual(["app/Shell.tsx"]);
+    expect(caught('"shadow-emergency/40"')).toEqual(["app/Shell.tsx"]);
+    expect(caught('"hover:accent-verdict-ok"')).toEqual(["app/Shell.tsx"]);
+    // Not safety colours: grey, blue, the action ring, look-alike tokens and hexes, words.
+    expect(caught('"text-[var(--unk)] bg-[var(--primary)] ring-ring var(--notice) var(--okay)"')).toEqual([]);
+    expect(caught('"bg-[#1E7A4CFF0] bg-[#2563EB]"')).toEqual([]);
+    expect(caught("// the emergency override; answer__verdict--ok")).toEqual([]);
+    // The allow-listed files keep their uses.
+    expect(
+      safetyUtilityViolations({
+        "override/OverridesReport.tsx": '"shadow-[inset_4px_0_0_var(--emergency)]"',
+        "map/PlanSheets.tsx": 'style={{ fill: "var(--ctl-bg)" }}',
+      }),
+    ).toEqual([]);
+  });
+
+  it("space_list_is_not_allow_listed", () => {
+    // It uses no safety colour, so it has no place on the list.
+    expect(SAFETY_UTILITY_FILES).not.toContain("map/SpaceList.tsx");
+    expect(usesSafetyColour(read("map/SpaceList.tsx"))).toBe(false);
+  });
+
+  it("dark_variant_follows_a_class_not_the_device", () => {
+    // Light only: dark: utilities follow a .dark class nothing sets.
+    expect(uncomment(read("index.css"))).toMatch(/@custom-variant dark \(&:is\(\.dark \*\)\);/);
+    expect(readFileSync(resolve(SRC, "../index.html"), "utf8")).toMatch(
+      /<meta name="color-scheme" content="light" \/>/,
+    );
+  });
+
+  it("borderless_focus_rings_are_full_strength", () => {
+    // A half-strength ring (~2:1) is not a visible focus on a borderless item.
+    const files = Object.fromEntries(sources(SRC).map((rel) => [rel, read(rel)]));
+    const weak = Object.entries(files)
+      .filter(([, text]) => /focus-visible:ring-ring\/\d+/.test(text))
+      .map(([rel]) => rel);
+    expect(weak).toEqual([]);
+    for (const rel of ["app/Sidebar.tsx", "app/TabBar.tsx", "screens/Overview.tsx"])
+      expect(files[rel], rel).toMatch(/focus-visible:ring-ring(?![\w/-])/);
   });
 
   it("index_css_defines_tokens", () => {
@@ -144,5 +216,10 @@ describe("safety colour guard (source)", () => {
     expect(externalFetches("a { background: url( 'http://x/y.png') }")).toHaveLength(1);
     expect(externalFetches('@import url("https://fonts.example/css");')).toHaveLength(1);
     expect(externalFetches('@import "https://fonts.example/css";')).toHaveLength(1);
+    // Protocol-relative URLs fetch from another origin too.
+    expect(externalFetches("a { background: url(//cdn.example/x.png) }")).toHaveLength(1);
+    expect(externalFetches("a { background: url( '//cdn.example/x.png') }")).toHaveLength(1);
+    expect(externalFetches('@import "//fonts.example/css";')).toHaveLength(1);
+    expect(externalFetches('@import url(//fonts.example/css);')).toHaveLength(1);
   });
 });

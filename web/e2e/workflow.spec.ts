@@ -41,8 +41,8 @@ const currentStep = (page: Page) =>
 
 async function showView(page: Page, name: "Plans" | "3D") {
   await page
-    .getByRole("group", { name: "View" })
-    .getByRole("button", { name, exact: true })
+    .getByRole("radiogroup", { name: "View" })
+    .getByRole("radio", { name, exact: true })
     .click();
 }
 

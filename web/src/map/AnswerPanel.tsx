@@ -3,8 +3,15 @@
 // permits involved, and the controls needed. Display only: nothing here
 // decides or infers anything.
 
-import type { ReactNode } from "react";
+import { ChevronDownIcon } from "lucide-react";
+import { useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { cn } from "@/lib/utils";
 
 import type { Decision } from "../api/events";
 import { useMembers, type SpaceView } from "../api/queries";
@@ -19,6 +26,51 @@ const PERMIT_REF = "permit:";
 
 const ICONS: Record<VerdictShown, string> = { green: "✓", conditional: "!", red: "✕", unknown: "?" };
 
+/** The verdict line: the verdict's tint with a bar in its colour. */
+const LINE: Record<VerdictShown, string> = {
+  green: "border-verdict-ok bg-verdict-ok-bg",
+  conditional: "border-verdict-ctl bg-verdict-ctl-bg",
+  red: "border-verdict-no bg-verdict-no-bg",
+  // Not current: ink on grey, dotted, never white on grey.
+  unknown: "border-dotted border-verdict-unk bg-verdict-unk-bg outline-2 -outline-offset-2 outline-verdict-unk outline-dotted",
+};
+
+const ICON: Record<VerdictShown, string> = {
+  green: "bg-verdict-ok text-white",
+  conditional: "bg-verdict-ctl text-white",
+  red: "bg-verdict-no text-white",
+  unknown: "border-2 border-foreground bg-verdict-unk-bg text-foreground",
+};
+
+/**
+ * A closed-by-default disclosure. Its content stays in the page while closed
+ * (hidden), as a <details> would: the server's words are one click away.
+ */
+function Disclosure({
+  label,
+  className,
+  children,
+}: {
+  label: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Collapsible open={open} onOpenChange={setOpen} className={className}>
+      <CollapsibleTrigger asChild>
+        <Button variant="ghost" size="sm" className="-ml-2 h-8 gap-1 px-2 text-primary hover:text-primary">
+          {label}
+          <ChevronDownIcon aria-hidden="true" className={cn("transition-transform", open && "rotate-180")} />
+        </Button>
+      </CollapsibleTrigger>
+      <CollapsibleContent forceMount hidden={!open}>
+        {children}
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
 export function AnswerPanel({
   decision,
   space,
@@ -27,6 +79,7 @@ export function AnswerPanel({
   picked,
   phrases,
   notCurrentText = copy.decision.notCurrent,
+  className,
 }: {
   decision: Decision | undefined;
   space: SpaceView;
@@ -37,6 +90,7 @@ export function AnswerPanel({
   picked: boolean;
   phrases: PhraseContext;
   notCurrentText?: string;
+  className?: string;
 }) {
   const { site = "" } = useParams();
   const members = useMembers(site);
@@ -60,99 +114,128 @@ export function AnswerPanel({
     current ? (
       body
     ) : (
-      <details className="answer__last">
-        <summary>{copy.answer.lastKnown}</summary>
-        {body}
-      </details>
+      <Disclosure label={copy.answer.lastKnown} className="answer__last grid gap-4">
+        <div className="grid gap-4 pt-2">{body}</div>
+      </Disclosure>
     );
 
   const headingId = `answer-${space.id}`;
+  const heading = "text-xs font-semibold tracking-[0.08em] text-muted-foreground uppercase";
   return (
-    <section className="answer" aria-labelledby={headingId}>
-      {levelName !== null && <p className="answer__level">{levelName}</p>}
-      <h2 id={headingId} className="answer__title">
-        {space.name}
-      </h2>
-      {/* Only the verdict is announced when it changes, not every refetch. */}
-      <p className={`answer__verdict answer__verdict--${shown}`} aria-live="polite" aria-atomic="true">
-        <span className="answer__icon" aria-hidden="true">
-          {ICONS[shown]}
-        </span>
-        <span className="answer__word">{word}</span>
-      </p>
-      {!current && decision !== undefined && <p className="answer__stale small">{notCurrentText}</p>}
-      {/* Not current: only the grey verdict and the note show; what the
-          server last said is kept, closed, behind a disclosure. */}
-      {decision !== undefined &&
-        wrap(
-          <>
-          {lines.length === 0 ? (
-            <p className="muted">{copy.answer.noReasons}</p>
-          ) : (
-            <ul className="answer__reasons">
-              {lines.map((l, i) => (
-                <li key={`${l.text}-${i}`}>
-                  <p className="answer__line">
-                    {l.text}
-                    {l.reasons.length > 1 && (
-                      <span className="answer__count muted small"> {copy.answer.reasonCount(l.reasons.length)}</span>
-                    )}
-                  </p>
-                  <details className="answer__details">
-                    <summary>{copy.answer.details}</summary>
-                    <ul>
-                      {l.reasons.map((r, j) => (
-                        <li key={`${r.code}-${j}`}>
-                          <p>{r.message}</p>
-                          <p className="muted small">
-                            {copy.answer.source}: <span className="mono">{r.source}</span>
-                          </p>
-                        </li>
-                      ))}
-                    </ul>
-                  </details>
-                </li>
-              ))}
-            </ul>
+    <Card className={cn("gap-0 rounded-xl py-0 shadow-xs", className)}>
+      <section className="answer grid gap-4 p-5" aria-labelledby={headingId}>
+        <div className="grid gap-0.5">
+          {levelName !== null && <p className="text-xs font-medium text-muted-foreground">{levelName}</p>}
+          <h2 id={headingId} className="text-lg leading-snug font-semibold tracking-tight">
+            {space.name}
+          </h2>
+        </div>
+        {/* Only the verdict is announced when it changes, not every refetch.
+            answer__verdict--<shown> is a test hook. */}
+        <p
+          className={cn(
+            `answer__verdict answer__verdict--${shown}`,
+            "m-0 flex items-center gap-3 rounded-lg border-0 border-l-[6px] px-4 py-3 text-xl leading-tight font-semibold text-foreground",
+            LINE[shown],
           )}
-          {permitIds.length > 0 && (
+          aria-live="polite"
+          aria-atomic="true"
+        >
+          <span
+            className={cn(
+              "answer__icon grid size-8 shrink-0 place-items-center rounded-full text-base leading-none font-bold",
+              ICON[shown],
+            )}
+            aria-hidden="true"
+          >
+            {ICONS[shown]}
+          </span>
+          <span className="answer__word">{word}</span>
+        </p>
+        {!current && decision !== undefined && <p className="text-sm font-semibold">{notCurrentText}</p>}
+        {/* Not current: only the grey verdict and the note show; what the
+            server last said is kept, closed, behind a disclosure. */}
+        {decision !== undefined &&
+          wrap(
             <>
-              <h3>{copy.answer.relatedPermits}</h3>
-              <ul className="answer__permits">
-                {permitIds.map((id) => {
-                  const p = phrases.permits.get(id);
-                  const work = p === undefined ? undefined : (phrases.workTypes.get(p.work_type) ?? localName(p.work_type));
-                  return (
-                    <li key={id}>
-                      <Link className="answer__permit" to={paths.permit(site, id)}>
-                        <span className="mono">{id}</span>
-                        {work !== undefined && <span> {work}</span>}
-                      </Link>
-                      {p !== undefined && (
-                        <p className="small">
-                          {!members.isPending && `${actorLabel(members.data, p.holder)} ${copy.answer.holds}`}
-                          {p.window.end != null && ` ${copy.answer.plannedEnd(whenShort(p.window.end))}`}
-                        </p>
-                      )}
+              {lines.length === 0 ? (
+                <p className="text-sm text-muted-foreground">{copy.answer.noReasons}</p>
+              ) : (
+                <ul className="answer__reasons grid gap-3">
+                  {lines.map((l, i) => (
+                    <li key={`${l.text}-${i}`} className="grid gap-0.5">
+                      <p className="text-sm font-medium">
+                        {l.text}
+                        {l.reasons.length > 1 && (
+                          <span className="font-normal text-muted-foreground">
+                            {" "}
+                            {copy.answer.reasonCount(l.reasons.length)}
+                          </span>
+                        )}
+                      </p>
+                      <Disclosure label={copy.answer.details}>
+                        <ul className="mt-1 grid gap-2 border-l-2 pl-3">
+                          {l.reasons.map((r, j) => (
+                            <li key={`${r.code}-${j}`} className="grid gap-0.5 text-sm">
+                              <p>{r.message}</p>
+                              <p className="text-xs text-muted-foreground">
+                                {copy.answer.source}: <span className="font-mono">{r.source}</span>
+                              </p>
+                            </li>
+                          ))}
+                        </ul>
+                      </Disclosure>
                     </li>
-                  );
-                })}
-              </ul>
-            </>
+                  ))}
+                </ul>
+              )}
+              {permitIds.length > 0 && (
+                <div className="grid gap-2">
+                  <h3 className={heading}>{copy.answer.relatedPermits}</h3>
+                  <ul className="grid gap-2">
+                    {permitIds.map((id) => {
+                      const p = phrases.permits.get(id);
+                      const work =
+                        p === undefined ? undefined : (phrases.workTypes.get(p.work_type) ?? localName(p.work_type));
+                      return (
+                        <li key={id} className="grid gap-1 rounded-lg border bg-card p-3">
+                          <Link
+                            className="answer__permit flex items-center gap-2 text-sm font-medium underline-offset-4 hover:text-primary hover:underline"
+                            to={paths.permit(site, id)}
+                          >
+                            <span className="rounded-md border bg-muted px-1.5 py-0.5 font-mono text-xs font-semibold">
+                              {id}
+                            </span>
+                            {work !== undefined && <span> {work}</span>}
+                          </Link>
+                          {p !== undefined && (
+                            <p className="text-xs text-muted-foreground">
+                              {!members.isPending && `${actorLabel(members.data, p.holder)} ${copy.answer.holds}`}
+                              {p.window.end != null && ` ${copy.answer.plannedEnd(whenShort(p.window.end))}`}
+                            </p>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+              {decision.controls.length > 0 && (
+                <div className="grid gap-2">
+                  <h3 className={heading}>{copy.answer.controls}</h3>
+                  <ul className="flex flex-wrap gap-1.5">
+                    {decision.controls.map((c, i) => (
+                      <li key={`${c.kind}-${i}`}>
+                        <Badge variant="outline">{c.kind.replace(/-/g, " ")}</Badge>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              <p className="text-xs text-muted-foreground">{copy.answer.answeredBy(whenShort(decision.evaluated_at))}</p>
+            </>,
           )}
-          {decision.controls.length > 0 && (
-            <>
-              <h3>{copy.answer.controls}</h3>
-              <ul className="answer__controls">
-                {decision.controls.map((c, i) => (
-                  <li key={`${c.kind}-${i}`}>{c.kind.replace(/-/g, " ")}</li>
-                ))}
-              </ul>
-            </>
-          )}
-          <p className="muted small">{copy.answer.answeredBy(whenShort(decision.evaluated_at))}</p>
-        </>,
-        )}
-    </section>
+      </section>
+    </Card>
   );
 }

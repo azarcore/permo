@@ -4,6 +4,10 @@
 
 import { useRef, type KeyboardEvent } from "react";
 
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { cn } from "@/lib/utils";
+
 import type { SpaceView, Verdict as VerdictValue } from "../api/queries";
 import { copy } from "../copy";
 import { Verdict } from "../verdict/Verdict";
@@ -52,6 +56,7 @@ export function SpaceList({
   current,
   selected,
   onSelect,
+  className,
 }: {
   groups: readonly SpaceGroup[];
   verdicts: ReadonlyMap<string, VerdictValue>;
@@ -59,6 +64,7 @@ export function SpaceList({
   current: boolean;
   selected: string | null;
   onSelect(space: string): void;
+  className?: string;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
   const order = groups.flatMap((g) => g.spaces.map((s) => s.id));
@@ -80,45 +86,52 @@ export function SpaceList({
   };
 
   return (
-    <div className="space-list" ref={listRef}>
-      <h2 id="space-list-title" className="space-list__title">
-        {copy.map.spaces}
-      </h2>
-      <p id="space-list-hint" className="visually-hidden">
-        {copy.map.spacesHint}
-      </p>
-      <ul className="space-list__groups" aria-labelledby="space-list-title" aria-describedby="space-list-hint">
-        {groups.map((g) => (
-          <li key={g.level ?? "other"}>
-            <div role="group" aria-labelledby={`level-${g.level ?? "other"}`}>
-              <h3 id={`level-${g.level ?? "other"}`} className="space-list__level">
-                {g.title}
-              </h3>
-              <ul className="space-list__items">
-                {g.spaces.map((s) => (
-                  <li key={s.id}>
-                    <button
-                      type="button"
-                      className="space-row"
-                      data-space={s.id}
-                      aria-pressed={selected === s.id}
-                      tabIndex={s.id === tabStop ? 0 : -1}
-                      onClick={() => onSelect(s.id)}
-                      onKeyDown={(e) => onKeyDown(e, s.id)}
-                    >
-                      <span className="space-row__name">
-                        {s.name}
-                        {s.level && <span className="muted small"> ({copy.map.wholeLevel})</span>}
-                      </span>
-                      <Verdict value={verdicts.get(s.id)} current={current} />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          </li>
-        ))}
-      </ul>
-    </div>
+    <Card className={cn("gap-0 overflow-hidden rounded-xl py-0 shadow-xs", className)}>
+      <div className="border-b px-4 py-3.5">
+        <h2 id="space-list-title" className="text-sm font-semibold">
+          {copy.map.spaces}
+        </h2>
+        <p id="space-list-hint" className="sr-only">
+          {copy.map.spacesHint}
+        </p>
+      </div>
+      <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+        <ul aria-labelledby="space-list-title" aria-describedby="space-list-hint">
+          {groups.map((g) => (
+            <li key={g.level ?? "other"}>
+              <div role="group" aria-labelledby={`level-${g.level ?? "other"}`}>
+                <h3
+                  id={`level-${g.level ?? "other"}`}
+                  className="px-2 pt-3 pb-1 text-[0.6875rem] font-semibold tracking-[0.08em] text-muted-foreground uppercase"
+                >
+                  {g.title}
+                </h3>
+                <ul className="grid gap-0.5">
+                  {g.spaces.map((s) => (
+                    <li key={s.id}>
+                      <Button
+                        variant="ghost"
+                        data-space={s.id}
+                        aria-pressed={selected === s.id}
+                        tabIndex={s.id === tabStop ? 0 : -1}
+                        onClick={() => onSelect(s.id)}
+                        onKeyDown={(e) => onKeyDown(e, s.id)}
+                        className="h-auto min-h-11 w-full flex-col items-start justify-center gap-1 px-2 py-2 text-left font-normal whitespace-normal aria-pressed:bg-accent aria-pressed:font-medium aria-pressed:text-accent-foreground"
+                      >
+                        <span className="min-w-0">
+                          {s.name}
+                          {s.level && <span className="text-xs text-muted-foreground"> ({copy.map.wholeLevel})</span>}
+                        </span>
+                        <Verdict value={verdicts.get(s.id)} current={current} />
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </Card>
   );
 }

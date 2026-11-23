@@ -4,12 +4,14 @@ import { fileURLToPath } from "node:url";
 
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { act } from "react";
+import { act, useEffect, useRef } from "react";
+import { useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TOKEN_KEY } from "../api/auth";
 import { copy } from "../copy";
-import { json, mockFetch, on, renderApp, type Route, type SeenRequest } from "../test/harness";
+import { useSite } from "../api/sites";
+import { json, LocationProbe, mockFetch, on, renderApp, type Route, type SeenRequest } from "../test/harness";
 import { VIEW_STORAGE_KEY } from "./ViewSwitch";
 
 // jsdom has no WebGL: the lazily loaded 3D view is replaced.
@@ -211,9 +213,10 @@ async function openTime() {
   fireEvent.click(pickers()[1] as HTMLElement);
 }
 
-const viewSwitch = () => screen.getByRole("group", { name: copy.map.viewSwitch });
+// Plans | 3D is a single-choice toggle group: radios, one checked.
+const viewSwitch = () => screen.getByRole("radiogroup", { name: copy.map.viewSwitch });
 const chooseView = (name: string) =>
-  fireEvent.click(within(viewSwitch()).getByRole("button", { name }));
+  fireEvent.click(within(viewSwitch()).getByRole("radio", { name }));
 
 beforeEach(() => {
   sessionStorage.setItem(TOKEN_KEY, "tok");
@@ -294,7 +297,7 @@ describe("site map", () => {
     mockFetch(...siteRoutes());
     renderApp("/sites/s1/map");
     await mapReady();
-    await screen.findByRole("group", { name: copy.map.viewSwitch });
+    await screen.findByRole("radiogroup", { name: copy.map.viewSwitch });
     chooseView(copy.map.view3dName);
     const scene = await screen.findByTestId("scene3d");
     await waitFor(() => expect(scene.textContent).toContain("P-expired"));
@@ -598,6 +601,85 @@ describe("site map", () => {
     );
   });
 
+  it("question_restore_clears_when_its_url_write_is_superseded", async () => {
+    // The restore writes the question into the URL; a navigation back to the
+    // same (question-less) address supersedes it before the screen sees it.
+    // The restore must not stay pending for good: the map then shows (and
+    // remembers) what its URL asks.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    sessionStorage.setItem(
+      "permo.mapQuestion.s1",
+      JSON.stringify({ work: "core/electrical", at: null, until: null }),
+    );
+    function Supersede() {
+      const site = useSite("s1");
+      const navigate = useNavigate();
+      const done = useRef(false);
+      useEffect(() => {
+        if (site.data === undefined || done.current) return;
+        done.current = true;
+        navigate("/sites/s1/map", { replace: true });
+      }, [site.data, navigate]);
+      return null;
+    }
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/map", { extra: <><Supersede /><LocationProbe /></> });
+    await screen.findByRole("heading", { level: 1, name: /Can I do/ });
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Can I do Hot work right now?"),
+    );
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/sites\/s1\/map$/);
+    await waitFor(() =>
+      expect(JSON.parse(sessionStorage.getItem("permo.mapQuestion.s1") ?? "null")).toEqual({
+        work: null,
+        at: null,
+        until: null,
+      }),
+    );
+  });
+
+  it("map_opens_the_room_named_in_the_space_query", async () => {
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/map?space=L2-plant");
+    await mapReady();
+    expect(await screen.findByRole("region", { name: "Level 2 plant room" })).toBeInTheDocument();
+    expect(spaceButton("Level 2 plant room")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("map_ignores_an_unknown_space_in_the_query", async () => {
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/map?space=nowhere");
+    await mapReady();
+    expect(screen.getByText(copy.map.selectHint)).toBeInTheDocument();
+  });
+
+  it("search_selects_a_room_while_on_the_map_and_keeps_the_question", async () => {
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/map", { extra: <LocationProbe /> });
+    await mapReady();
+    await pickWorkType("Electrical work");
+    fireEvent.click(spaceButton("Level 1 plant room"));
+    expect(await screen.findByRole("region", { name: "Level 1 plant room" })).toBeInTheDocument();
+
+    const find = async (text: string, room: string) => {
+      const input = screen.getByRole("combobox", { name: copy.shell.search });
+      fireEvent.change(input, { target: { value: text } });
+      fireEvent.click(await within(await screen.findByRole("listbox")).findByRole("option", { name: new RegExp(room) }));
+    };
+    await find("level 2 plant", "Level 2 plant room");
+    expect(await screen.findByRole("region", { name: "Level 2 plant room" })).toBeInTheDocument();
+    // The question asked stays.
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Can I do Electrical work right now?");
+    expect(screen.getByTestId("location")).toHaveTextContent("work=core%2Felectrical");
+
+    // Picked by hand, then found again: the search wins again.
+    fireEvent.click(spaceButton("Level 1 plant room"));
+    expect(await screen.findByRole("region", { name: "Level 1 plant room" })).toBeInTheDocument();
+    await find("level 2 plant", "Level 2 plant room");
+    expect(await screen.findByRole("region", { name: "Level 2 plant room" })).toBeInTheDocument();
+  });
+
   it("view_switch_keeps_selection_and_grey", async () => {
     const stream = pushableStream();
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -634,7 +716,7 @@ describe("site map", () => {
   it("view_choice_remembered", async () => {
     mockFetch(...siteRoutes());
     const first = renderApp("/sites/s1/map");
-    await screen.findByRole("group", { name: copy.map.viewSwitch });
+    await screen.findByRole("radiogroup", { name: copy.map.viewSwitch });
     expect(screen.queryByTestId("scene3d")).toBeNull();
     chooseView(copy.map.view3dName);
     await screen.findByTestId("scene3d");
@@ -643,8 +725,8 @@ describe("site map", () => {
 
     renderApp("/sites/s1/map");
     expect(await screen.findByTestId("scene3d")).toBeInTheDocument();
-    expect(within(viewSwitch()).getByRole("button", { name: copy.map.view3dName })).toHaveAttribute(
-      "aria-pressed",
+    expect(within(viewSwitch()).getByRole("radio", { name: copy.map.view3dName })).toHaveAttribute(
+      "aria-checked",
       "true",
     );
   });
@@ -662,7 +744,7 @@ describe("site map", () => {
     });
     mockFetch(...siteRoutes());
     renderApp("/sites/s1/map");
-    await screen.findByRole("group", { name: copy.map.viewSwitch });
+    await screen.findByRole("radiogroup", { name: copy.map.viewSwitch });
     expect(screen.queryByTestId("scene3d")).toBeNull();
     expect(screen.getByRole("group", { name: copy.plan.sheetLabel("Level 2") })).toBeInTheDocument();
     // Choosing still works for this visit.
@@ -736,7 +818,9 @@ describe("site map", () => {
     );
     renderApp("/sites/s1/map");
     await mapReady();
-    expect(await screen.findByRole("link", { name: copy.map.areasLink })).toHaveAttribute(
+    // The map's own header action (the sidebar has one too).
+    const map = screen.getByRole("region", { name: copy.map.title });
+    expect(await within(map).findByRole("link", { name: copy.map.areasLink })).toHaveAttribute(
       "href",
       "/sites/s1/areas",
     );

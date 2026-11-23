@@ -236,4 +236,35 @@ describe("PlanSheets", () => {
     expect(outlines[0]?.querySelector("[fill=none]")).not.toBeNull();
     expect(screen.queryByText("Level 2 office")).toBeNull();
   });
+
+  it("plan_room_fills_survive_tailwind", () => {
+    // Tailwind's preflight and utilities must not strip the plan's fills:
+    // red rooms are cross-hatched and conditional rooms striped (an SVG
+    // pattern in the fill attribute), unknown rooms dotted grey (a class).
+    const v = new Map(verdicts);
+    v.delete("L1-plant");
+    render(<PlanSheets {...props({ verdicts: v })} />);
+    const shapes = (name: RegExp) => [
+      ...screen.getByRole("button", { name }).querySelectorAll(".room__shape"),
+    ];
+    const red = shapes(/^Level 2 plant room/);
+    expect(red.length).toBeGreaterThan(0);
+    for (const s of red) expect(s.getAttribute("fill")).toMatch(/^url\(#[\w-]*hatch\)$/);
+    for (const s of shapes(/^Level 2 desk area/)) expect(s.getAttribute("fill")).toMatch(/^url\(#[\w-]*stripe\)$/);
+    // The patterns they name exist.
+    const ids = [...document.querySelectorAll("pattern")].map((p) => p.id);
+    for (const s of [...red, ...shapes(/^Level 2 desk area/)]) {
+      expect(ids).toContain(/^url\(#(.*)\)$/.exec(s.getAttribute("fill") ?? "")?.[1]);
+    }
+    const unknown = screen.getByRole("button", { name: /^Level 1 plant room/ });
+    expect(unknown.getAttribute("class")).toContain("room--unknown");
+    for (const s of unknown.querySelectorAll(".room__shape")) expect(s.getAttribute("fill")).toBeNull();
+    // The stylesheet still draws grey rooms dotted, and keeps no utility on the shapes.
+    const css = readFileSync(resolve(__dirname, "../theme.css"), "utf8");
+    expect(css).toMatch(/\.room--unknown \.room__shape\s*\{[^}]*stroke-dasharray/);
+    expect(css).toMatch(/\.room--green \.room__shape\s*\{[^}]*fill: var\(--ok-bg\)/);
+    for (const s of document.querySelectorAll(".room__shape")) {
+      expect(s.getAttribute("class")).toBe("room__shape");
+    }
+  });
 });

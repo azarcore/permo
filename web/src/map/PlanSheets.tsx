@@ -5,6 +5,8 @@
 
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 
+import { Button } from "@/components/ui/button";
+
 import { copy } from "../copy";
 import { shownVerdict, verdictLabel, type VerdictShown } from "../verdict/Verdict";
 import {
@@ -88,9 +90,14 @@ function LevelTitle({
 }) {
   return (
     <>
-      <button type="button" className="plan__level" aria-pressed={selected} onClick={() => onSelect(id)}>
+      <Button
+        variant="ghost"
+        aria-pressed={selected}
+        onClick={() => onSelect(id)}
+        className="-ml-2 h-auto justify-start px-2 py-1 text-left font-semibold whitespace-normal text-foreground underline decoration-border underline-offset-4 aria-pressed:bg-accent aria-pressed:text-accent-foreground aria-pressed:no-underline aria-pressed:ring-2 aria-pressed:ring-foreground"
+      >
         {name}
-      </button>
+      </Button>
       <span className={`plan__chip room--${shown}`}>
         <span aria-hidden="true">{ICONS[shown]} </span>
         {verdictLabel(shown)}

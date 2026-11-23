@@ -8,7 +8,8 @@
 // are an HTML overlay placed by projecting points through the camera.
 
 import { Canvas, useFrame, useThree, type ThreeEvent } from "@react-three/fiber";
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { RotateCcwIcon } from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
 import {
   Box3,
   type Camera,
@@ -26,6 +27,10 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
 import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
+
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
 
 import type { Shape } from "../api/events";
 import { copy } from "../copy";
@@ -495,6 +500,7 @@ function hasWebGL(): boolean {
 }
 
 function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits, areas }: MapViewProps) {
+  const uid = useId();
   const palette = usePalette();
   const fills = useFills(palette);
   const [showPermits, setShowPermits] = useState(true);
@@ -605,34 +611,44 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
             </div>
           ))}
         </div>
-        <button type="button" className="button scene__reset" onClick={() => setReset((n) => n + 1)}>
+        <Button
+          variant="outline"
+          size="sm"
+          className="absolute top-3 right-3 bg-background/90 backdrop-blur"
+          onClick={() => setReset((n) => n + 1)}
+        >
+          <RotateCcwIcon aria-hidden="true" />
           {copy.map.resetView}
-        </button>
+        </Button>
       </div>
-      <p className="muted small scene__hint">{copy.map.view3dHint}</p>
-      <div className="scene__tools">
-        <label className="check">
-          <input type="checkbox" checked={showPermits} onChange={(e) => setShowPermits(e.target.checked)} />
-          {copy.map.showPermits} ({shownPermits.length})
-        </label>
-        <label className="check">
-          <input type="checkbox" checked={showAreas} onChange={(e) => setShowAreas(e.target.checked)} />
-          {copy.map.showAreas} ({shownAreas.length})
-        </label>
+      <p className="mt-2 text-xs text-muted-foreground">{copy.map.view3dHint}</p>
+      <div className="mt-3 flex flex-wrap gap-x-6 gap-y-2">
+        <div className="flex min-h-9 items-center gap-2">
+          <Checkbox id={`${uid}-permits`} checked={showPermits} onCheckedChange={(c) => setShowPermits(c === true)} />
+          <Label htmlFor={`${uid}-permits`} className="font-normal">
+            {copy.map.showPermits} ({shownPermits.length})
+          </Label>
+        </div>
+        <div className="flex min-h-9 items-center gap-2">
+          <Checkbox id={`${uid}-areas`} checked={showAreas} onCheckedChange={(c) => setShowAreas(c === true)} />
+          <Label htmlFor={`${uid}-areas`} className="font-normal">
+            {copy.map.showAreas} ({shownAreas.length})
+          </Label>
+        </div>
       </div>
-      <ul className="scene__legend small">
+      <ul className="mt-2 flex flex-wrap gap-x-5 gap-y-2 text-xs">
         {LEGEND.map(({ verdict, pattern }) => (
-          <li key={verdict}>
+          <li key={verdict} className="inline-flex items-center gap-2">
             <span className={`swatch verdict-swatch swatch--${verdict}`} aria-hidden="true" />
             {verdictLabel(verdict)}
-            {pattern !== undefined && <span className="muted"> ({pattern})</span>}
+            {pattern !== undefined && <span className="text-muted-foreground"> ({pattern})</span>}
           </li>
         ))}
-        <li>
+        <li className="inline-flex items-center gap-2">
           <span className="swatch swatch--permit" aria-hidden="true" />
           {copy.map.legendPermit}
         </li>
-        <li>
+        <li className="inline-flex items-center gap-2">
           <span className="swatch swatch--area" aria-hidden="true" />
           {copy.map.legendArea}
         </li>

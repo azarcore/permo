@@ -1,5 +1,9 @@
-// Plans or 3D: two buttons, one pressed. The choice is remembered on this
+// Plans or 3D: a single-choice toggle group (radios, one checked). The choice is remembered on this
 // device; storage may be blocked, in which case Plans is the default.
+
+import { BoxIcon, MapIcon } from "lucide-react";
+
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 
 import { copy } from "../copy";
 
@@ -24,18 +28,28 @@ function storeView(v: MapView) {
 }
 
 export function ViewSwitch({ value, onChange }: { value: MapView; onChange(v: MapView): void }) {
-  const choose = (v: MapView) => {
-    storeView(v);
-    onChange(v);
-  };
   return (
-    <div className="seg" role="group" aria-label={copy.map.viewSwitch}>
-      <button type="button" className="seg__button" aria-pressed={value === "plans"} onClick={() => choose("plans")}>
+    <ToggleGroup
+      type="single"
+      variant="outline"
+      aria-label={copy.map.viewSwitch}
+      value={value}
+      onValueChange={(v) => {
+        // Pressing the chosen one again keeps it chosen.
+        if (v !== "plans" && v !== "3d") return;
+        storeView(v);
+        onChange(v);
+      }}
+      className="bg-background"
+    >
+      <ToggleGroupItem value="plans" className="gap-1.5 px-3 data-[state=on]:text-primary">
+        <MapIcon aria-hidden="true" />
         {copy.map.viewPlans}
-      </button>
-      <button type="button" className="seg__button" aria-pressed={value === "3d"} onClick={() => choose("3d")}>
+      </ToggleGroupItem>
+      <ToggleGroupItem value="3d" className="gap-1.5 px-3 data-[state=on]:text-primary">
+        <BoxIcon aria-hidden="true" />
         {copy.map.view3dName}
-      </button>
-    </div>
+      </ToggleGroupItem>
+    </ToggleGroup>
   );
 }

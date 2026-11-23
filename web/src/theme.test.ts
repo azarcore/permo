@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { ICON_CLASSES, VERDICT_CLASSES } from "./verdict/Verdict";
+
 // Both stylesheets: index.css (Tailwind, shadcn/ui tokens, verdict tokens)
 // and theme.css (the screens not yet converted, plan sheets, 3D).
 const STYLESHEETS = ["index.css", "theme.css"];
@@ -16,7 +18,7 @@ const TOKENS: Record<string, string> = {
   "ink-2": "#4A5563",
   line: "#C9D1D8",
   draw: "#7E8C99",
-  // Indigo is gone: the action colour is shadcn/ui's near-black primary.
+  // Indigo is gone: the action colour is the blue --primary.
   act: "var(--primary)",
   "act-ink": "var(--primary-foreground)",
   ok: "#1E7A4C",
@@ -122,11 +124,15 @@ describe("theme tokens", () => {
   });
 
   it("unknown_verdict_is_dotted_with_an_ink_icon_on_grey", () => {
-    const own = all.find((r) => r.selector === ".verdict--unknown");
-    expect(own?.body).toMatch(/border-style:\s*dotted/);
-    const icon = all.find((r) => r.selector === ".verdict--unknown .verdict__icon");
-    expect(icon?.body).toMatch(/background:\s*var\(--unk-bg\)/);
-    expect(icon?.body).toMatch(/color:\s*var\(--ink\)/);
+    // The verdict badge is styled in Verdict.tsx (Tailwind), not here.
+    const own = VERDICT_CLASSES.unknown.split(" ");
+    expect(own).toContain("border-dotted");
+    expect(own).toContain("bg-verdict-unk-bg");
+    const icon = ICON_CLASSES.unknown.split(" ");
+    expect(icon).toContain("bg-verdict-unk-bg");
+    expect(icon).toContain("text-foreground");
+    // Never a safety colour, never white on grey.
+    expect(`${VERDICT_CLASSES.unknown} ${ICON_CLASSES.unknown}`).not.toMatch(/verdict-(ok|ctl|no)|text-white/);
   });
 
   it("plan_overlays_use_ink_not_the_action_colour", () => {

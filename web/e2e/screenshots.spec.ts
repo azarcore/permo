@@ -44,10 +44,10 @@ async function screens(browser: Browser, size: Size) {
 
   if (size === "desktop") {
     // The same question in the 3D cutaway.
-    await page.getByRole("group", { name: "View" }).getByRole("button", { name: "3D", exact: true }).click();
+    await page.getByRole("radiogroup", { name: "View" }).getByRole("radio", { name: "3D", exact: true }).click();
     await expect(page.locator(".scene__canvas canvas")).toBeVisible({ timeout: 20_000 });
     await shot(page, "map-3d", size);
-    await page.getByRole("group", { name: "View" }).getByRole("button", { name: "Plans", exact: true }).click();
+    await page.getByRole("radiogroup", { name: "View" }).getByRole("radio", { name: "Plans", exact: true }).click();
   }
 
   await page.goto(`/sites/${SITE}/permits`);

@@ -118,9 +118,9 @@ describe("AnswerPanel", () => {
       decision: dec({ controls: [{ kind: "fire-watch", params: {} }] } as Partial<Decision>),
     });
     expect(screen.getByText("Not current")).toBeInTheDocument();
-    const disclosure = container.querySelector("details.answer__last");
+    const disclosure = container.querySelector(".answer__last");
     expect(disclosure).not.toBeNull();
-    expect(disclosure).not.toHaveAttribute("open");
+    expect(disclosure).toHaveAttribute("data-state", "closed");
     expect(within(disclosure as HTMLElement).getByText("Last known reasons (not current)")).toBeInTheDocument();
     // Everything the server last said is inside it; nothing outside.
     const outside = (text: RegExp | string) =>
@@ -136,7 +136,7 @@ describe("AnswerPanel", () => {
 
   it("current_answer_has_no_last_known_disclosure", () => {
     const { container } = show();
-    expect(container.querySelector("details.answer__last")).toBeNull();
+    expect(container.querySelector(".answer__last")).toBeNull();
   });
 
   it("verdict_alone_is_live_region", () => {

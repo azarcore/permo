@@ -173,12 +173,25 @@ describe("safety colour guard (source)", () => {
 
   it("borderless_focus_rings_are_full_strength", () => {
     // A half-strength ring (~2:1) is not a visible focus on a borderless item.
-    const files = Object.fromEntries(sources(SRC).map((rel) => [rel, read(rel)]));
+    // shadcn/ui's primitives (components/ui) are scanned too: every button,
+    // field and badge gets a full ring.
+    const ui = readdirSync(join(SRC, "components/ui"))
+      .filter((n) => n.endsWith(".tsx"))
+      .map((n) => `components/ui/${n}`);
+    expect(ui.length).toBeGreaterThan(10);
+    const files = Object.fromEntries([...sources(SRC), ...ui].map((rel) => [rel, read(rel)]));
     const weak = Object.entries(files)
       .filter(([, text]) => /focus-visible:ring-ring\/\d+/.test(text))
       .map(([rel]) => rel);
     expect(weak).toEqual([]);
-    for (const rel of ["app/Sidebar.tsx", "app/TabBar.tsx", "screens/Overview.tsx"])
+    for (const rel of [
+      "app/Sidebar.tsx",
+      "app/TabBar.tsx",
+      "screens/Overview.tsx",
+      "components/ui/button.tsx",
+      "components/ui/input.tsx",
+      "components/ui/badge.tsx",
+    ])
       expect(files[rel], rel).toMatch(/focus-visible:ring-ring(?![\w/-])/);
   });
 

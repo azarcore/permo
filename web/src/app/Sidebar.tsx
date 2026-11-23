@@ -129,7 +129,7 @@ export function SidebarContent({
           <Link
             to={paths.sites}
             onClick={onNavigate}
-            className="mt-1 w-fit rounded-sm text-xs font-semibold text-primary underline-offset-4 hover:underline"
+            className="-mx-1 -mb-2 flex min-h-11 w-fit items-center rounded-lg px-1 text-xs font-semibold text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring"
           >
             {copy.shell.switchSite}
           </Link>

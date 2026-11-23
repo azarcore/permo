@@ -1,6 +1,6 @@
 // The bar at the top of the white canvas: the breadcrumb (site / section /
 // item), the soft search field, the live status and the account avatar with
-// the caller's name and role. On a phone: a menu button for the sidebar
+// the caller's name (roles are in its menu). On a phone: a menu button for the sidebar
 // sheet, and the search behind an icon.
 
 import { ChevronRightIcon, LogOutIcon, MenuIcon, SearchIcon, UserIcon } from "lucide-react";
@@ -106,8 +106,6 @@ export function initials(name: string | null): string | null {
   return (letters.length === 1 ? letters : [letters[0], letters[letters.length - 1]]).join("");
 }
 
-const capitalise = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
-
 function AccountMenu({ site }: { site: string }) {
   const { actor, signOut } = useAuth();
   const members = useMembers(site);
@@ -118,7 +116,6 @@ function AccountMenu({ site }: { site: string }) {
   const short = initials(member?.name ?? null);
   const roles = siteQuery.data?.roles_of_caller ?? [];
   const name = member?.name ?? null;
-  const role = roles[0];
   return (
     <div className="flex items-center gap-2.5">
       <Popover>
@@ -129,7 +126,7 @@ function AccountMenu({ site }: { site: string }) {
             // The initials are drawn from an attribute, not text, so the visible
             // label is the icon-button's name ("Account") for every reader.
             data-initials={short ?? undefined}
-            className="size-9 rounded-full bg-primary p-0 text-xs font-bold text-primary-foreground before:content-[attr(data-initials)] hover:bg-primary/90 hover:text-primary-foreground"
+            className="size-11 rounded-full bg-primary p-0 text-xs font-bold text-primary-foreground before:content-[attr(data-initials)] hover:bg-primary/90 hover:text-primary-foreground"
           >
             {short === null && <UserIcon aria-hidden="true" />}
           </Button>
@@ -159,11 +156,11 @@ function AccountMenu({ site }: { site: string }) {
           </Button>
         </PopoverContent>
       </Popover>
-      {/* The name, never the id; nothing while the members load. */}
+      {/* The name only (a display name may already carry the role; roles are
+          in the menu), never the id; nothing while the members load. */}
       {name !== null && (
         <span className="hidden max-w-48 truncate text-[0.8125rem] font-semibold lg:block">
           {name}
-          {role !== undefined && <span className="text-muted-foreground"> · {capitalise(roleLabel(role))}</span>}
         </span>
       )}
     </div>

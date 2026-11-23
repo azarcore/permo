@@ -284,6 +284,40 @@ describe("shell", () => {
     }
   });
 
+  it("avatar_and_switch_site_are_44px", async () => {
+    // The account avatar (desktop and tablet) and the site card's "Switch
+    // site" link (in the phone sheet) are 44 px touch targets.
+    phone(false);
+    mockFetch(...routes([]));
+    const first = renderApp("/sites/s1/me");
+    expect(await screen.findByRole("button", { name: copy.shell.account })).toHaveClass("size-11");
+    first.unmount();
+
+    phone(true);
+    mockFetch(...routes([]));
+    renderApp("/sites/s1/me");
+    fireEvent.click(await screen.findByRole("button", { name: copy.shell.menu }));
+    const sheet = await screen.findByRole("dialog");
+    expect(await within(sheet).findByRole("link", { name: copy.shell.switchSite })).toHaveClass("min-h-11");
+  });
+
+  it("avatar_label_is_the_member_name_only", async () => {
+    // The display name may already carry the role: the label never appends it
+    // (roles stay in the account menu), and never shows the id.
+    phone(false);
+    mockFetch(
+      on("GET", "/api/sites/s1/members", () =>
+        json(200, [{ actor: "ana", name: "Bob (area authority)", roles: ["area-authority"] }]),
+      ),
+      ...routes([], [], ["area-authority"]),
+    );
+    renderApp("/sites/s1/me");
+    const bar = await screen.findByRole("banner");
+    expect(await within(bar).findByText("Bob (area authority)")).toBeInTheDocument();
+    expect(within(bar).queryByText(/·/)).toBeNull();
+    expect(within(bar).queryByText(/^ana$/)).toBeNull();
+  });
+
   it("me_never_shows_the_actor_id", async () => {
     phone(true);
     mockFetch(on("GET", "/api/sites/s1/members", () => json(200, [])), ...routes([]));

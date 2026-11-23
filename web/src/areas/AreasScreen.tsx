@@ -4,7 +4,7 @@
 import { useParams } from "react-router";
 
 import { isSafetyManager, useSite } from "../api/sites";
-import { Notice } from "../app/ErrorNotice";
+import { Notice } from "../app/Notice";
 import { PageHeader } from "../app/PageHeader";
 import { copy } from "../copy";
 import { AreaControls } from "./AreaControls";

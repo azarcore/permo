@@ -16,7 +16,7 @@ import { ENDED_STATES } from "../permits/lifecycle";
 import { copy } from "../copy";
 import { NotLiveBanner } from "../live/LiveIndicator";
 import { LiveProvider } from "../live/LiveProvider";
-import { ErrorNotice } from "./ErrorNotice";
+import { ErrorNotice } from "./Notice";
 import { SidebarContent } from "./Sidebar";
 import { TabBar } from "./TabBar";
 import { TopBar } from "./TopBar";

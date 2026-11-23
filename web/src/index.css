@@ -116,4 +116,10 @@
     line-height: 1.5;
     font-variant-numeric: tabular-nums;
   }
+  /* Nothing is ever left without a visible focus: a control that sets its
+     own focus style (a utility) wins over this base rule. */
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
 }

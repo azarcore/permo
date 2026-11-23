@@ -17,7 +17,7 @@ import { useSite } from "../api/sites";
 import { copy, roleLabel } from "../copy";
 import { LiveIndicator } from "../live/LiveIndicator";
 import { actorLabel } from "../people/ActorName";
-import { BrandMark } from "./Sidebar";
+import { BrandMark } from "./BrandMark";
 import { SiteSearch } from "./SiteSearch";
 
 const SECTIONS: Record<string, string> = {
@@ -162,7 +162,7 @@ export function TopBar({ site, phone, onMenu }: { site: string; phone: boolean; 
             <Button variant="ghost" size="icon" aria-label={copy.shell.menu} onClick={onMenu} className="-ml-2">
               <MenuIcon aria-hidden="true" className="size-5" />
             </Button>
-            <BrandMark />
+            <BrandMark size={28} labelled />
           </>
         )}
         <Breadcrumb />

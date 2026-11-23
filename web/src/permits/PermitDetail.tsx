@@ -30,7 +30,7 @@ import {
   type SpaceView,
 } from "../api/queries";
 import { useSite } from "../api/sites";
-import { ErrorNotice } from "../app/ErrorNotice";
+import { ErrorNotice } from "../app/Notice";
 import { paths } from "../app/paths";
 import { copy, localName, roleLabel } from "../copy";
 import { useShownCurrent } from "../live/LiveProvider";

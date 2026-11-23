@@ -35,9 +35,9 @@ import { useCatalog, usePermit, type PermitView } from "../api/queries";
 import { copy } from "../copy";
 import type { ExplainContext } from "../outcome/explain";
 import { Outcome } from "../outcome/Outcome";
-import { Notice } from "../app/ErrorNotice";
+import { Notice } from "../app/Notice";
 import { useSignedAction } from "../sign/useSignedAction";
-import { DIALOG_ACTIONS, DIALOG_CONTENT } from "../sign/dialogStyles";
+import { DIALOG_ACTIONS, DIALOG_CONTENT } from "../app/dialogStyles";
 
 /**
  * The emergency look: red with the "!" and the word "emergency" (never

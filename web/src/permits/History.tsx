@@ -18,7 +18,7 @@ import { api, apiPath, userMessage } from "../api/client";
 import type { EventBody } from "../api/events";
 import { keys } from "../api/keys";
 import { useSite } from "../api/sites";
-import { ErrorNotice } from "../app/ErrorNotice";
+import { ErrorNotice } from "../app/Notice";
 import { copy } from "../copy";
 import { explain } from "../outcome/explain";
 import { outcomeOf } from "../outcome/Outcome";

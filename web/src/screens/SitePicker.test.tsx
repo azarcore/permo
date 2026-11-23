@@ -30,6 +30,8 @@ describe("site picker", () => {
     expect(north).toHaveTextContent("site admin");
     expect(north).toHaveTextContent("area authority");
     expect(screen.getByRole("link", { name: /south-yard/ })).toHaveTextContent("Member");
+    // A row shows a ring when focused from the keyboard (not only a tint).
+    expect(north.className).toMatch(/focus-visible:ring-\[3px\]/);
   });
 
   it("site_picker_one_site_goes_straight_to_map", async () => {

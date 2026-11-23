@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils";
 
 import { ApiError, userMessage } from "../api/client";
 import { useOverrides, type OverrideReportRow } from "../api/queries";
-import { ErrorNotice, Notice } from "../app/ErrorNotice";
+import { ErrorNotice, Notice } from "../app/Notice";
 import { PageHeader } from "../app/PageHeader";
 import { paths } from "../app/paths";
 import { copy } from "../copy";

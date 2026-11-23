@@ -26,7 +26,7 @@ import {
   type SpaceView,
   type WorkTypeView,
 } from "../api/queries";
-import { ErrorNotice, Notice } from "../app/ErrorNotice";
+import { ErrorNotice, Notice } from "../app/Notice";
 import { PageHeader } from "../app/PageHeader";
 import { copy, localName } from "../copy";
 import { useLive, type Live } from "../live/LiveProvider";

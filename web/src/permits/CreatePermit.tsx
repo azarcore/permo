@@ -18,7 +18,7 @@ import { api, apiPath, userMessage } from "../api/client";
 import type { EventBody, Recorded, Shape } from "../api/events";
 import { keys } from "../api/keys";
 import { toRfc3339, useCatalog, useMembers, usePermits, type PermitView } from "../api/queries";
-import { ErrorNotice } from "../app/ErrorNotice";
+import { ErrorNotice } from "../app/Notice";
 import { paths } from "../app/paths";
 import { copy, localName } from "../copy";
 import { Outcome, isRefusal } from "../outcome/Outcome";

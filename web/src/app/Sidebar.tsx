@@ -18,19 +18,8 @@ import { Link, NavLink } from "react-router";
 import { Badge } from "@/components/ui/badge";
 
 import { copy } from "../copy";
+import { BrandMark } from "./BrandMark";
 import { paths } from "./paths";
-
-/** The brand mark: a blue rounded square with "P". */
-export function BrandMark() {
-  return (
-    <span
-      aria-hidden="true"
-      className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary text-base font-bold text-primary-foreground shadow-sm shadow-primary/30"
-    >
-      P
-    </span>
-  );
-}
 
 function Item({
   to,

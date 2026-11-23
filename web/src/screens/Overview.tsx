@@ -13,7 +13,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { userMessage } from "../api/client";
 import { keys } from "../api/keys";
 import { useAreas, usePermits, type AreaView, type PermitView } from "../api/queries";
-import { ErrorNotice } from "../app/ErrorNotice";
+import { ErrorNotice } from "../app/Notice";
 import { PageHeader } from "../app/PageHeader";
 import { paths } from "../app/paths";
 import { copy, stateName } from "../copy";

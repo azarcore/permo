@@ -18,11 +18,11 @@ import { ApiError, api, userMessage, type SigningTicketResponse } from "../api/c
 import type { EventBody } from "../api/events";
 import { keys } from "../api/keys";
 import { useStatements, type StatementView } from "../api/queries";
-import { Notice } from "../app/ErrorNotice";
+import { Notice } from "../app/Notice";
 import { copy } from "../copy";
 import type { ExplainContext } from "../outcome/explain";
 import { Outcome, isRefusal, outcomeOf } from "../outcome/Outcome";
-import { DIALOG_ACTIONS, DIALOG_CONTENT } from "./dialogStyles";
+import { DIALOG_ACTIONS, DIALOG_CONTENT } from "../app/dialogStyles";
 import type { SendSigned, SignedResult } from "./useSignedAction";
 
 type Step =

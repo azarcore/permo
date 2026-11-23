@@ -22,7 +22,7 @@ import type { EventBody, Recorded, Shape } from "../api/events";
 import { keys } from "../api/keys";
 import { toRfc3339, useAreas, useModel, type AreaView } from "../api/queries";
 import { isSafetyManager, useSite } from "../api/sites";
-import { ErrorNotice, Notice } from "../app/ErrorNotice";
+import { ErrorNotice, Notice } from "../app/Notice";
 import { PageHeader } from "../app/PageHeader";
 import { copy } from "../copy";
 import { Outcome } from "../outcome/Outcome";

@@ -3,7 +3,7 @@
 
 import { cn } from "@/lib/utils";
 
-import { Notice } from "../app/ErrorNotice";
+import { Notice } from "../app/Notice";
 import { copy } from "../copy";
 import { useLive, type Live } from "./LiveProvider";
 

@@ -1,4 +1,4 @@
-// The look shared by the signing and override dialogs (shadcn Dialog).
+// The look shared by the app's dialogs (signing, override; shadcn Dialog).
 
 /** The dialog box: scrolls when tall; on a phone it fills the screen. */
 export const DIALOG_CONTENT =

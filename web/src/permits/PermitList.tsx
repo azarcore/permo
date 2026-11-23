@@ -13,7 +13,7 @@ import { cn } from "@/lib/utils";
 
 import { userMessage } from "../api/client";
 import { usePermits, type PermitView } from "../api/queries";
-import { ErrorNotice } from "../app/ErrorNotice";
+import { ErrorNotice } from "../app/Notice";
 import { paths } from "../app/paths";
 import { copy, stateName } from "../copy";
 import { whenShort } from "./format";

@@ -8,9 +8,9 @@ import { Label } from "@/components/ui/label";
 
 import { useAuth } from "../api/auth";
 import { ApiError, userMessage } from "../api/client";
-import { Notice } from "../app/ErrorNotice";
+import { Notice } from "../app/Notice";
 import { safeNext } from "../app/paths";
-import { BrandMark } from "../app/Sidebar";
+import { BrandMark } from "../app/BrandMark";
 import { copy } from "../copy";
 
 function signInError(e: unknown): string {

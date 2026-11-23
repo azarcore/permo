@@ -125,6 +125,13 @@ describe("safety colour guard (source)", () => {
       expect(css, `--color-${name}`).toMatch(new RegExp(`--color-${name}:\\s*[^;]+;`));
   });
 
+  it("base_focus_visible_rule_exists", () => {
+    // Nothing is ever left without a visible focus (a control's own focus
+    // utility wins over it).
+    const css = uncomment(read("index.css"));
+    expect(css).toMatch(/@layer base\s*\{[\s\S]*:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--ring\)/);
+  });
+
   it("no_external_urls_in_styles", () => {
     for (const name of ["index.css", "theme.css"]) expect(externalFetches(read(name)), name).toEqual([]);
   });

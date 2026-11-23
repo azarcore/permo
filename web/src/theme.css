@@ -1973,9 +1973,9 @@ button.plan__level[aria-pressed="true"] {
   border: 2px solid var(--act);
   color: var(--act);
 }
-/* Skipped: approved was bypassed by an emergency override. */
+/* Skipped: approval was bypassed or never given. Neutral, no safety colour. */
 .steps__step--skipped {
-  background: var(--unk-bg);
+  background: var(--paper);
   border-top-style: dashed;
   text-decoration: line-through;
   text-decoration-thickness: 1px;

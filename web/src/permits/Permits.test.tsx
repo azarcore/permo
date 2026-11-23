@@ -289,6 +289,24 @@ describe("permits", () => {
     }
   });
 
+  it("closed_unapproved_shows_not_approved_step", async () => {
+    current = permitView({ state: "closed", approved: false });
+    mockFetch(...siteRoutes());
+    await openDetail();
+    const steps = within(await screen.findByRole("list", { name: "Progress" })).getAllByRole("listitem");
+    expect(steps[1]).not.toHaveTextContent("(done)");
+    expect(within(steps[1] as HTMLElement).getByText("Approved: skipped (override)")).toBeInTheDocument();
+  });
+
+  it("rejected_unapproved_says_not_approved", async () => {
+    current = permitView({ state: "rejected", approved: false });
+    mockFetch(...siteRoutes());
+    await openDetail();
+    const steps = within(await screen.findByRole("list", { name: "Progress" })).getAllByRole("listitem");
+    expect(within(steps[1] as HTMLElement).getByText("Approved: not approved")).toBeInTheDocument();
+    expect(steps[2]).toHaveTextContent("(not yet)");
+  });
+
   it("approved_permit_overridden_keeps_approved_done", async () => {
     current = permitView({ state: "active_overridden", approved: true });
     mockFetch(...siteRoutes());

@@ -381,6 +381,7 @@ export const copy = {
     steps: { requested: "Requested", approved: "Approved", active: "Active", closed: "Closed" },
     stepState: { done: "done", current: "now", todo: "not yet", skipped: "skipped" },
     skippedMark: "skipped (override)",
+    notApprovedMark: "not approved",
     approvedLabel: "Approved",
     approvedNo: "No",
     marks: {

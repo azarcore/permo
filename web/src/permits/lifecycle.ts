@@ -39,6 +39,35 @@ export function lifecycle(state: string): { step: Step | null; mark: SideMark | 
   return known ?? { step: null, mark: null };
 }
 
+export type StepStatus = "done" | "current" | "todo" | "skipped";
+
+/** States whose Active step the permit did pass before it ended. */
+const PASSED_ACTIVE: ReadonlySet<string> = new Set(["expired", "awaiting_close", "closed"]);
+
+/**
+ * One status per step (Requested, Approved, Active, Closed). Approved counts as
+ * done only when the server says the permit was approved; a past step the
+ * permit never reached (rejected/cancelled never ran) is not "done". An unknown
+ * state is all "todo".
+ */
+export function stepStatuses(state: string, approved: boolean): StepStatus[] {
+  const { step } = lifecycle(state);
+  if (step === null) return STEPS.map(() => "todo");
+  const at = STEPS.indexOf(step);
+  return STEPS.map((name, i): StepStatus => {
+    if (i === at) return "current";
+    if (i > at) return "todo";
+    if (name === "approved") return approved ? "done" : "skipped";
+    if (name === "active") return PASSED_ACTIVE.has(state) ? "done" : "todo";
+    return "done";
+  });
+}
+
+/** Whether a skipped Approved step was an override (the permit ran) or a plain "not approved". */
+export function skippedByOverride(state: string): boolean {
+  return lifecycle(state).step === "active" || PASSED_ACTIVE.has(state);
+}
+
 /** "Hot work in the level 2 office"; "... and 2 more"; with no room "Hot work, permit SHOT-1". */
 export function permitTitle(workTypeName: string, rooms: readonly SpaceView[], id: string): string {
   const first = rooms[0];

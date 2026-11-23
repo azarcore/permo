@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { CatalogView, PermitView, SpaceView } from "../api/queries";
 import { PERMIT_STATES } from "../copy";
-import { lifecycle, permitTitle, waitingOn } from "./lifecycle";
+import { lifecycle, permitTitle, stepStatuses, waitingOn } from "./lifecycle";
 
 const room = (name: string) => ({ id: name, name, parent: null, level: false, tags: [] }) as unknown as SpaceView;
 
@@ -60,5 +60,30 @@ describe("lifecycle", () => {
       kind: "you",
       roles: ["fire-watch"],
     });
+  });
+});
+
+describe("stepStatuses", () => {
+  it("closed_unapproved_permit_marks_no_approval", () => {
+    for (const state of ["closed", "expired"]) {
+      expect(stepStatuses(state, false), state).toEqual(["done", "skipped", "done", "current"]);
+    }
+    // awaiting_close is still on the Active step (see lifecycle), so Closed is not yet reached.
+    expect(stepStatuses("awaiting_close", false)).toEqual(["done", "skipped", "current", "todo"]);
+  });
+  it("closed_approved_permit_marks_all_done", () => {
+    for (const state of ["closed", "expired"]) {
+      expect(stepStatuses(state, true), state).toEqual(["done", "done", "done", "current"]);
+    }
+  });
+  it("rejected_and_cancelled_mark_only_what_they_reached", () => {
+    expect(stepStatuses("rejected", false)).toEqual(["done", "skipped", "todo", "current"]);
+    expect(stepStatuses("cancelled", true)).toEqual(["done", "done", "todo", "current"]);
+  });
+  it("active_overridden_unapproved", () => {
+    expect(stepStatuses("active_overridden", false)).toEqual(["done", "skipped", "current", "todo"]);
+  });
+  it("unknown_state_all_todo", () => {
+    expect(stepStatuses("nonsense", true)).toEqual(["todo", "todo", "todo", "todo"]);
   });
 });

@@ -31,7 +31,7 @@ import { Verdict, shownVerdict } from "../verdict/Verdict";
 import { DayBar } from "./DayBar";
 import { whenShort } from "./format";
 import { History } from "./History";
-import { lifecycle, permitTitle, STEPS, waitingOn } from "./lifecycle";
+import { lifecycle, permitTitle, skippedByOverride, STEPS, stepStatuses, waitingOn } from "./lifecycle";
 import { PermitActions } from "./PermitActions";
 import { describeVolume } from "./VolumePicker";
 
@@ -137,17 +137,16 @@ export function PermitDetail() {
 
 function StepBar({ state, approved }: { state: string; approved: boolean }) {
   const { step, mark } = lifecycle(state);
-  const at = step === null ? -1 : STEPS.indexOf(step);
+  const statuses = stepStatuses(state, approved);
   return (
     <>
       <ol className="steps" aria-label={copy.permits.progress}>
         {STEPS.map((name, i) => {
-          // Overridden straight from requested: the permit was never approved.
-          const skipped = name === "approved" && !approved && step === "active";
-          const status = skipped ? "skipped" : i < at ? "done" : i === at ? "current" : "todo";
+          const status = statuses[i] ?? "todo";
+          const skipped = status === "skipped";
           const text = `${copy.permits.steps[name]}${
             skipped
-              ? `: ${copy.permits.skippedMark}`
+              ? `: ${skippedByOverride(state) ? copy.permits.skippedMark : copy.permits.notApprovedMark}`
               : name === step && mark !== null
                 ? `: ${copy.permits.marks[mark]}`
                 : ""

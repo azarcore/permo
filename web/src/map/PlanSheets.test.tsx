@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -154,5 +157,28 @@ describe("PlanSheets", () => {
     render(<PlanSheets {...props({ current: false, verdicts: new Map([["L2", "green"]]) })} />);
     expect(document.querySelectorAll(".plan__chip.room--unknown").length).toBe(3);
     expect(document.querySelectorAll(".plan__chip.room--green").length).toBe(0);
+  });
+
+  it("permit_overlay_is_outline_only_and_room_below_stays_clickable", () => {
+    const onSelect = vi.fn();
+    render(<PlanSheets {...props({ permits: [gas], onSelect })} />);
+    const overlay = document.querySelector(".plan__volume") as Element;
+    for (const shape of overlay.querySelectorAll(".plan__outline")) {
+      expect(shape.getAttribute("fill")).toBe("none");
+    }
+    // The layer ignores the pointer (the CSS rule says so too).
+    const css = readFileSync(resolve(__dirname, "../theme.css"), "utf8");
+    expect(css).toMatch(/\.plan__volume,\s*\.plan__area,\s*\.plan__id\s*\{\s*pointer-events: none/);
+    fireEvent.click(screen.getByRole("button", { name: /^Level 2 plant room\b/ }));
+    expect(onSelect).toHaveBeenCalledWith("L2-plant");
+  });
+
+  it("selected_room_has_selection_class_and_outline", () => {
+    render(<PlanSheets {...props({ selected: "L2-plant" })} />);
+    const room = screen.getByRole("button", { name: /^Level 2 plant room\b/ });
+    expect(room.getAttribute("class")).toContain("room--selected");
+    expect(document.querySelectorAll(".plan__selection")).toHaveLength(1);
+    const other = screen.getByRole("button", { name: /^Level 2 office\b/ });
+    expect(other.getAttribute("class")).not.toContain("room--selected");
   });
 });

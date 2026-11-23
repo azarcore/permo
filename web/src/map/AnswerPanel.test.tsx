@@ -4,6 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { describe, expect, it } from "vitest";
 
+import { json, mockFetch, on } from "../test/harness";
+
 import type { Decision } from "../api/events";
 import type { PermitView, SpaceView } from "../api/queries";
 import type { PhraseContext } from "../outcome/phrases";
@@ -129,5 +131,19 @@ describe("AnswerPanel", () => {
   it("unknown_permit_still_linked_by_id", () => {
     show({ phrases: { ...phrases, permits: new Map() } });
     expect(screen.getByRole("link", { name: /GAS-1/ })).toHaveAttribute("href", "/sites/demo/permits/GAS-1");
+  });
+
+  it("holder_shown_by_name_never_raw_id", async () => {
+    mockFetch(on("GET", "/api/sites/demo/members", () => json(200, [{ actor: "alice", name: "Alice Ng", roles: [] }])));
+    show();
+    expect(await screen.findByText(/Alice Ng holds it/)).toBeInTheDocument();
+    expect(screen.queryByText(/alice holds/)).toBeNull();
+  });
+
+  it("unknown_holder_is_someone", async () => {
+    mockFetch(on("GET", "/api/sites/demo/members", () => json(200, [])));
+    show();
+    expect(await screen.findByText(/Someone holds it/)).toBeInTheDocument();
+    expect(screen.queryByText(/alice/)).toBeNull();
   });
 });

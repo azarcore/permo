@@ -280,6 +280,7 @@ export const copy = {
     noReasons: "The server gave no reasons.",
     relatedPermits: "Permits involved",
     holds: "holds it.",
+    someone: "Someone",
     plannedEnd: (when: string) => `Planned to end ${when}.`,
     controls: "Needed controls",
     answeredBy: (when: string) => `Answered by the Permo server at ${when}`,

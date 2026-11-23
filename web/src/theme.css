@@ -1405,8 +1405,8 @@ button.plan__level {
   text-underline-offset: 3px;
 }
 button.plan__level[aria-pressed="true"] {
-  color: var(--act);
-  text-decoration-color: var(--act);
+  outline: 3px solid var(--ink);
+  outline-offset: 2px;
 }
 .plan__chip {
   align-self: flex-start;
@@ -1469,20 +1469,36 @@ button.plan__level[aria-pressed="true"] {
   stroke-dasharray: 1 3;
   stroke-linecap: round;
 }
-.room[aria-pressed="true"] .room__shape,
 .room:focus-visible .room__shape {
   stroke: var(--act);
   stroke-width: 3;
   stroke-dasharray: none;
 }
+/* The selected room: an ink outline on top, 3 screen px wide. */
+.plan__selection {
+  pointer-events: none;
+}
+.plan__selection-shape {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 3;
+  vector-effect: non-scaling-stroke;
+}
+/* Labels are drawn in screen pixels (the group is scaled by 1/scale). */
 .room__label {
   fill: var(--ink);
   stroke: var(--sheet);
+  stroke-width: 3px;
   paint-order: stroke;
   pointer-events: none;
   font-stretch: 75%;
 }
 .room__name {
+  font-size: 13px;
+  font-weight: 600;
+}
+.room__verdict {
+  font-size: 12px;
   font-weight: 600;
 }
 .plan__volume,
@@ -1492,6 +1508,8 @@ button.plan__level[aria-pressed="true"] {
 }
 .plan__volume .plan__outline,
 .plan__area .plan__outline {
+  fill: none;
+  pointer-events: none;
   stroke: var(--act);
   stroke-width: 2;
 }
@@ -1501,7 +1519,9 @@ button.plan__level[aria-pressed="true"] {
 .plan__id {
   fill: var(--act);
   stroke: var(--sheet);
+  stroke-width: 3px;
   paint-order: stroke;
+  font-size: 12px;
   font-weight: 600;
 }
 .plan__scale {

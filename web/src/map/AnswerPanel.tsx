@@ -6,15 +6,20 @@
 import { Link, useParams } from "react-router";
 
 import type { Decision } from "../api/events";
-import type { SpaceView } from "../api/queries";
+import { useMembers, type SpaceView } from "../api/queries";
 import { paths } from "../app/paths";
 import { copy, localName } from "../copy";
 import { phraseReasons, type PhraseContext } from "../outcome/phrases";
-import { ActorName } from "../people/ActorName";
 import { whenShort } from "../permits/format";
 import { shownVerdict, type VerdictShown } from "../verdict/Verdict";
 
 const PERMIT_REF = "permit:";
+
+/** The holder's name; never the raw id (an unknown holder is "Someone"). */
+function holderName(members: readonly { actor: string; name?: string | null }[] | undefined, id: string): string {
+  const name = members?.find((m) => m.actor === id)?.name;
+  return name !== undefined && name !== null && name !== "" ? name : copy.answer.someone;
+}
 
 const ICONS: Record<VerdictShown, string> = { green: "✓", conditional: "!", red: "✕", unknown: "?" };
 
@@ -38,6 +43,7 @@ export function AnswerPanel({
   notCurrentText?: string;
 }) {
   const { site = "" } = useParams();
+  const members = useMembers(site);
   const shown = shownVerdict(decision?.verdict, current);
   const a = copy.answer.verdict;
   const word = shown === "red" && picked ? a.redPicked : a[shown];
@@ -115,7 +121,7 @@ export function AnswerPanel({
                       </Link>
                       {p !== undefined && (
                         <p className="small">
-                          <ActorName id={p.holder} /> {copy.answer.holds}
+                          {holderName(members.data, p.holder)} {copy.answer.holds}
                           {p.window.end != null && ` ${copy.answer.plannedEnd(whenShort(p.window.end))}`}
                         </p>
                       )}

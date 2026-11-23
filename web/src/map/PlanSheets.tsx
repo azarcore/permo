@@ -28,7 +28,6 @@ const GUTTER = 104;
 const MARGIN_M = 0.5;
 const LABEL_MIN_W = 90;
 const LABEL_MIN_H = 34;
-const FONT_PX = 12;
 
 type Box = [number, number, number, number];
 
@@ -158,20 +157,33 @@ export function PlanSheets({
     [permits, areas],
   );
 
-  const px = (n: number) => n / scale; // screen px to metres
   const barM = scaleBarMetres(widestM);
 
   return (
     <div className="plan" ref={rootRef}>
       <svg className="plan__defs" width="0" height="0" aria-hidden="true" focusable="false">
         <defs>
-          <pattern id={stripe} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-            <rect width="6" height="6" style={{ fill: "var(--ctl-bg)" }} />
-            <line x1="0" y1="0" x2="0" y2="6" strokeWidth="2.5" style={{ stroke: "var(--ctl)" }} />
+          {/* Patterns are drawn in screen pixels: the sheet is in metres, so the
+              pattern space is scaled by 1/scale (about 8 px between lines). */}
+          <pattern
+            id={stripe}
+            width="8"
+            height="8"
+            patternUnits="userSpaceOnUse"
+            patternTransform={`scale(${1 / scale}) rotate(45)`}
+          >
+            <rect width="8" height="8" style={{ fill: "var(--ctl-bg)" }} />
+            <line x1="0" y1="0" x2="0" y2="8" strokeWidth="2" style={{ stroke: "var(--ctl)" }} />
           </pattern>
-          <pattern id={hatch} width="7" height="7" patternUnits="userSpaceOnUse">
-            <rect width="7" height="7" style={{ fill: "var(--no-bg)" }} />
-            <path d="M0 0L7 7M7 0L0 7" strokeWidth="1.5" style={{ stroke: "var(--no)" }} />
+          <pattern
+            id={hatch}
+            width="8"
+            height="8"
+            patternUnits="userSpaceOnUse"
+            patternTransform={`scale(${1 / scale}) rotate(45)`}
+          >
+            <rect width="8" height="8" style={{ fill: "var(--no-bg)" }} />
+            <path d="M0 0L0 8M0 0L8 0" strokeWidth="1" style={{ stroke: "var(--no)" }} />
           </pattern>
         </defs>
       </svg>
@@ -221,7 +233,7 @@ export function PlanSheets({
                     tabIndex={id === tabStop ? 0 : -1}
                     aria-pressed={selected === id}
                     aria-label={copy.plan.roomLabel(room.space.name, verdictLabel(v))}
-                    className={`room room--${v}`}
+                    className={`room room--${v}${selected === id ? " room--selected" : ""}`}
                     data-space={id}
                     onClick={() => onSelect(id)}
                     onKeyDown={(e) => onKeyDown(e, id)}
@@ -230,11 +242,11 @@ export function PlanSheets({
                       <Part key={i} part={p} className="room__shape" fill={fill} />
                     ))}
                     {showLabel && (
-                      <g className="room__label" style={{ fontSize: px(FONT_PX), strokeWidth: px(3) }}>
-                        <text x={cx} y={cy - px(2)} textAnchor="middle" className="room__name">
+                      <g className="room__label" transform={`translate(${cx} ${cy}) scale(${1 / scale})`}>
+                        <text x={0} y={-2} textAnchor="middle" className="room__name">
                           {room.space.name}
                         </text>
-                        <text x={cx} y={cy + px(13)} textAnchor="middle" className="room__verdict">
+                        <text x={0} y={14} textAnchor="middle" className="room__verdict">
                           {copy.plan.verdictWord[v]}
                         </text>
                       </g>
@@ -242,6 +254,15 @@ export function PlanSheets({
                   </g>
                 );
               })}
+              {sheet.rooms
+                .filter((room) => room.space.id === selected)
+                .map((room) => (
+                  <g key={`sel-${room.space.id}`} className="plan__selection" aria-hidden="true">
+                    {room.parts.map((p, i) => (
+                      <Part key={i} part={p} className="plan__selection-shape" fill="none" />
+                    ))}
+                  </g>
+                ))}
               {volumes
                 .filter((v) => zOnSheet(sheet.drawMin, sheet.drawMax, v.b.min[2], v.b.max[2]))
                 .map((v) => {
@@ -249,17 +270,13 @@ export function PlanSheets({
                   return (
                     <g key={`${v.kind}-${v.id}`} className={`plan__${v.kind}`}>
                       {v.parts.map((p, i) => (
-                        <Part key={i} part={p} className="plan__outline" />
+                        <Part key={i} part={p} className="plan__outline" fill="none" />
                       ))}
-                      <text
-                        x={(x0 + x1) / 2}
-                        y={-y1 - px(4)}
-                        textAnchor="middle"
-                        style={{ fontSize: px(FONT_PX), strokeWidth: px(3) }}
-                        className="plan__id"
-                      >
-                        {v.id}
-                      </text>
+                      <g transform={`translate(${(x0 + x1) / 2} ${-y1}) scale(${1 / scale})`}>
+                        <text x={0} y={-4} textAnchor="middle" className="plan__id">
+                          {v.id}
+                        </text>
+                      </g>
                     </g>
                   );
                 })}

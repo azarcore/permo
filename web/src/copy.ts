@@ -171,6 +171,8 @@ export const copy = {
     permits: "Permits",
     check: "Check here",
     overrides: "Overrides",
+    me: "Me",
+    tabs: "Main sections",
     account: "Account",
     signedInAs: (actor: string) => `Signed in as ${actor}`,
     signOut: "Sign out",
@@ -610,8 +612,35 @@ export const copy = {
     catchingUp: "Getting the updates missed while disconnected. Wait, or check again.",
     unexpected: "The server's answer could not be read. Check again.",
     again: "Check again",
-    otherWork: "Other work type",
-    otherSpace: "Other space",
+    otherWork: "Different work or place",
+  },
+
+  phone: {
+    checking: "You're checking",
+    word: {
+      green: "Yes.",
+      conditional: "Yes, with controls.",
+      red: "No.",
+      unknown: "Not current",
+    },
+    allowed: (work: string) => `${work} is allowed here right now.`,
+    allowedWithControls: (work: string) => `${work} is allowed here right now, with controls.`,
+    notAllowed: (work: string) => `${work} is not allowed here right now.`,
+    notCurrent: "Not current. Check again.",
+    why: "Why",
+    reasonsOf: (n: number) => (n === 1 ? "1 reason" : `${n} reasons`),
+    source: "Source",
+    noReasons: "The server gave no reasons.",
+    permits: "Permits involved",
+    controls: "Needed controls",
+  },
+
+  me: {
+    title: "Me",
+    name: "Name",
+    site: "Site",
+    roles: "Your roles",
+    noRoles: "No roles on this site.",
   },
 
   reasons: {

@@ -4,7 +4,7 @@
 // beside the answer for the selected room, and an accessible list of spaces.
 // When what is shown may not be current, every verdict is grey.
 
-import { Component, lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Component, lazy, Suspense, useMemo, useState, type ReactNode } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 
 import { userMessage } from "../api/client";
@@ -21,6 +21,7 @@ import {
 } from "../api/queries";
 import { isSafetyManager, useSite } from "../api/sites";
 import { paths } from "../app/paths";
+import { PHONE, useMediaQuery } from "../app/useMediaQuery";
 import { copy } from "../copy";
 import { useShownCurrent } from "../live/LiveProvider";
 import type { PhraseContext } from "../outcome/phrases";
@@ -39,23 +40,6 @@ const Scene3D = lazy(() => import("./Scene3D"));
 const ENDED_STATES: ReadonlySet<string> = new Set(["closed", "rejected", "cancelled"]);
 
 const ALL_LEVELS = "";
-
-const PHONE = "(max-width: 767px)";
-
-/** True while the viewport matches `query` (false where matchMedia is missing). */
-function useMediaQuery(query: string): boolean {
-  const get = () => typeof window.matchMedia === "function" && window.matchMedia(query).matches;
-  const [matches, setMatches] = useState(get);
-  useEffect(() => {
-    if (typeof window.matchMedia !== "function") return;
-    const mq = window.matchMedia(query);
-    const update = () => setMatches(mq.matches);
-    update();
-    mq.addEventListener?.("change", update);
-    return () => mq.removeEventListener?.("change", update);
-  }, [query]);
-  return matches;
-}
 
 /** "Level 3" -> "L3"; any other level name stays whole. */
 function levelTabText(name: string): string {

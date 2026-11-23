@@ -392,19 +392,71 @@ a {
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 40rem) {
-  /* One row of sections on a phone; it scrolls sideways if it ever must. */
-  .shell__nav {
-    order: 3;
-    flex-basis: 100%;
-    flex-wrap: nowrap;
-    gap: 0;
-    overflow-x: auto;
-  }
-  .shell__nav a {
-    flex: none;
-    padding: 0 var(--space-2);
-  }
+.count {
+  display: inline-block;
+  margin-left: var(--space-1);
+  padding: 0 var(--space-2);
+  border-radius: 999px;
+  background: var(--act);
+  color: var(--act-ink);
+  font-size: 0.8125rem;
+  font-stretch: 75%;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Phone: the top nav is gone; the tab bar is fixed at the bottom. */
+.tabbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 10;
+  display: flex;
+  background: var(--sheet);
+  border-top: 1px solid var(--line);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.tabbar a {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 3.5rem;
+  color: var(--ink-2);
+  font-weight: 600;
+  text-decoration: none;
+  border-top: 3px solid transparent;
+}
+.tabbar a[aria-current="page"] {
+  color: var(--act);
+  border-top-color: var(--act);
+}
+.shell--phone .shell__main {
+  /* Room for the fixed tab bar. */
+  padding-bottom: calc(3.5rem + var(--space-6) + env(safe-area-inset-bottom));
+}
+
+.me__facts dt {
+  color: var(--ink-2);
+  margin-top: var(--space-3);
+}
+.me__facts dd {
+  margin: 0;
+  font-size: 1.125rem;
+  overflow-wrap: anywhere;
+}
+.me__roles {
+  margin: 0;
+  padding-left: var(--space-4);
+}
+.me__actions {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-6);
+  max-width: 24rem;
+}
+.me__actions .button {
+  min-height: 3rem;
 }
 
 /* Verdicts: colour + icon + label, never colour alone. */
@@ -1382,13 +1434,6 @@ a {
 .check-here__pending {
   font-weight: 600;
 }
-.check-here .decision {
-  margin-top: var(--space-3);
-  overflow-wrap: anywhere;
-}
-.check-here .decision .verdict {
-  white-space: normal;
-}
 .check-here__actions {
   display: grid;
   gap: var(--space-2);
@@ -1398,14 +1443,88 @@ a {
   width: 100%;
   min-height: 3rem;
 }
-.check-here .verdict--large {
-  font-size: 1.5rem;
-  padding: var(--space-2) var(--space-4) var(--space-2) var(--space-2);
+/* The phone's answer block: one big word on the verdict colour. */
+.phone-answer__where {
+  margin: 0;
+  color: var(--ink-2);
 }
-.check-here .verdict--large .verdict__icon {
-  width: 2.25rem;
-  height: 2.25rem;
+.phone-answer__level {
+  margin: 0;
+}
+.phone-answer__room {
+  margin: 0;
   font-size: 1.25rem;
+  font-stretch: 90%;
+  overflow-wrap: anywhere;
+}
+.phone-verdict {
+  margin: var(--space-4) 0 var(--space-2);
+  padding: var(--space-5, 1.5rem) var(--space-4);
+  border-radius: var(--r-m);
+  background: var(--verdict-colour);
+  color: var(--on-verdict);
+  overflow-wrap: anywhere;
+}
+.phone-verdict p {
+  margin: 0;
+}
+.phone-verdict__word {
+  font-size: 56px;
+  font-weight: 800;
+  font-stretch: 80%;
+  line-height: 1;
+}
+.phone-verdict__what {
+  margin-top: var(--space-2) !important;
+  font-size: 1.125rem;
+}
+.phone-verdict__why {
+  margin-top: var(--space-2) !important;
+  font-weight: 600;
+}
+.phone-verdict--green {
+  --verdict-colour: var(--ok);
+}
+.phone-verdict--conditional {
+  --verdict-colour: var(--ctl);
+}
+.phone-verdict--red {
+  --verdict-colour: var(--no);
+}
+/* Not current: ink on grey, dotted, never white on grey. */
+.phone-verdict--unknown {
+  --verdict-colour: var(--unk-bg);
+  color: var(--ink);
+  outline: 2px dotted var(--unk);
+  outline-offset: -2px;
+}
+.phone-answer__first {
+  font-size: 1.0625rem;
+  margin: var(--space-3) 0;
+}
+.phone-answer__h {
+  font-size: 0.9375rem;
+  margin: var(--space-3) 0 var(--space-1);
+}
+.phone-answer__details {
+  margin: var(--space-3) 0;
+}
+.phone-answer__details summary {
+  cursor: pointer;
+  min-height: var(--tap);
+  display: flex;
+  align-items: center;
+  font-weight: 600;
+  color: var(--act);
+}
+.phone-answer__line {
+  font-weight: 600;
+  margin: var(--space-2) 0 0;
+}
+.phone-answer__controls,
+.phone-answer__permits {
+  margin: 0;
+  padding-left: var(--space-4);
 }
 
 /* Plan sheets (floor plans, one sheet per level) */

@@ -10,6 +10,7 @@ export const paths = {
   permit: (site: string, permit: string) => `/sites/${seg(site)}/permits/${seg(permit)}`,
   check: (site: string) => `/sites/${seg(site)}/check`,
   overrides: (site: string) => `/sites/${seg(site)}/overrides`,
+  me: (site: string) => `/sites/${seg(site)}/me`,
   areas: (site: string) => `/sites/${seg(site)}/areas`,
 };
 

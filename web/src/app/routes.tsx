@@ -8,6 +8,7 @@ import { MapScreen } from "../map/MapScreen";
 import { OverridesReport } from "../override/OverridesReport";
 import { PermitDetail } from "../permits/PermitDetail";
 import { PermitList } from "../permits/PermitList";
+import { Me } from "../screens/Me";
 import { SignIn } from "../screens/SignIn";
 import { SitePicker } from "../screens/SitePicker";
 import { paths } from "./paths";
@@ -50,6 +51,7 @@ export function AppRoutes() {
         <Route path="permits/:permit" element={<PermitDetail />} />
         <Route path="check" element={<CheckHere />} />
         <Route path="overrides" element={<OverridesReport />} />
+        <Route path="me" element={<Me />} />
         <Route path="areas" element={<AreasScreen />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

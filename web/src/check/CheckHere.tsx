@@ -11,12 +11,21 @@ import { useParams, useSearchParams } from "react-router";
 
 import { api, apiPath, userMessage } from "../api/client";
 import { isEventOf, type Decision, type Recorded } from "../api/events";
-import { toRfc3339, useCatalog, useModel, type SpaceView, type WorkTypeView } from "../api/queries";
+import {
+  toRfc3339,
+  useAreas,
+  useCatalog,
+  useModel,
+  usePermits,
+  type SpaceView,
+  type WorkTypeView,
+} from "../api/queries";
 import { ErrorNotice } from "../app/ErrorNotice";
 import { copy, localName } from "../copy";
 import { useLive, type Live } from "../live/LiveProvider";
-import { DecisionPanel } from "../map/DecisionPanel";
 import { groupByLevel } from "../map/SpaceList";
+import type { PhraseContext } from "../outcome/phrases";
+import { PhoneVerdict } from "./PhoneVerdict";
 
 interface CheckInput {
   space: SpaceView;
@@ -85,9 +94,11 @@ export function CheckHere() {
   }, [live]);
   const model = useModel(site);
   const catalog = useCatalog(site);
+  const permits = usePermits(site);
+  const areas = useAreas(site);
 
   const spaces = useMemo(() => model.data?.spaces ?? [], [model.data]);
-  const workTypes = catalog.data?.work_types ?? [];
+  const workTypes = useMemo(() => catalog.data?.work_types ?? [], [catalog.data]);
   const space = spaces.find((s) => s.id === params.get("space"));
   // The work type picked for this space (a pick for another space is void;
   // picking a space clears it, so an earlier answer never shows for a new pick).
@@ -96,6 +107,18 @@ export function CheckHere() {
     space !== undefined && picked?.space === space.id
       ? workTypes.find((w) => w.id === picked.work)
       : undefined;
+
+  const phrases = useMemo<PhraseContext>(() => {
+    const names = new Map(workTypes.map((w) => [w.id, workName(w)]));
+    return {
+      permits: new Map((permits.data ?? []).map((p) => [p.id, p])),
+      workTypes: names,
+      areas: new Map((areas.data ?? []).map((a) => [a.area, a])),
+      requestedWorkType: workType === undefined ? undefined : names.get(workType.id),
+    };
+  }, [workTypes, permits.data, areas.data, workType]);
+  const parent = space?.parent == null ? undefined : spaces.find((s) => s.id === space.parent);
+  const levelName = parent?.level === true ? parent.name : null;
 
   const check = useMutation({
     mutationFn: async ({ space: s, workType: w }: CheckInput): Promise<CheckResult> => {
@@ -213,7 +236,14 @@ export function CheckHere() {
                 />
               )}
               {check.isSuccess && (
-                <CheckResultPanel result={check.data} space={space} live={live} />
+                <CheckResultPanel
+                  result={check.data}
+                  space={space}
+                  levelName={levelName}
+                  workTypeName={workName(workType)}
+                  phrases={phrases}
+                  live={live}
+                />
               )}
               <div className="check-here__actions">
                 <button
@@ -227,9 +257,6 @@ export function CheckHere() {
                 <button type="button" className="button" onClick={otherWork}>
                   {copy.check.otherWork}
                 </button>
-                <button type="button" className="button" onClick={() => pickSpace(null)}>
-                  {copy.check.otherSpace}
-                </button>
               </div>
             </div>
           )}
@@ -242,23 +269,30 @@ export function CheckHere() {
 function CheckResultPanel({
   result,
   space,
+  levelName,
+  workTypeName,
+  phrases,
   live,
 }: {
   result: CheckResult;
   space: SpaceView;
+  levelName: string | null;
+  workTypeName: string;
+  phrases: PhraseContext;
   live: Live;
 }) {
   const grey = greyReason(result, live);
   return (
-    <>
-      <DecisionPanel
-        decision={result.decision}
-        space={space}
-        current={grey === null}
-        notCurrentText={grey ?? undefined}
-      />
-      <p className="muted small">{copy.check.recorded}</p>
-    </>
+    <PhoneVerdict
+      space={space}
+      levelName={levelName}
+      workTypeName={workTypeName}
+      decision={result.decision}
+      current={grey === null}
+      greyReason={grey}
+      phrases={phrases}
+      recordedAt={result.decision.evaluated_at}
+    />
   );
 }
 

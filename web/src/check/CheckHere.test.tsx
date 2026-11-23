@@ -11,6 +11,7 @@ import { TOKEN_KEY } from "../api/auth";
 import { AppProviders, makeQueryClient } from "../app/App";
 import { AppRoutes } from "../app/routes";
 import { copy } from "../copy";
+import { whenShort } from "../permits/format";
 import { json, mockFetch, on, renderApp, type Route, type SeenRequest } from "../test/harness";
 
 const box = (x0: number, y0: number, z0: number, x1: number, y1: number, z1: number) => ({
@@ -206,12 +207,12 @@ describe("check here", () => {
     renderApp("/sites/s1/check");
 
     const result = await checkSpace("Level 2 plant room", "Hot work");
-    await waitFor(() => expect(within(result).getByText(copy.verdict.red)).toBeInTheDocument());
-    expect(within(result).getByText("Gas-line work is active in this space.")).toBeInTheDocument();
+    await waitFor(() => expect(within(result).getByText(copy.phone.word.red)).toBeInTheDocument());
+    expect(within(result).getAllByText("Gas-line work is active in this space.").length).toBeGreaterThan(0);
     expect(within(result).getByText("core/gas-line")).toBeInTheDocument();
     expect(within(result).getByRole("link", { name: "P-7" })).toHaveAttribute("href", "/sites/s1/permits/P-7");
     expect(
-      within(result).getByText(copy.decision.evaluatedAt(new Date("2026-11-23T10:00:00Z").toLocaleString())),
+      within(result).getByText(copy.answer.answeredBy(whenShort("2026-11-23T10:00:00Z"))),
     ).toBeInTheDocument();
     expect(screen.getByText(copy.check.forWork("Hot work"))).toBeInTheDocument();
     expect(screen.getByText(copy.check.recorded)).toBeInTheDocument();
@@ -220,13 +221,13 @@ describe("check here", () => {
     decision = conditionalDecision;
     fireEvent.click(screen.getByRole("button", { name: copy.check.again }));
     await waitFor(() =>
-      expect(within(screen.getByRole("region", { name: "Level 2 plant room" })).getByText(copy.verdict.conditional)).toBeInTheDocument(),
+      expect(within(screen.getByRole("region", { name: "Level 2 plant room" })).getByText(copy.phone.word.conditional)).toBeInTheDocument(),
     );
     const again = screen.getByRole("region", { name: "Level 2 plant room" });
-    expect(within(again).queryByText(copy.verdict.red)).toBeNull();
-    expect(within(again).getByText(copy.decision.controls)).toBeInTheDocument();
-    expect(within(again).getByText("fire-watch")).toBeInTheDocument();
-    expect(within(again).getByText("A fire watch is needed.")).toBeInTheDocument();
+    expect(within(again).queryByText(copy.phone.word.red)).toBeNull();
+    expect(within(again).getByText(copy.answer.controls)).toBeInTheDocument();
+    expect(within(again).getByText("fire watch")).toBeInTheDocument();
+    expect(within(again).getAllByText("A fire watch is needed.").length).toBeGreaterThan(0);
     expect(seen.filter(isCheck)).toHaveLength(2);
 
     // Another work type: back to the work types for the same space.
@@ -260,10 +261,10 @@ describe("check here", () => {
     fireEvent.click(screen.getByRole("button", { name: copy.check.otherWork }));
     fireEvent.click(await screen.findByRole("button", { name: "Electrical work" }));
     const result = await screen.findByRole("region", { name: "Level 2 plant room" });
-    await waitFor(() => expect(within(result).getByText(copy.verdict.conditional)).toBeInTheDocument());
+    await waitFor(() => expect(within(result).getByText(copy.phone.word.conditional)).toBeInTheDocument());
 
     await act(async () => release());
-    expect(within(result).queryByText(copy.verdict.red)).toBeNull();
+    expect(within(result).queryByText(copy.phone.word.red)).toBeNull();
     expect(screen.getByText(copy.check.forWork("Electrical work"))).toBeInTheDocument();
   });
 
@@ -271,7 +272,7 @@ describe("check here", () => {
     mockFetch(...siteRoutes(answerWith(redDecision)));
     renderApp("/sites/s1/check");
     const result = await checkSpace("Level 2 plant room", "Hot work");
-    await waitFor(() => expect(within(result).getByText(copy.verdict.red)).toBeInTheDocument());
+    await waitFor(() => expect(within(result).getByText(copy.phone.word.red)).toBeInTheDocument());
 
     // Leave by the nav link (the URL loses the space without "Other space"),
     // then pick the same space again: the work types are asked for, the old
@@ -280,7 +281,7 @@ describe("check here", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Level 2 plant room" }));
     expect(await screen.findByRole("button", { name: "Hot work" })).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Level 2 plant room" })).toBeNull();
-    expect(screen.queryByText(copy.verdict.red)).toBeNull();
+    expect(screen.queryByText(copy.phone.word.red)).toBeNull();
   });
 
   it("check_result_greys_after_later_event", async () => {
@@ -295,18 +296,18 @@ describe("check here", () => {
     renderApp("/sites/s1/check");
     // The check is recorded at seq 11.
     const result = await checkSpace("Level 2 plant room", "Hot work");
-    await waitFor(() => expect(within(result).getByText(copy.verdict.red)).toBeInTheDocument());
+    await waitFor(() => expect(within(result).getByText(copy.phone.word.red)).toBeInTheDocument());
 
     // An event before the check changes nothing.
     stream.push(event(10, "permit_transitioned"));
     stream.push(event(11, "check_recorded"));
     await act(() => new Promise((r) => setTimeout(r, 20)));
-    expect(within(result).getByText(copy.verdict.red)).toBeInTheDocument();
+    expect(within(result).getByText(copy.phone.word.red)).toBeInTheDocument();
 
     // The site changed after the check: no longer known-current.
     stream.push(event(12, "permit_transitioned"));
-    await waitFor(() => expect(within(result).getByText(copy.verdict.unknown)).toBeInTheDocument());
-    expect(within(result).queryByText(copy.verdict.red)).toBeNull();
+    await waitFor(() => expect(within(result).getByText(copy.phone.word.unknown)).toBeInTheDocument());
+    expect(within(result).queryByText(copy.phone.word.red)).toBeNull();
     expect(within(result).getByText(copy.check.changed)).toBeInTheDocument();
     expect(within(result).queryByText(copy.decision.notCurrent)).toBeNull();
     expect(screen.getByRole("button", { name: copy.check.again })).toBeEnabled();
@@ -316,7 +317,7 @@ describe("check here", () => {
     fireEvent.click(screen.getByRole("button", { name: copy.check.again }));
     await waitFor(() =>
       expect(
-        within(screen.getByRole("region", { name: "Level 2 plant room" })).getByText(copy.verdict.red),
+        within(screen.getByRole("region", { name: "Level 2 plant room" })).getByText(copy.phone.word.red),
       ).toBeInTheDocument(),
     );
   });
@@ -326,15 +327,15 @@ describe("check here", () => {
     mockFetch(stream.route, ...siteRoutes(answerWith(redDecision)));
     renderApp("/sites/s1/check");
     const result = await checkSpace("Level 2 plant room", "Hot work");
-    await waitFor(() => expect(within(result).getByText(copy.verdict.red)).toBeInTheDocument());
+    await waitFor(() => expect(within(result).getByText(copy.phone.word.red)).toBeInTheDocument());
 
     // Another user's check changes nothing on the site.
     stream.push(event(12, "check_recorded"));
     stream.push(event(13, "check_recorded"));
     await act(() => new Promise((r) => setTimeout(r, 20)));
-    expect(within(result).getByText(copy.verdict.red)).toBeInTheDocument();
+    expect(within(result).getByText(copy.phone.word.red)).toBeInTheDocument();
     expect(within(result).queryByText(copy.check.changed)).toBeNull();
-    expect(within(result).queryByText(copy.verdict.unknown)).toBeNull();
+    expect(within(result).queryByText(copy.phone.word.unknown)).toBeNull();
   });
 
   it("check_result_is_void_after_history_back_to_another_space", async () => {
@@ -360,14 +361,14 @@ describe("check here", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Yard" }));
     fireEvent.click(await screen.findByRole("button", { name: copy.check.changeSpace }));
     const result = await checkSpace("Level 2 plant room", "Hot work");
-    await waitFor(() => expect(within(result).getByText(copy.verdict.red)).toBeInTheDocument());
+    await waitFor(() => expect(within(result).getByText(copy.phone.word.red)).toBeInTheDocument());
 
     // Back twice: to the space list, then to the Yard's work types.
     await act(async () => navigate(-1));
     await act(async () => navigate(-1));
     expect(await screen.findByText("Yard")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Hot work" })).toBeInTheDocument();
-    expect(screen.queryByText(copy.verdict.red)).toBeNull();
+    expect(screen.queryByText(copy.phone.word.red)).toBeNull();
     expect(screen.queryByRole("region", { name: "Level 2 plant room" })).toBeNull();
   });
 
@@ -390,15 +391,15 @@ describe("check here", () => {
     renderApp("/sites/s1/check");
     const result = await checkSpace("Level 2 plant room", "Hot work");
     await waitFor(() => expect(within(result).getByText(copy.decision.notCurrent)).toBeInTheDocument());
-    expect(within(result).getByText(copy.verdict.unknown)).toBeInTheDocument();
+    expect(within(result).getByText(copy.phone.word.unknown)).toBeInTheDocument();
 
     // The stream opens without `from`: the server starts at its head, so
     // whatever happened since the check is never delivered.
     await act(async () => openStream());
     await waitFor(() => expect(screen.getByText(copy.live.live)).toBeInTheDocument());
     await waitFor(() => expect(within(result).getByText(copy.check.changed)).toBeInTheDocument());
-    expect(within(result).getByText(copy.verdict.unknown)).toBeInTheDocument();
-    expect(within(result).queryByText(copy.verdict.red)).toBeNull();
+    expect(within(result).getByText(copy.phone.word.unknown)).toBeInTheDocument();
+    expect(within(result).queryByText(copy.phone.word.red)).toBeNull();
     expect(screen.getByRole("button", { name: copy.check.again })).toBeEnabled();
   });
 
@@ -410,7 +411,7 @@ describe("check here", () => {
     // A position is known: an event before the check.
     server.conns[0]?.push(event(10, "permit_transitioned"));
     const result = await checkSpace("Level 2 plant room", "Hot work");
-    await waitFor(() => expect(within(result).getByText(copy.verdict.red)).toBeInTheDocument());
+    await waitFor(() => expect(within(result).getByText(copy.phone.word.red)).toBeInTheDocument());
 
     // The connection drops; the reconnect resumes from 10 and has sent nothing yet.
     await act(async () => server.conns[0]?.end());
@@ -418,11 +419,11 @@ describe("check here", () => {
     expect(server.conns[1]?.url).toBe("/api/sites/s1/stream?from=10");
     await waitFor(() => expect(screen.getByText(copy.live.live)).toBeInTheDocument());
     await waitFor(() => expect(within(result).getByText(copy.check.catchingUp)).toBeInTheDocument());
-    expect(within(result).queryByText(copy.verdict.red)).toBeNull();
+    expect(within(result).queryByText(copy.phone.word.red)).toBeNull();
 
     // The first frame (here a keep-alive: nothing was missed) restores the colour.
     await act(async () => server.conns[1]?.push(":\n\n"));
-    await waitFor(() => expect(within(result).getByText(copy.verdict.red)).toBeInTheDocument());
+    await waitFor(() => expect(within(result).getByText(copy.phone.word.red)).toBeInTheDocument());
     expect(within(result).queryByText(copy.check.catchingUp)).toBeNull();
   });
 
@@ -439,12 +440,12 @@ describe("check here", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Level 2 plant room" }));
     fireEvent.click(await screen.findByRole("button", { name: "Hot work" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(copy.errors.server);
-    expect(screen.queryByText(copy.verdict.green)).toBeNull();
+    expect(screen.queryByText(copy.phone.word.green)).toBeNull();
 
     fail = false;
     fireEvent.click(screen.getByRole("button", { name: copy.errors.retry }));
     const result = await screen.findByRole("region", { name: "Level 2 plant room" });
-    await waitFor(() => expect(within(result).getByText(copy.verdict.red)).toBeInTheDocument());
+    await waitFor(() => expect(within(result).getByText(copy.phone.word.red)).toBeInTheDocument());
   });
 
   it("check_not_current_is_grey", async () => {
@@ -453,17 +454,17 @@ describe("check here", () => {
     renderApp("/sites/s1/check");
 
     const result = await checkSpace("Level 2 plant room", "Hot work");
-    await waitFor(() => expect(within(result).getByText(copy.verdict.green)).toBeInTheDocument());
+    await waitFor(() => expect(within(result).getByText(copy.phone.word.green)).toBeInTheDocument());
 
     // No frame (not even a keep-alive) for over 20 s: the feed is not current.
     await act(() => vi.advanceTimersByTimeAsync(21_000));
-    expect(within(result).getByText(copy.verdict.unknown)).toBeInTheDocument();
-    expect(within(result).queryByText(copy.verdict.green)).toBeNull();
-    expect(result.querySelector(".verdict--green")).toBeNull();
+    expect(within(result).getByText(copy.phone.word.unknown)).toBeInTheDocument();
+    expect(within(result).queryByText(copy.phone.word.green)).toBeNull();
+    expect(result.querySelector(".phone-verdict--green")).toBeNull();
     expect(within(result).getByText(copy.decision.notCurrent)).toBeInTheDocument();
     // When it was decided is still shown.
     expect(
-      within(result).getByText(copy.decision.evaluatedAt(new Date("2026-11-23T10:00:00Z").toLocaleString())),
+      within(result).getByText(copy.answer.answeredBy(whenShort("2026-11-23T10:00:00Z"))),
     ).toBeInTheDocument();
   });
 
@@ -472,7 +473,7 @@ describe("check here", () => {
     mockFetch(...siteRoutes(answerWith({ ...redDecision, verdict: "green", reasons: [] })));
     renderApp("/sites/s1/check");
     const result = await checkSpace("Level 2 plant room", "Hot work");
-    await waitFor(() => expect(within(result).getByText(copy.verdict.green)).toBeInTheDocument());
+    await waitFor(() => expect(within(result).getByText(copy.phone.word.green)).toBeInTheDocument());
 
     // The device slept 10 minutes: the clock jumped, no timer ran. Grey as
     // soon as the page is back, before any timer.
@@ -480,9 +481,84 @@ describe("check here", () => {
     act(() => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
-    expect(within(result).getByText(copy.verdict.unknown)).toBeInTheDocument();
-    expect(within(result).queryByText(copy.verdict.green)).toBeNull();
-    expect(result.querySelector(".verdict--green")).toBeNull();
+    expect(within(result).getByText(copy.phone.word.unknown)).toBeInTheDocument();
+    expect(within(result).queryByText(copy.phone.word.green)).toBeNull();
+    expect(result.querySelector(".phone-verdict--green")).toBeNull();
+  });
+
+  it("phone_word_and_sentence", async () => {
+    mockFetch(...siteRoutes(answerWith(redDecision)));
+    renderApp("/sites/s1/check");
+    const result = await checkSpace("Level 2 plant room", "Hot work");
+    await waitFor(() => expect(within(result).getByText("No.")).toBeInTheDocument());
+    expect(within(result).getByText("Hot work is not allowed here right now.")).toBeInTheDocument();
+    expect(within(result).getByText(copy.phone.checking)).toBeInTheDocument();
+    expect(within(result).getByText("Level 2")).toBeInTheDocument();
+    expect(result.querySelector(".phone-verdict--red")).not.toBeNull();
+    // The first reason, in plain words.
+    expect(within(result).getAllByText(/Gas-line|gas-line|P-7/).length).toBeGreaterThan(0);
+  });
+
+  it("phone_sentence_for_green_and_conditional", async () => {
+    let decision: unknown = conditionalDecision;
+    mockFetch(
+      ...siteRoutes((req) =>
+        isCheck(req) ? recorded(req.body as Record<string, unknown>, decision) : undefined,
+      ),
+    );
+    renderApp("/sites/s1/check");
+    const result = await checkSpace("Level 2 plant room", "Hot work");
+    await waitFor(() =>
+      expect(within(result).getByText("Hot work is allowed here right now, with controls.")).toBeInTheDocument(),
+    );
+    expect(within(result).getByText("Yes, with controls.")).toBeInTheDocument();
+    decision = { ...redDecision, verdict: "green", reasons: [] };
+    fireEvent.click(screen.getByRole("button", { name: copy.check.again }));
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("region", { name: "Level 2 plant room" })).getByText(
+          "Hot work is allowed here right now.",
+        ),
+      ).toBeInTheDocument(),
+    );
+  });
+
+  it("grey_block_when_changed_since", async () => {
+    const stream = pushableStream();
+    mockFetch(stream.route, ...siteRoutes(answerWith(redDecision)));
+    renderApp("/sites/s1/check");
+    const result = await checkSpace("Level 2 plant room", "Hot work");
+    await waitFor(() => expect(within(result).getByText("No.")).toBeInTheDocument());
+    expect(result.querySelector(".phone-verdict--unknown")).toBeNull();
+
+    stream.push(event(12, "permit_transitioned"));
+    await waitFor(() => expect(within(result).getByText(copy.phone.notCurrent)).toBeInTheDocument());
+    expect(within(result).getByText(copy.check.changed)).toBeInTheDocument();
+    expect(result.querySelector(".phone-verdict--unknown")).not.toBeNull();
+    expect(result.querySelector(".phone-verdict--red")).toBeNull();
+    expect(within(result).queryByText("No.")).toBeNull();
+    expect(within(result).queryByText("Hot work is not allowed here right now.")).toBeNull();
+  });
+
+  it("why_details_list_every_reason", async () => {
+    const two = {
+      ...redDecision,
+      reasons: [
+        redDecision.reasons[0],
+        { code: "matrix:forbidden", source: "core/matrix", message: "Hot work is never allowed near flammables.", related: [] },
+      ],
+    };
+    mockFetch(...siteRoutes(answerWith(two)));
+    renderApp("/sites/s1/check");
+    const result = await checkSpace("Level 2 plant room", "Hot work");
+    const why = await within(result).findByText(copy.phone.why);
+    const details = why.closest("details");
+    expect(details).not.toBeNull();
+    const d = within(details as HTMLElement);
+    expect(d.getByText("Gas-line work is active in this space.")).toBeInTheDocument();
+    expect(d.getByText("Hot work is never allowed near flammables.")).toBeInTheDocument();
+    expect(d.getByText("core/gas-line")).toBeInTheDocument();
+    expect(d.getByText("core/matrix")).toBeInTheDocument();
   });
 
   it("check_does_not_load_three", () => {

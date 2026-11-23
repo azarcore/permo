@@ -5,12 +5,18 @@ import { Link, NavLink, Outlet, useParams } from "react-router";
 
 import { useAuth } from "../api/auth";
 import { userMessage } from "../api/client";
+import { usePermits } from "../api/queries";
 import { isSafetyManager, useSite, useSites } from "../api/sites";
 import { copy } from "../copy";
 import { LiveIndicator, NotLiveBanner } from "../live/LiveIndicator";
 import { LiveProvider } from "../live/LiveProvider";
 import { ErrorNotice } from "./ErrorNotice";
 import { paths } from "./paths";
+import { TabBar } from "./TabBar";
+import { PHONE, useMediaQuery } from "./useMediaQuery";
+
+/** Permit states that no longer count as open. */
+const ENDED: ReadonlySet<string> = new Set(["closed", "expired", "rejected", "cancelled"]);
 
 function AccountMenu() {
   const { actor, signOut } = useAuth();
@@ -43,9 +49,14 @@ function SiteFrame({ site }: { site: string }) {
   // The report's readers (the server re-checks; a 403 is shown).
   const showOverrides = isSafetyManager(siteQuery.data?.roles_of_caller);
   const manySites = (sites.data?.length ?? 0) > 1;
+  const phone = useMediaQuery(PHONE);
+  const permits = usePermits(site);
+  // Nothing while loading (or after a failed first load): never a guessed 0.
+  const openPermits =
+    permits.data === undefined ? null : permits.data.filter((p) => !ENDED.has(p.state)).length;
 
   return (
-    <div className="shell">
+    <div className={phone ? "shell shell--phone" : "shell"}>
       <a className="skip-link" href="#main">
         {copy.shell.skipToContent}
       </a>
@@ -56,21 +67,27 @@ function SiteFrame({ site }: { site: string }) {
             <span className="visually-hidden">{copy.shell.siteLabel}: </span>
             {site}
           </span>
-          {manySites && (
+          {manySites && !phone && (
             <Link className="small" to={paths.sites}>
               {copy.shell.allSites}
             </Link>
           )}
         </div>
-        <nav className="shell__nav" aria-label={copy.shell.nav}>
-          <NavLink to={paths.map(site)}>{copy.shell.map}</NavLink>
-          <NavLink to={paths.permits(site)}>{copy.shell.permits}</NavLink>
-          <NavLink to={paths.check(site)}>{copy.shell.check}</NavLink>
-          {showOverrides && <NavLink to={paths.overrides(site)}>{copy.shell.overrides}</NavLink>}
-        </nav>
+        {!phone && (
+          <nav className="shell__nav" aria-label={copy.shell.nav}>
+            <NavLink to={paths.map(site)}>{copy.shell.map}</NavLink>
+            <NavLink to={paths.permits(site)}>
+              {copy.shell.permits}
+              {openPermits !== null && " "}
+              {openPermits !== null && <span className="count">{openPermits}</span>}
+            </NavLink>
+            <NavLink to={paths.check(site)}>{copy.shell.check}</NavLink>
+            {showOverrides && <NavLink to={paths.overrides(site)}>{copy.shell.overrides}</NavLink>}
+          </nav>
+        )}
         <div className="shell__tools">
           <LiveIndicator />
-          <AccountMenu />
+          {!phone && <AccountMenu />}
         </div>
       </header>
       <main id="main" className="shell__main" tabIndex={-1}>
@@ -94,6 +111,7 @@ function SiteFrame({ site }: { site: string }) {
         )}
         {siteQuery.data !== undefined && <Outlet />}
       </main>
+      {phone && <TabBar site={site} openPermits={openPermits} />}
     </div>
   );
 }

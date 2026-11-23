@@ -70,3 +70,8 @@ export function waitingOn(p: PermitView, callerRoles: readonly string[], catalog
   }
   return { kind: "nothing" };
 }
+
+/** States after which a permit is over and no longer blocks anything. Expired
+ * and awaiting-close permits still block until closed, so they are not here.
+ * One set for the permit list, the map and the Permits count. */
+export const ENDED_STATES: ReadonlySet<string> = new Set(["closed", "rejected", "cancelled"]);

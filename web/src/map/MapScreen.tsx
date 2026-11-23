@@ -22,6 +22,7 @@ import {
 import { isSafetyManager, useSite } from "../api/sites";
 import { paths } from "../app/paths";
 import { PHONE, useMediaQuery } from "../app/useMediaQuery";
+import { ENDED_STATES } from "../permits/lifecycle";
 import { copy } from "../copy";
 import { useShownCurrent } from "../live/LiveProvider";
 import type { PhraseContext } from "../outcome/phrases";
@@ -32,12 +33,6 @@ import { groupByLevel, levelOf, SpaceList } from "./SpaceList";
 import { readStoredView, ViewSwitch, type MapView } from "./ViewSwitch";
 
 const Scene3D = lazy(() => import("./Scene3D"));
-
-/**
- * Permit states whose volume no longer counts (not drawn). Expired and
- * awaiting-close permits still block until closed, so they are drawn.
- */
-const ENDED_STATES: ReadonlySet<string> = new Set(["closed", "rejected", "cancelled"]);
 
 const ALL_LEVELS = "";
 

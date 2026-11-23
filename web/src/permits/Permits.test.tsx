@@ -196,7 +196,7 @@ describe("permits", () => {
     expect(new Set(labels).size).toBe(PERMIT_STATES.length);
   });
 
-  it("list_shows_permits_with_state_and_holder_name", async () => {
+  it("list_shows_permits_as_rows_with_title_and_state", async () => {
     current = permitView({ state: "approved_blocked" });
     mockFetch(...siteRoutes());
     renderApp("/sites/s1/permits");

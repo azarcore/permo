@@ -91,7 +91,7 @@ describe("shell", () => {
     expect(await within(nav).findByRole("link", { name: "Permits 3" })).toBeInTheDocument();
   });
 
-  it("permits_count_ignores_expired_rejected_cancelled", async () => {
+  it("permits_count_counts_expired_ignores_rejected_cancelled", async () => {
     phone(false);
     mockFetch(
       ...routes([
@@ -103,7 +103,7 @@ describe("shell", () => {
     );
     renderApp("/sites/s1/me");
     const nav = await screen.findByRole("navigation", { name: copy.shell.nav });
-    expect(await within(nav).findByRole("link", { name: "Permits 1" })).toBeInTheDocument();
+    expect(await within(nav).findByRole("link", { name: "Permits 2" })).toBeInTheDocument();
   });
 
   it("permits_count_hidden_while_loading", async () => {

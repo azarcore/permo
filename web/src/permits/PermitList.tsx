@@ -13,10 +13,8 @@ import { roomsOverlapping } from "../map/plan";
 import { copy, localName, stateName } from "../copy";
 import { CreatePermit } from "./CreatePermit";
 import { whenShort } from "./format";
-import { lifecycle, permitTitle } from "./lifecycle";
+import { ENDED_STATES, lifecycle, permitTitle } from "./lifecycle";
 
-/** States after which a permit is over (it no longer blocks anything). */
-const CLOSED_STATES: ReadonlySet<string> = new Set(["closed", "rejected", "cancelled"]);
 
 type Group = "open" | "closed" | "all";
 const GROUPS: readonly Group[] = ["open", "closed", "all"];
@@ -37,10 +35,10 @@ export function PermitList() {
   const spaces = model.data?.spaces ?? [];
 
   const shown = (permits.data ?? [])
-    .filter((p) => (group === "all" ? true : (group === "closed") === CLOSED_STATES.has(p.state)))
+    .filter((p) => (group === "all" ? true : (group === "closed") === ENDED_STATES.has(p.state)))
     // Open permits first; the server's order within each group.
     .map((p, i) => ({ p, i }))
-    .sort((a, b) => Number(CLOSED_STATES.has(a.p.state)) - Number(CLOSED_STATES.has(b.p.state)) || a.i - b.i)
+    .sort((a, b) => Number(ENDED_STATES.has(a.p.state)) - Number(ENDED_STATES.has(b.p.state)) || a.i - b.i)
     .map(({ p }) => p);
 
   return (

@@ -1,8 +1,8 @@
 // An actor as people know them: the member's display name from
 // `/members` (names come from the store, never from events), else the
 // neutral word "Someone" (never a raw id). Nothing is shown while the
-// member list is still loading, so the fallback never flashes. The full id
-// is available as a tooltip.
+// member list is still loading, so the fallback never flashes. The raw id is
+// never shown, not even as a tooltip.
 
 import { useParams } from "react-router";
 
@@ -19,5 +19,5 @@ export function ActorName({ id }: { id: string }) {
   const { site = "" } = useParams();
   const members = useMembers(site);
   if (members.isPending) return null;
-  return <span title={id}>{actorLabel(members.data, id)}</span>;
+  return <span>{actorLabel(members.data, id)}</span>;
 }

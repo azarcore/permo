@@ -7,6 +7,7 @@ import { useAuth } from "../api/auth";
 import { userMessage } from "../api/client";
 import { usePermits } from "../api/queries";
 import { isSafetyManager, useSite, useSites } from "../api/sites";
+import { ENDED_STATES } from "../permits/lifecycle";
 import { copy } from "../copy";
 import { LiveIndicator, NotLiveBanner } from "../live/LiveIndicator";
 import { LiveProvider } from "../live/LiveProvider";
@@ -15,8 +16,6 @@ import { paths } from "./paths";
 import { TabBar } from "./TabBar";
 import { PHONE, useMediaQuery } from "./useMediaQuery";
 
-/** Permit states that no longer count as open. */
-const ENDED: ReadonlySet<string> = new Set(["closed", "expired", "rejected", "cancelled"]);
 
 function AccountMenu() {
   const { actor, signOut } = useAuth();
@@ -53,7 +52,7 @@ function SiteFrame({ site }: { site: string }) {
   const permits = usePermits(site);
   // Nothing while loading (or after a failed first load): never a guessed 0.
   const openPermits =
-    permits.data === undefined ? null : permits.data.filter((p) => !ENDED.has(p.state)).length;
+    permits.data === undefined ? null : permits.data.filter((p) => !ENDED_STATES.has(p.state)).length;
 
   return (
     <div className={phone ? "shell shell--phone" : "shell"}>

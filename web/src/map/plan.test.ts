@@ -101,9 +101,29 @@ describe("overlaps", () => {
 
   it("rooms_overlapping_permit_volume", () => {
     const ids = (v: Shape) => roomsOverlapping(v, spaces).map((s) => s.id);
-    expect(ids(box(25, 10, 5, 26, 11, 6))).toEqual(["L2-office"]);
-    expect(ids(box(5, 5, 5, 21, 6, 6))).toEqual(["L2-plant", "L2-office"]);
+    // The office holds the desk area, so it is a container, not a room.
+    expect(ids(box(25, 3, 5, 26, 4, 6))).toEqual(["L2-desk"]);
+    expect(ids(box(25, 10, 5, 26, 11, 6))).toEqual([]);
+    expect(ids(box(5, 5, 5, 21, 6, 6))).toEqual(["L2-plant"]);
     expect(ids(box(100, 100, 100, 101, 101, 101))).toEqual([]);
+  });
+
+  it("rooms_overlapping_ignores_touching_faces", () => {
+    const rooms: SpaceView[] = [
+      { id: "L1-plant", name: "Level 1 plant room", parent: null, level: false, tags: [], shape: box(0, 0, 0, 10, 10, 4) },
+      { id: "L2-plant", name: "Level 2 plant room", parent: null, level: false, tags: [], shape: box(0, 0, 4, 10, 10, 8) },
+    ] as SpaceView[];
+    expect(roomsOverlapping(box(2, 2, 4, 5, 5, 8), rooms).map((s) => s.id)).toEqual(["L2-plant"]);
+    // A flat volume is counted where the closed box holds it.
+    expect(roomsOverlapping(box(2, 2, 4, 5, 5, 4), rooms).map((s) => s.id)).toEqual(["L1-plant", "L2-plant"]);
+  });
+
+  it("rooms_overlapping_skips_containers", () => {
+    const rooms: SpaceView[] = [
+      { id: "B", name: "Building", parent: null, level: false, tags: [], shape: box(0, 0, 0, 60, 30, 8) },
+      { id: "R", name: "Room", parent: "B", level: false, tags: [], shape: box(0, 0, 0, 10, 10, 4) },
+    ] as SpaceView[];
+    expect(roomsOverlapping(box(2, 2, 1, 5, 5, 3), rooms).map((s) => s.id)).toEqual(["R"]);
   });
 });
 

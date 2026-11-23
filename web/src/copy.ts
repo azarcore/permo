@@ -383,7 +383,7 @@ export const copy = {
     requestedBy: (name: string) => `Requested by ${name}`,
     progress: "Progress",
     steps: { requested: "Requested", approved: "Approved", active: "Active", closed: "Closed" },
-    stepState: { done: "done", current: "next", todo: "not yet" },
+    stepState: { done: "done", current: "now", todo: "not yet" },
     marks: {
       blocked: "blocked",
       overridden: "overridden",

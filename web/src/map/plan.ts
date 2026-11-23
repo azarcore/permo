@@ -159,12 +159,28 @@ export function overlaps(a: Bounds3, b: Bounds3): boolean {
   return [0, 1, 2].every((i) => (a.min[i] ?? 0) <= (b.max[i] ?? 0) && (b.min[i] ?? 0) <= (a.max[i] ?? 0));
 }
 
-/** Non-level spaces whose box meets `volume`'s box: level order, then model order. */
+/**
+ * Positive-volume overlap: open intervals on every axis, so touching faces
+ * don't count; on an axis where either box is flat, the closed intervals.
+ */
+function overlapsInside(a: Bounds3, b: Bounds3): boolean {
+  return [0, 1, 2].every((i) => {
+    const [a0, a1, b0, b1] = [a.min[i] ?? 0, a.max[i] ?? 0, b.min[i] ?? 0, b.max[i] ?? 0];
+    return a0 === a1 || b0 === b1 ? a0 <= b1 && b0 <= a1 : a0 < b1 && b0 < a1;
+  });
+}
+
+/**
+ * Rooms `volume` overlaps with positive volume (touching faces don't count):
+ * level order, then model order. Levels and containers (spaces that hold
+ * another space) are not rooms.
+ */
 export function roomsOverlapping(volume: Shape, spaces: readonly SpaceView[]): SpaceView[] {
   const box = bounds3(volume);
+  const parents = new Set(spaces.map((s) => s.parent).filter((p): p is string => p !== null && p !== undefined));
   return groupByLevel(spaces)
     .flatMap((g) => g.spaces)
-    .filter((s) => !s.level && overlaps(box, bounds3(s.shape)));
+    .filter((s) => !s.level && !parents.has(s.id) && overlapsInside(box, bounds3(s.shape)));
 }
 
 /**

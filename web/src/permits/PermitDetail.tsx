@@ -145,7 +145,7 @@ function StepBar({ state }: { state: string }) {
     <>
       <ol className="steps" aria-label={copy.permits.progress}>
         {STEPS.map((name, i) => {
-          const status = i <= at ? "done" : i === at + 1 && at >= 0 ? "current" : "todo";
+          const status = i < at ? "done" : i === at ? "current" : "todo";
           const text = `${copy.permits.steps[name]}${name === step && mark !== null ? `: ${copy.permits.marks[mark]}` : ""}`;
           return (
             <li

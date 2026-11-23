@@ -240,10 +240,9 @@ describe("permits", () => {
     expect(screen.getByText("HOT-1")).toBeInTheDocument();
     expect(await screen.findByText("Requested by Alice")).toBeInTheDocument();
     const steps = within(screen.getByRole("list", { name: "Progress" })).getAllByRole("listitem");
-    expect(steps.map((li) => li.getAttribute("data-step-state"))).toEqual(["done", "current", "todo", "todo"]);
-    const approved = within(steps[1] as HTMLElement).getByText("Approved").closest("li");
-    expect(approved).toHaveAttribute("aria-current", "step");
-    expect(steps[0]).not.toHaveAttribute("aria-current");
+    expect(steps.map((li) => li.getAttribute("data-step-state"))).toEqual(["current", "todo", "todo", "todo"]);
+    expect(steps[0]).toHaveAttribute("aria-current", "step");
+    expect(steps[1]).not.toHaveAttribute("aria-current");
     expect(within(steps[0] as HTMLElement).getByText("Requested")).toBeInTheDocument();
   });
 
@@ -253,7 +252,7 @@ describe("permits", () => {
     await openDetail();
     const steps = within(await screen.findByRole("list", { name: "Progress" })).getAllByRole("listitem");
     expect(within(steps[1] as HTMLElement).getByText("Approved: blocked")).toBeInTheDocument();
-    expect(steps.map((li) => li.getAttribute("data-step-state"))).toEqual(["done", "done", "current", "todo"]);
+    expect(steps.map((li) => li.getAttribute("data-step-state"))).toEqual(["done", "current", "todo", "todo"]);
   });
 
   it("where_overlaps_and_exact_volume", async () => {

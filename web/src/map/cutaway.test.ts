@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Shape } from "../api/events";
 import {
   cutawayLayout,
+  levelGap,
   explodedOffsets,
   footprint,
   LEVEL_GAP_M,
@@ -13,9 +14,16 @@ import { bounds3, planSheets } from "./plan";
 import { box, spaces } from "./planFixture";
 
 describe("explodedOffsets", () => {
+  // The fixture with its levels shrunk to a 10 m square: the gap stays at the minimum.
+  const small = spaces.map((s) =>
+    s.level ? { ...s, shape: { ...s.shape, max: { ...(s.shape as { max: object }).max, x: 10, y: 10 } } } : s,
+  ) as typeof spaces;
+
   it("offsets_stack_from_bottom", () => {
     expect(LEVEL_GAP_M).toBe(3);
-    const offsets = explodedOffsets(planSheets(spaces));
+    const sheets = planSheets(small);
+    expect(levelGap(sheets)).toBe(3);
+    const offsets = explodedOffsets(sheets);
     expect(offsets.get("L1")).toBe(0);
     expect(offsets.get("L2")).toBe(3);
     expect(offsets.get("L3")).toBe(6);
@@ -25,6 +33,17 @@ describe("explodedOffsets", () => {
     expect(offsets.get("L2-desk")).toBe(3);
     expect(offsets.get("L3-roof")).toBe(6);
     expect(offsets.get("L3-riser")).toBe(6);
+  });
+
+  it("gap_scales_with_footprint", () => {
+    // 60 x 30 m levels: 0.3 x 60 = 18 m.
+    const sheets = planSheets(spaces);
+    expect(levelGap(sheets)).toBe(18);
+    const offsets = explodedOffsets(sheets);
+    expect([offsets.get("L1"), offsets.get("L2"), offsets.get("L3")]).toEqual([0, 18, 36]);
+    expect(offsets.get("L2-office")).toBe(18);
+    // No levels: the minimum.
+    expect(levelGap(planSheets(spaces.filter((s) => !s.level && s.parent === null)))).toBe(3);
   });
 
   it("offsets_do_not_depend_on_sheet_order", () => {
@@ -45,11 +64,11 @@ describe("offsetForVolume", () => {
 
   it("permit_offset_follows_its_level", () => {
     // Inside L2 (z 4..8).
-    expect(offsetForVolume(box(1, 1, 5, 3, 3, 7), sheets, offsets)).toBe(3);
+    expect(offsetForVolume(box(1, 1, 5, 3, 3, 7), sheets, offsets)).toBe(18);
     // Across L2 and L3: the lowest.
-    expect(offsetForVolume(box(1, 1, 6, 3, 3, 10), sheets, offsets)).toBe(3);
+    expect(offsetForVolume(box(1, 1, 6, 3, 3, 10), sheets, offsets)).toBe(18);
     // Touching L2's ceiling only is L3 (open-interval overlap, as the plans).
-    expect(offsetForVolume(box(1, 1, 8, 3, 3, 9), sheets, offsets)).toBe(6);
+    expect(offsetForVolume(box(1, 1, 8, 3, 3, 9), sheets, offsets)).toBe(36);
     // On no level.
     expect(offsetForVolume(box(1, 1, 20, 3, 3, 22), sheets, offsets)).toBe(0);
   });
@@ -87,14 +106,14 @@ describe("cutawayLayout", () => {
     const layout = cutawayLayout(withBuilding, null);
     const slab = (id: string) => layout.slabs.find((s) => s.id === id);
     expect(slab("L1")?.dz).toBe(0);
-    expect(slab("L2")?.dz).toBe(3);
-    expect(slab("L3")?.dz).toBe(6);
+    expect(slab("L2")?.dz).toBe(18);
+    expect(slab("L3")?.dz).toBe(36);
     // The slab sits under the level's floor, 0.15 m thick.
     expect(bounds3(slab("L2")?.shape ?? box(0, 0, 0, 0, 0, 0))).toEqual({ min: [0, 0, 3.85], max: [60, 30, 4] });
     const room = (id: string) => layout.rooms.find((r) => r.space.id === id);
     expect(room("L1-plant")?.dz).toBe(0);
-    expect(room("L2-plant")?.dz).toBe(3);
-    expect(room("L3-roof")?.dz).toBe(6);
+    expect(room("L2-plant")?.dz).toBe(18);
+    expect(room("L3-roof")?.dz).toBe(36);
     expect(room("yard")?.dz).toBe(0);
   });
 
@@ -115,10 +134,10 @@ describe("cutawayLayout", () => {
     expect(l2?.datum).toBe("+4.00 m");
     // The four plan corners of the level, at its lifted floor height.
     expect(l2?.corners).toEqual([
-      [0, 0, 7],
-      [60, 0, 7],
-      [60, 30, 7],
-      [0, 30, 7],
+      [0, 0, 22],
+      [60, 0, 22],
+      [60, 30, 22],
+      [0, 30, 22],
     ]);
     const heights = layout.slabs.map((s) => s.corners[0]?.[2]);
     expect(new Set(heights).size).toBe(3);

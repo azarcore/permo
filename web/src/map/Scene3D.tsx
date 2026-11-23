@@ -1,7 +1,7 @@
 // The 3D view, as a cutaway model (lazily loaded: with shapes.ts, the only
-// module that pulls in three.js and react-three-fiber). Each level is a
-// slab, pulled apart from the next by LEVEL_GAP_M; rooms are solid volumes
-// in their verdict's fill, pattern and edge style (colour is never the only
+// module that pulls in three.js and react-three-fiber). Each level is an
+// opaque slab, pulled apart from the next by levelGap (which scales with the
+// building); rooms are solid volumes in their verdict's fill, pattern and edge style (colour is never the only
 // signal; a room with no current verdict is grey "not current"); work under
 // a permit is a dark block and closed areas have dashed edges.
 // No workers, fonts or network assets (strict CSP): level names and datums
@@ -321,7 +321,7 @@ function Slab({
     <group>
       {geoms.map((g, i) => (
         <mesh key={i} geometry={g} onClick={onClick}>
-          <meshLambertMaterial color={palette.sheet} transparent opacity={0.8} depthWrite={false} />
+          <meshLambertMaterial color={palette.sheet} />
         </mesh>
       ))}
       {edges.map((e, i) => (

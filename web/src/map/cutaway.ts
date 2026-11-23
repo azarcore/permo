@@ -6,8 +6,10 @@ import type { Shape } from "../api/events";
 import type { SpaceView } from "../api/queries";
 import { bounds3, datumLabel, planSheets, zOnSheet, type PlanSheet } from "./plan";
 
-/** Extra air between exploded levels. */
+/** The least extra air between exploded levels. */
 export const LEVEL_GAP_M = 3;
+/** The gap as a share of the building's larger plan side, so it shows at any size. */
+export const LEVEL_GAP_SHARE = 0.3;
 
 /** The level sheets, lowest first. */
 function levelsUp(sheets: readonly PlanSheet[]): PlanSheet[] {
@@ -15,16 +17,31 @@ function levelsUp(sheets: readonly PlanSheet[]): PlanSheet[] {
 }
 
 /**
+ * The air between exploded levels: max(LEVEL_GAP_M, LEVEL_GAP_SHARE × the
+ * larger plan side of the largest level). LEVEL_GAP_M when there are no levels.
+ */
+export function levelGap(sheets: readonly PlanSheet[]): number {
+  let side = 0;
+  for (const s of sheets) {
+    if (s.level === null) continue;
+    const b = bounds3(s.level.shape);
+    side = Math.max(side, b.max[0] - b.min[0], b.max[1] - b.min[1]);
+  }
+  return Math.max(LEVEL_GAP_M, LEVEL_GAP_SHARE * side);
+}
+
+/**
  * Space id → added z (m). The n-th level from the bottom (0-based), its
- * rooms included, adds n × LEVEL_GAP_M; spaces on no level add 0.
+ * rooms included, adds n × levelGap(sheets); spaces on no level add 0.
  */
 export function explodedOffsets(sheets: readonly PlanSheet[]): Map<string, number> {
   const out = new Map<string, number>();
   for (const sheet of sheets) {
     if (sheet.level === null) for (const r of sheet.rooms) out.set(r.space.id, 0);
   }
+  const gap = levelGap(sheets);
   levelsUp(sheets).forEach((sheet, n) => {
-    const dz = n * LEVEL_GAP_M;
+    const dz = n * gap;
     if (sheet.level !== null) out.set(sheet.level.id, dz);
     for (const r of sheet.rooms) out.set(r.space.id, dz);
   });

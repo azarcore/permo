@@ -404,6 +404,55 @@ describe("permits", () => {
     expect(within(steps[1] as HTMLElement).getByText("Approved: skipped (override)")).toBeInTheDocument();
   });
 
+  it("expired_from_approved_shows_active_by_history", async () => {
+    // The clock expired an approved permit that was never issued: Active is not done.
+    current = permitView({ state: "expired", approved: true });
+    mockFetch(...siteRoutes());
+    const { unmount } = renderApp("/sites/s1/permits/HOT-1");
+    const history = await screen.findByRole("region", { name: "History" });
+    // The history has loaded (and records no run).
+    await within(history).findByText("No events yet.");
+    const steps = within(await screen.findByRole("list", { name: "Progress" })).getAllByRole("listitem");
+    expect(steps.map((li) => li.getAttribute("data-step-state"))).toEqual(["done", "done", "todo", "current"]);
+    unmount();
+
+    // Its history records an issue that left it active: Active is done.
+    const log = [
+      {
+        seq: 2,
+        kind: "permit_transitioned",
+        recorded_at: "2026-11-23T09:02:00Z",
+        hash: "h",
+        event: {
+          kind: "permit_transitioned",
+          now: "2026-11-23T09:02:00Z",
+          by: "u-bob",
+          permit: "HOT-1",
+          transition: { name: "issue" },
+          outcome: { result: "state", state: "active" },
+          decision: null,
+          rechecks: [],
+          signature: null,
+        },
+      },
+    ];
+    mockFetch((req) => (req.url.startsWith("/api/sites/s1/events?") ? json(200, log) : undefined), ...siteRoutes());
+    renderApp("/sites/s1/permits/HOT-1");
+    await waitFor(() => {
+      const items = within(screen.getByRole("list", { name: "Progress" })).getAllByRole("listitem");
+      expect(items.map((li) => li.getAttribute("data-step-state"))).toEqual(["done", "done", "done", "current"]);
+    });
+  });
+
+  it("waiting_line_counts_a_control_to_confirm", async () => {
+    current = permitView({ state: "approved", approved: true, can_confirm: ["fire-watch"] });
+    mockFetch(...siteRoutes());
+    await openDetail();
+    const waiting = await screen.findByRole("region", { name: "Waiting on" });
+    expect(await within(waiting).findByText("You, as requester")).toBeInTheDocument();
+    expect(within(waiting).queryByText("Nothing for you to do on this permit")).toBeNull();
+  });
+
   it("rejected_unapproved_says_not_approved", async () => {
     current = permitView({ state: "rejected", approved: false });
     mockFetch(...siteRoutes());

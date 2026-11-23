@@ -74,12 +74,15 @@ function eventsPage(site: string, from: number, limit: number, signal?: AbortSig
   });
 }
 
-export function History({ site, permit }: { site: string; permit: string }) {
+/**
+ * This permit's events read from the site log (one cache entry per permit;
+ * the History card and the step bar both observe it).
+ */
+export function usePermitHistory(site: string, permit: string) {
   const queryClient = useQueryClient();
   const siteQuery = useSite(site);
   const headSeq = siteQuery.data?.seq;
   const key = keys.permitHistory(site, permit);
-  const [older, setOlder] = useState<{ loading: boolean; error: unknown }>({ loading: false, error: null });
 
   /** Merges progress into the cached history (unless this read was cancelled). */
   const save = (progress: HistoryData, signal?: AbortSignal) => {
@@ -109,6 +112,13 @@ export function History({ site, permit }: { site: string; permit: string }) {
       return merge(queryClient.getQueryData<HistoryData>(key), progress);
     },
   });
+  return { history, siteQuery, key, save };
+}
+
+export function History({ site, permit }: { site: string; permit: string }) {
+  const queryClient = useQueryClient();
+  const { history, siteQuery, key, save } = usePermitHistory(site, permit);
+  const [older, setOlder] = useState<{ loading: boolean; error: unknown }>({ loading: false, error: null });
 
   async function showOlder() {
     const data = queryClient.getQueryData<HistoryData>(key);

@@ -25,7 +25,7 @@ Success: the owner looks at the rebuilt map and says it looks right, before the 
    - the Areas screen.
 3. Fix the open review finding first. The step bar must never mark a step done that the permit didn't pass:
    - Approved is done only when `approved === true`.
-   - Active is done only for states reached through Active: `expired`, `awaiting_close`, `closed`.
+   - Active is done for a state on the Closed step (`closed`, `expired`, `rejected`, `cancelled`) only when the permit is known to have been active: a recorded outcome in its history left it `active`, `active_overridden`, `suspended`, `suspended_system` or `awaiting_close`, or it is unapproved and closed or expired (the server only gets it there by an override). The server's clock also expires approved permits that were never issued, and an expired permit can be closed, so `expired` or `closed` alone is not proof. `awaiting_close` is still on the Active step.
    - `rejected` and `cancelled` mark only the steps they reached.
 4. Owner checkpoint: after the frame and the map screen are converted, stop and show the owner before converting the rest.
 
@@ -54,7 +54,7 @@ The owner shared a reference screenshot: a SaaS work tool with a left sidebar, a
      - search sits behind an icon.
 3. **Page header** on every screen: title, one-line subtitle, and the actions on the right (e.g. "New permit").
 4. **Overview** is the new site home (`/sites/:site` opens it):
-   - Number cards: Open permits, Waiting on you (permits whose `allowed_transitions` is non-empty), Active overrides (permits with an override in effect), and Closed areas (rows of `/areas` whose window covers now).
+   - Number cards: Open permits, Waiting on you (permits whose `allowed_transitions` or `can_confirm` is non-empty: a control to confirm waits on you too; one predicate, shared with the permit's "Waiting on" line), Active overrides (permits with an override in effect), and Closed areas (rows of `/areas` whose window covers now).
    - Below the cards: a "Waiting on you" list (permit rows linking to the permit) and an "Active overrides" list with countdowns.
    - These counts are display counts of server data, not verdicts.
 5. **Permits** is three columns at `/permits` and `/permits/:id`:

@@ -42,8 +42,18 @@ import { ActorName, actorLabel } from "../people/ActorName";
 import { Verdict, shownVerdict } from "../verdict/Verdict";
 import { DayBar } from "./DayBar";
 import { whenShort } from "./format";
-import { History } from "./History";
-import { lifecycle, permitTitle, skippedByOverride, STEPS, stepStatuses, waitingOn, type StepStatus } from "./lifecycle";
+import { History, usePermitHistory } from "./History";
+import {
+  isWaitingOnCaller,
+  lifecycle,
+  permitTitle,
+  reachedActive,
+  skippedByOverride,
+  STEPS,
+  stepStatuses,
+  waitingOn,
+  type StepStatus,
+} from "./lifecycle";
 import { PermitActions } from "./PermitActions";
 import { PermitTitleLevel, SectionCard, usePermitHeading } from "./section";
 import { describeVolume } from "./VolumePicker";
@@ -75,6 +85,11 @@ function Permit({ site, id, phone }: { site: string; id: string; phone: boolean 
   const siteQuery = useSite(site);
   const Title = usePermitHeading(0);
   const p = permit.data;
+  // The step bar's Active step: done on the Closed step only when the permit
+  // is known to have run (its recorded outcomes, the same read as History).
+  const { history } = usePermitHistory(site, id);
+  const events = history.data?.rows.map((r) => r.event) ?? [];
+  const ran = p !== undefined && reachedActive(p.state, p.approved, events, p.id);
   const spaces = model.data?.spaces ?? [];
   const rooms = p === undefined ? [] : roomsOverlapping(p.volume, spaces);
   const workTypeName =
@@ -115,7 +130,7 @@ function Permit({ site, id, phone }: { site: string; id: string; phone: boolean 
           {permit.isError && p !== undefined && (
             <p className="rounded-lg border bg-muted px-3 py-2 text-sm">{copy.permits.outOfDate}</p>
           )}
-          {p !== undefined && <StepBar state={p.state} approved={p.approved} />}
+          {p !== undefined && <StepBar state={p.state} approved={p.approved} ran={ran} />}
         </Card>
 
         {p !== undefined && (
@@ -175,9 +190,9 @@ const STEP_LINE: Record<StepStatus, string> = {
   skipped: "bg-border",
 };
 
-function StepBar({ state, approved }: { state: string; approved: boolean }) {
+function StepBar({ state, approved, ran }: { state: string; approved: boolean; ran: boolean }) {
   const { step, mark } = lifecycle(state);
-  const statuses = stepStatuses(state, approved);
+  const statuses = stepStatuses(state, approved, ran);
   return (
     <>
       <ol className="grid grid-cols-4 gap-2" aria-label={copy.permits.progress}>
@@ -187,7 +202,7 @@ function StepBar({ state, approved }: { state: string; approved: boolean }) {
           const marked = name === step && mark !== null;
           const text = `${copy.permits.steps[name]}${
             skipped
-              ? `: ${skippedByOverride(state) ? copy.permits.skippedMark : copy.permits.notApprovedMark}`
+              ? `: ${skippedByOverride(state, ran) ? copy.permits.skippedMark : copy.permits.notApprovedMark}`
               : marked
                 ? `: ${copy.permits.marks[mark]}`
                 : ""
@@ -294,7 +309,7 @@ function WaitingLine({
 }) {
   const w =
     catalog === undefined
-      ? p.allowed_transitions.length > 0 || p.can_confirm.length > 0
+      ? isWaitingOnCaller(p)
         ? ({ kind: "you", roles: [...callerRoles] } as const)
         : ({ kind: "nothing" } as const)
       : waitingOn(p, callerRoles, catalog);

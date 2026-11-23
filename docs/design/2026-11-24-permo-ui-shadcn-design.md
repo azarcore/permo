@@ -14,7 +14,7 @@ Success: the owner looks at the rebuilt map and says it looks right, before the 
    - Components: Button, Card, Badge, Tabs, ToggleGroup, Select, Popover, Dialog, Sheet, Table, Tooltip, Separator, Input, Label, RadioGroup, Checkbox, Collapsible.
    - Look: the neutral base colour, the "new-york" style and the default radius.
    - Font: Inter, replacing Archivo.
-   - Indigo goes. shadcn's near-black `primary` becomes the action colour.
+   - Indigo goes. The action colour is blue `#2563EB` (see §2a).
 2. Keep the screens, flows and wording approved in the 2026-11-23 design:
    - the "Can I do … ?" question bar;
    - plan sheets with a Plans|3D switch;
@@ -29,10 +29,52 @@ Success: the owner looks at the rebuilt map and says it looks right, before the 
    - `rejected` and `cancelled` mark only the steps they reached.
 4. Owner checkpoint: after the frame and the map screen are converted, stop and show the owner before converting the rest.
 
+## 2a. Layout from the owner's reference (2026-11-24)
+
+The owner shared a reference screenshot: a SaaS work tool with a left sidebar, a top bar, page headers with actions, number cards, and a three-column queue / detail / context area. They asked for that "or even better". They chose a **blue** accent: amber is out, because in Permo amber means "allowed with controls".
+
+1. **Accent.**
+   - `--primary` is `#2563EB` with white text, and `--ring` is the same blue.
+   - Blue is the brand and action colour: buttons, the active navigation item, links and focus.
+   - The brand mark is a blue rounded square with "P".
+   - Blue is never used for a verdict.
+2. **App shell** (every site screen):
+   - **Left sidebar, 240 px:**
+     - Top: the brand mark, "Permo", and the site name with a "Switch site" link when there is more than one site.
+     - A "Workspace" section with lucide icons: Overview, Map, Permits (with the open count), Check here, and Overrides and Areas for safety managers only.
+     - The active item has a soft blue background and blue text.
+   - **Top bar:**
+     - a breadcrumb (site / section / item, e.g. "demo / Permits / GAS-1");
+     - a search box, "Find a permit or room", that filters the loaded permits and spaces and opens the chosen one;
+     - the live status pill;
+     - an avatar with initials that opens a menu with the user's name, roles and Sign out.
+   - **Under 768 px:**
+     - the sidebar becomes a Sheet opened from a menu button in the top bar;
+     - the bottom tab bar stays (Map, Check here, Permits, Me);
+     - search sits behind an icon.
+3. **Page header** on every screen: title, one-line subtitle, and the actions on the right (e.g. "New permit").
+4. **Overview** is the new site home (`/sites/:site` opens it):
+   - Number cards: Open permits, Waiting on you (permits whose `allowed_transitions` is non-empty), Active overrides (permits with an override in effect), and Closed areas (rows of `/areas` whose window covers now).
+   - Below the cards: a "Waiting on you" list (permit rows linking to the permit) and an "Active overrides" list with countdowns.
+   - These counts are display counts of server data, not verdicts.
+5. **Permits** is three columns at `/permits` and `/permits/:id`:
+   - Left: the queue, with Open, Closed and All tabs; each row shows id, title and state, and the selected row is highlighted.
+   - Middle: the permit tag, step bar, where and when, controls and history.
+   - Right: the context column, holding "Waiting on" with the actions, "Right now in this room", the override block and countdown, and the pending handover.
+   - With nothing selected, the middle shows "Pick a permit".
+   - On a phone: the list, then the permit as its own page.
+6. **Map** is three columns:
+   - the page header is the "Can I do … ?" question with the Plans|3D switch and level filter as header actions;
+   - left: the space list;
+   - middle: plans or 3D;
+   - right: the answer panel.
+   - On a phone, a single column, as today.
+7. Everything else (check here, dialogs, sign in, site picker, areas, overrides report) uses the same shell, page header and Cards.
+
 ## 3. Non-goals
 
 - No change to data, live updates, signing, permissions or any server code.
-- No new screens or features, and no dark mode.
+- No new features beyond the Overview page and the search box from §2a, and no dark mode.
 
 ## 4. Anti-goals (unchanged)
 

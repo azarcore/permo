@@ -106,7 +106,7 @@ The owner found the merged result too generic ("looks like an example Bootstrap 
 4. **Overview.**
    - **Hero band** with a soft gradient (`#EEF4FF → #F5F0FF → #FFF6EE`, 120°, radius 20):
      - the date;
-     - a one-sentence headline built from server data, for example "Two permits are waiting for your approval." or "Nothing is waiting on you.";
+     - a one-sentence headline built from server data, for example "Two permits are waiting on you." or "Nothing is waiting on you.";
      - a one-sentence summary of the map for the site's default work type, for example "Right now, hot work is allowed in 1 of 5 spaces." It counts the server's green and conditional verdicts and says "The map is not current." when the data isn't current;
      - the buttons "Review permits" (primary) and "Open the map".
    - **Mini-map.** On the right of the hero, a card holding an isometric SVG of the levels, pulled apart. It is drawn from `planSheets` with rooms in verdict fills and permits in blue, follows the same greying rules as the map, and opens the map when clicked. It is not three.js; it is plain SVG in the main bundle.

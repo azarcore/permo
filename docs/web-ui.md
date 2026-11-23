@@ -21,10 +21,14 @@ breadcrumb (site / section / item), the search ("Find a permit or room"), the
 live status and the account avatar (who is signed in, roles, sign out). The
 sign-in page and the site picker are outside the shell.
 
-- **Overview** (`/sites/<site>`, the home of a site) shows four counts (open
+- **Overview** (`/sites/<site>`, the home of a site) opens with a hero: the
+  site and date, a one-sentence headline ("Two permits are waiting on you.",
+  "Nothing is waiting on you."), a summary of the verdict map, and the
+  **mini-map** beside it (under it on a phone). Below are four counts (open
   permits, waiting on you, active overrides, closed areas), the permits that
-  wait on you, and the overrides in effect. The numbers come from the server's
-  lists; nothing is decided here.
+  wait on you, the overrides in effect, and **Today on site**. The numbers and
+  sentences come from the server's lists; nothing is decided here. See
+  "The Overview" below.
 - **Map**: three columns on a wide screen: the question and the spaces, the
   plan or 3D view, and the answer panel.
 - **Permits**: a three-column workspace: the queue (a table with Open / Closed
@@ -56,8 +60,31 @@ in `web/components.json`).
   feature folders: `app/` (shell, sidebar, top bar, tab bar, brand mark),
   `map/`, `permits/`, `check/`, `sign/`, `override/`, `areas/`, `screens/`,
   `verdict/`, `outcome/`.
-- The font is Inter (variable), self-hosted from `@fontsource-variable/inter`,
-  so the strict CSP (`default-src 'self'`) holds and no external request is made.
+- The font is Plus Jakarta Sans (variable), self-hosted from
+  `@fontsource-variable/plus-jakarta-sans`, so the strict CSP
+  (`default-src 'self'`) holds and no external request is made. Headings are
+  weight 800 at -0.02em.
+
+### The soft surfaces
+
+The look is "Soft product": a white **canvas** (the main content, radius 24,
+a soft shadow) on a soft grey **page** (`--canvas`, `#F6F7FB`) beside the
+sidebar; full-bleed on a phone. Tokens in `web/src/index.css`:
+
+- `--tile` (`#F7F8FC`): tiles inside a card or the canvas.
+- `--hairline` (`#EDEEF5`): card outlines and dividers.
+- `--icon-tile` (`#ECEEF6`): the tile behind each navigation icon.
+- `--pill` (`#EEF4FF`): the blue tint of an id pill.
+- `--edge` (`#D9DDEA`): a drawn outline a step stronger than a hairline (the
+  mini-map's slabs).
+- Text `#14172B`; muted text `#5B6078` (at least 4.5:1 on white and on the page).
+- Radii: 12 for controls, 18 for cards and tiles, 20 for the hero, 24 for the canvas.
+
+The styles every screen shares are in `web/src/app/soft.tsx`: `SOFT_CARD` (a
+card: radius 18, hairline, no shadow), `TILE`, `CARD_TITLE` (800, tight
+tracking), `DARK_BUTTON` (the dark row button, 44 px tall on a phone),
+`ID_PILL` (the class) and `IdPill` (a permit or area id in monospace on the
+pill). They are display only; no safety colour lives there.
 
 ### The safety-colour guard
 
@@ -78,6 +105,27 @@ tests keep it so:
   scanned. To use a safety colour in a new file, show a verdict through the
   `Verdict` component instead; add a file to the list only for a new kind of
   verdict display, and say why in the review.
+
+## The Overview
+
+- **Hero**: a gradient panel (`linear-gradient(120deg, #EEF4FF, #F5F0FF,
+  #FFF6EE)`, radius 20). The headline counts the permits that wait on you, with
+  singular and plural wording. The summary under it says how many spaces allow
+  the current work "right now"; while the data is not current, or the verdict
+  map is still loading, it says "The map is not current.", never a count.
+- **Mini-map** (`web/src/map/MiniMap.tsx`): an isometric SVG of the levels,
+  drawn from the same verdict map as the map screen. A room with no verdict is
+  grey and dotted, never green; open permits are blue outlines. It is one link
+  to the map, named "Site map right now. Open the map"; its visible caption sits
+  beside the link so the link's name is its label alone.
+- **Today on site** (`web/src/screens/SiteActivity.tsx`): the latest events as
+  one sentence each with a letter-initial avatar and a time. An actor not in
+  the member list is "Someone", an unknown event kind gets a neutral sentence;
+  a raw id never shows.
+- **Avatars** take a colour from a fixed palette by a hash of the actor id:
+  violet `#7C3AED`, sky `#0369A1`, indigo `#4F46E5`, fuchsia `#A21CAF`, slate
+  `#475569` (the spec's `#8B5CF6`, `#0EA5E9`, `#6366F1`, `#D946EF` and `#64748B`
+  darkened so white initials keep 4.5:1). Never a safety colour.
 
 ## The logo
 
@@ -233,7 +281,8 @@ no browser is downloaded. Failure traces go to `web/test-results/`
 The tests (`web/e2e/workflow.spec.ts`) run in order against one site: the map
 shows the plant room red with the server's reasons behind Details (SR-WEB-002), a full permit
 life with signing, a second window updating live, check here on a phone
-viewport (no horizontal scroll, 44 px targets), a concurrent transition shown
+viewport (no horizontal scroll, 44 px targets, and the phone Overview with its hero
+headline and no sideways scroll at 375 px), a concurrent transition shown
 as a recorded refusal, closing an area, a refused live feed greying the map
 (the stream is refused and the page reloaded, so it never connects; a live
 connection cut mid-session, a stale feed and a resync are covered by the
@@ -248,5 +297,7 @@ back to Plans, and the phone check showing "No.".
 
 `docs/web-ui/screenshots/` holds desktop and phone screenshots of each main
 screen for review, plus `map-3d-desktop.png` (the 3D view),
-`permits-workspace-desktop.png` (the three-column permits workspace) and
+`permits-workspace-desktop.png` (the three-column permits workspace),
+`overview-desktop.png` and `overview-phone.png` (the hero, mini-map and
+activity) and
 `me-phone.png` (`scripts/e2e.sh --screenshots` refreshes them).

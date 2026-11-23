@@ -474,7 +474,7 @@ test("axe_main_screens", async ({ page, browser }) => {
     .getByRole("link", { name: "Overview" })
     .click();
   await expect(page).toHaveURL(new RegExp(`/sites/${SITE}$`));
-  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  await expect(page.getByText(/is waiting on you\.|are waiting on you\.|Nothing is waiting on you\./)).toBeVisible();
   await scan("overview");
   await page
     .getByRole("navigation", { name: "Site sections" })
@@ -553,5 +553,10 @@ test("phone_check_shows_word", async ({ browser }) => {
   await expect(page.locator(".phone-verdict--red .phone-verdict__word")).toHaveText("No.");
   // The bottom tab bar is the phone's navigation.
   await expect(page.getByRole("navigation", { name: "Main sections" })).toBeVisible();
+  // The phone Overview: the hero headline shows and nothing scrolls sideways.
+  await page.goto(`/sites/${SITE}`);
+  await waitLive(page);
+  await expect(page.getByText(/is waiting on you\.|are waiting on you\.|Nothing is waiting on you\./)).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
   await context.close();
 });

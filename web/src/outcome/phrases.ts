@@ -8,7 +8,7 @@ import { copy, localName } from "../copy";
 export interface PhraseContext {
   permits: ReadonlyMap<string, PermitView>;
   workTypes: ReadonlyMap<string, string>;
-  areas: ReadonlyMap<string, AreaView>;
+  areas: ReadonlyMap<string, AreaView>; // by area id; a related id is bare or "area:"-prefixed
   requestedWorkType?: string;
 }
 

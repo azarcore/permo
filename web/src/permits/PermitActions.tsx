@@ -145,106 +145,112 @@ export function PermitActions({
   const errorId = `${formId}-error`;
   const none = permit.allowed_transitions.length === 0 && permit.can_confirm.length === 0;
 
-  // Nothing open and nothing to show: the "Waiting on" panel says so.
-  if (none && asking === null && last === null) return <>{dialog}</>;
+  // Nothing open and nothing to show: the "Waiting on" panel says so. The
+  // dialog stays at the same place in the tree either way, so a permit
+  // update that removes the last action does not reset an open signing.
+  const empty = none && asking === null && last === null;
 
   // The first button is the primary action, as a block button.
   const firstClass = (i: number) => (i === 0 ? "button button--primary button--block" : "button");
   return (
-    <section className="permit-actions" aria-labelledby={headingId}>
-      <h2 id={headingId} className="visually-hidden">
-        {copy.permits.actions}
-      </h2>
-      {!none && (
-        <>
-          <div className="permit-actions__buttons">
-            {permit.allowed_transitions.map((name, i) => (
-              <button
-                key={name}
-                type="button"
-                className={firstClass(i)}
-                aria-expanded={name === "suspend" || name === "handover" ? asking?.kind === name : undefined}
-                disabled={stale}
-                onClick={() => start(name)}
-              >
-                {transitionButton(name)}
-              </button>
-            ))}
-            {permit.can_confirm.map((kind, i) => (
-              <button
-                key={`confirm-${kind}`}
-                type="button"
-                className={firstClass(permit.allowed_transitions.length + i)}
-                disabled={stale}
-                onClick={() => void confirmControl(kind)}>
-                {copy.permits.confirmControl(kind)}
-              </button>
-            ))}
-          </div>
-          <p className="muted small">{stale ? copy.permits.actionsOff : copy.permits.actionsHint}</p>
-        </>
-      )}
-
-      {asking !== null && (
-        <form className="form permit-actions__ask" onSubmit={submitAsked} noValidate>
-          {asking.kind === "suspend" ? (
-            <label className="field">
-              <span>{copy.permits.suspendReason}</span>
-              <textarea
-                value={reason}
-                rows={3}
-                autoFocus
-                aria-invalid={error !== null || undefined}
-                aria-describedby={error !== null ? errorId : undefined}
-                onChange={(e) => setReason(e.target.value)}
-              />
-            </label>
-          ) : handoverTargets.length === 0 ? (
-            <p className="notice">{copy.permits.noOtherMembers}</p>
-          ) : (
-            <label className="field">
-              <span>{copy.permits.handoverTo}</span>
-              <select
-                value={to}
-                autoFocus
-                aria-invalid={error !== null || undefined}
-                aria-describedby={error !== null ? errorId : undefined}
-                onChange={(e) => setTo(e.target.value)}
-              >
-                <option value="">{copy.permits.chooseMember}</option>
-                {handoverTargets.map((m) => (
-                  <option key={m.actor} value={m.actor}>
-                    {actorLabel(members, m.actor)}
-                  </option>
+    <>
+      {!empty && (
+        <section className="permit-actions" aria-labelledby={headingId}>
+          <h2 id={headingId} className="visually-hidden">
+            {copy.permits.actions}
+          </h2>
+          {!none && (
+            <>
+              <div className="permit-actions__buttons">
+                {permit.allowed_transitions.map((name, i) => (
+                  <button
+                    key={name}
+                    type="button"
+                    className={firstClass(i)}
+                    aria-expanded={name === "suspend" || name === "handover" ? asking?.kind === name : undefined}
+                    disabled={stale}
+                    onClick={() => start(name)}
+                  >
+                    {transitionButton(name)}
+                  </button>
                 ))}
-              </select>
-            </label>
+                {permit.can_confirm.map((kind, i) => (
+                  <button
+                    key={`confirm-${kind}`}
+                    type="button"
+                    className={firstClass(permit.allowed_transitions.length + i)}
+                    disabled={stale}
+                    onClick={() => void confirmControl(kind)}>
+                    {copy.permits.confirmControl(kind)}
+                  </button>
+                ))}
+              </div>
+              <p className="muted small">{stale ? copy.permits.actionsOff : copy.permits.actionsHint}</p>
+            </>
           )}
-          {error !== null && (
-            <p id={errorId} className="small field__error" role="alert">
-              {error}
-            </p>
-          )}
-          <div className="permit-actions__buttons">
-            {!(asking.kind === "handover" && handoverTargets.length === 0) && (
-              <button type="submit" className="button button--primary" disabled={stale}>
-                {copy.permits.continueToSign}
-              </button>
-            )}
-            <button type="button" className="button button--quiet" onClick={stopAsking}>
-              {copy.permits.cancel}
-            </button>
-          </div>
-        </form>
-      )}
 
-      {last !== null && (
-        <div className="permit-actions__last" aria-live="polite">
-          <h3 className="visually-hidden">{copy.permits.lastOutcome}</h3>
-          <Outcome event={last.event} context={last.context} />
-        </div>
+          {asking !== null && (
+            <form className="form permit-actions__ask" onSubmit={submitAsked} noValidate>
+              {asking.kind === "suspend" ? (
+                <label className="field">
+                  <span>{copy.permits.suspendReason}</span>
+                  <textarea
+                    value={reason}
+                    rows={3}
+                    autoFocus
+                    aria-invalid={error !== null || undefined}
+                    aria-describedby={error !== null ? errorId : undefined}
+                    onChange={(e) => setReason(e.target.value)}
+                  />
+                </label>
+              ) : handoverTargets.length === 0 ? (
+                <p className="notice">{copy.permits.noOtherMembers}</p>
+              ) : (
+                <label className="field">
+                  <span>{copy.permits.handoverTo}</span>
+                  <select
+                    value={to}
+                    autoFocus
+                    aria-invalid={error !== null || undefined}
+                    aria-describedby={error !== null ? errorId : undefined}
+                    onChange={(e) => setTo(e.target.value)}
+                  >
+                    <option value="">{copy.permits.chooseMember}</option>
+                    {handoverTargets.map((m) => (
+                      <option key={m.actor} value={m.actor}>
+                        {actorLabel(members, m.actor)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {error !== null && (
+                <p id={errorId} className="small field__error" role="alert">
+                  {error}
+                </p>
+              )}
+              <div className="permit-actions__buttons">
+                {!(asking.kind === "handover" && handoverTargets.length === 0) && (
+                  <button type="submit" className="button button--primary" disabled={stale}>
+                    {copy.permits.continueToSign}
+                  </button>
+                )}
+                <button type="button" className="button button--quiet" onClick={stopAsking}>
+                  {copy.permits.cancel}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {last !== null && (
+            <div className="permit-actions__last" aria-live="polite">
+              <h3 className="visually-hidden">{copy.permits.lastOutcome}</h3>
+              <Outcome event={last.event} context={last.context} />
+            </div>
+          )}
+        </section>
       )}
       {dialog}
-    </section>
+    </>
   );
 }

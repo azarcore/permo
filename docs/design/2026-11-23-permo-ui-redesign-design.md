@@ -168,7 +168,7 @@ Anything else shows the server's message.
 **4. Me (phone tab).** This is today's Account content (name, site, roles, switch site, sign out) at its existing route.
 
 **5. Counts and visibility.**
-- The Permits count covers permits that are not closed, expired, rejected or cancelled.
+- The Permits count covers permits that are not closed, rejected or cancelled. An expired permit still blocks until it is closed, so it counts. This matches the permit list's Open filter and the map.
 - Who sees Overrides and Areas follows today's role check, which is already listed as a follow-up for a server flag.
 
 **6. Odd spaces.**

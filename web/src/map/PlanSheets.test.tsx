@@ -102,9 +102,11 @@ describe("PlanSheets", () => {
 
   it("big_room_shows_name_and_verdict_words", () => {
     const { container } = render(<PlanSheets {...props()} />);
-    const office = screen.getByRole("button", { name: /^Level 2 office/ });
-    expect(within(office).getByText("Level 2 office")).toBeTruthy();
-    expect(within(office).getByText("! With controls")).toBeTruthy();
+    // The printed words sit beside the room buttons (so a button's name is
+    // its own), over the room.
+    screen.getByRole("button", { name: /^Level 2 office/ });
+    expect(screen.getAllByText("Level 2 office").length).toBeGreaterThan(0);
+    expect(screen.getByText("! With controls")).toBeTruthy();
     expect(container.querySelectorAll("svg pattern").length).toBeGreaterThan(0);
   });
 

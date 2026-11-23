@@ -221,11 +221,7 @@ export function PlanSheets({
               {sheet.rooms.map((room) => {
                 const id = room.space.id;
                 const v: VerdictShown = shownVerdict(verdicts.get(id), current);
-                const [x0, y0, x1, y1] = partsBounds(room.parts);
-                const showLabel = (x1 - x0) * scale >= LABEL_MIN_W && (y1 - y0) * scale >= LABEL_MIN_H;
                 const fill = v === "conditional" ? `url(#${stripe})` : v === "red" ? `url(#${hatch})` : undefined;
-                const cx = (x0 + x1) / 2;
-                const cy = -(y0 + y1) / 2;
                 return (
                   <g
                     key={id}
@@ -241,19 +237,32 @@ export function PlanSheets({
                     {room.parts.map((p, i) => (
                       <Part key={i} part={p} className="room__shape" fill={fill} />
                     ))}
-                    {showLabel && (
-                      <g className="room__label" transform={`translate(${cx} ${cy}) scale(${1 / scale})`}>
-                        <text x={0} y={-2} textAnchor="middle" className="room__name">
-                          {room.space.name}
-                        </text>
-                        <text x={0} y={14} textAnchor="middle" className="room__verdict">
-                          {copy.plan.verdictWord[v]}
-                        </text>
-                      </g>
-                    )}
                   </g>
                 );
               })}
+              {/* Drawn beside the room buttons, not in them: the printed words are
+                  shorter than a button's name ("No" for "Not allowed"). */}
+              <g className="plan__labels" aria-hidden="true">
+                {sheet.rooms.map((room) => {
+                  const [x0, y0, x1, y1] = partsBounds(room.parts);
+                  if ((x1 - x0) * scale < LABEL_MIN_W || (y1 - y0) * scale < LABEL_MIN_H) return null;
+                  const v: VerdictShown = shownVerdict(verdicts.get(room.space.id), current);
+                  return (
+                    <g
+                      key={room.space.id}
+                      className="room__label"
+                      transform={`translate(${(x0 + x1) / 2} ${-(y0 + y1) / 2}) scale(${1 / scale})`}
+                    >
+                      <text x={0} y={-2} textAnchor="middle" className="room__name">
+                        {room.space.name}
+                      </text>
+                      <text x={0} y={14} textAnchor="middle" className="room__verdict">
+                        {copy.plan.verdictWord[v]}
+                      </text>
+                    </g>
+                  );
+                })}
+              </g>
               {sheet.rooms
                 .filter((room) => room.space.id === selected)
                 .map((room) => (

@@ -1595,6 +1595,13 @@ a {
   margin: 0;
   padding-left: var(--space-4);
 }
+/* A permit link is a control: at least 44 px tall. */
+.phone-answer__permits a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  min-width: var(--tap);
+}
 
 /* Plan sheets (floor plans, one sheet per level) */
 .plan {

@@ -34,13 +34,24 @@ async function screens(browser: Browser, size: Size) {
 
   const { context, page } = await contextAs(browser, "bob", opts);
   await waitLive(page);
-  await page.getByLabel("Work type").selectOption({ label: "Hot work" });
+  await page.locator(".ask__pick").first().click();
+  await page.locator(".ask__options").getByRole("button", { name: "Hot work", exact: true }).click();
+  // A phone shows one level at a time.
+  if (size === "phone") await page.getByRole("tab", { name: "Level 2", exact: true }).click();
   await page.locator('button[data-space="L2-plant-room"]').click();
-  await expect(page.locator("section.decision .verdict--red")).toBeVisible();
+  await expect(page.locator("section.answer .answer__verdict--red")).toBeVisible();
   await shot(page, "map", size);
 
+  if (size === "desktop") {
+    // The same question in the 3D cutaway.
+    await page.getByRole("group", { name: "View" }).getByRole("button", { name: "3D", exact: true }).click();
+    await expect(page.locator(".scene__canvas canvas")).toBeVisible({ timeout: 20_000 });
+    await shot(page, "map-3d", size);
+    await page.getByRole("group", { name: "View" }).getByRole("button", { name: "Plans", exact: true }).click();
+  }
+
   await page.goto(`/sites/${SITE}/permits`);
-  await expect(page.getByRole("table")).toBeVisible();
+  await expect(page.getByRole("list", { name: "Permits" })).toBeVisible();
   await shot(page, "permits", size);
 
   await page.goto(`/sites/${SITE}/permits/SHOT-1`);
@@ -56,8 +67,14 @@ async function screens(browser: Browser, size: Size) {
   await page.goto(`/sites/${SITE}/check`);
   await page.getByRole("button", { name: "Level 2 plant room" }).click();
   await page.getByRole("button", { name: "Hot work" }).click();
-  await expect(page.locator("section.decision .verdict")).toBeVisible();
+  await expect(page.locator("section.phone-answer")).toBeVisible();
   await shot(page, "check-here", size);
+
+  if (size === "phone") {
+    await page.goto(`/sites/${SITE}/me`);
+    await expect(page.getByRole("heading", { name: "Me" })).toBeVisible();
+    await shot(page, "me", size);
+  }
 
   await context.close();
 }

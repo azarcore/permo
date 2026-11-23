@@ -21,10 +21,27 @@ import {
   waitLive,
 } from "./fixtures";
 
+// A row of the accessible space list (a button), and a room on a plan sheet
+// (an SVG group with role "button", named "<room>, <verdict>").
 const space = (page: Page, id: string) => page.locator(`button[data-space="${id}"]`);
+const room = (page: Page, id: string) => page.locator(`g[role="button"][data-space="${id}"]`);
 
+/** Answers the map's question for another kind of work ("Can I do <work> ...?"). */
 async function chooseWork(page: Page, name: string) {
-  await page.getByLabel("Work type").selectOption({ label: name });
+  await page.locator(".ask__pick").first().click();
+  await page.locator(".ask__options").getByRole("button", { name, exact: true }).click();
+  await expect(page.locator(".ask__pick").first()).toHaveText(name);
+}
+
+/** The permit's progress: the step bar's current step ("Active: suspended ..."). */
+const currentStep = (page: Page) =>
+  page.getByRole("list", { name: "Progress" }).locator('li[aria-current="step"]');
+
+async function showView(page: Page, name: "Plans" | "3D") {
+  await page
+    .getByRole("group", { name: "View" })
+    .getByRole("button", { name, exact: true })
+    .click();
 }
 
 test("sr_web_002_map_shows_red_with_reasons", async ({ page }) => {
@@ -32,19 +49,21 @@ test("sr_web_002_map_shows_red_with_reasons", async ({ page }) => {
   await waitLive(page);
   await chooseWork(page, "Hot work");
 
-  const plantRoom = space(page, "L2-plant-room");
-  await expect(plantRoom.locator(".verdict--red")).toBeVisible();
-  await expect(plantRoom).toContainText("Not allowed");
+  const plantRoom = room(page, "L2-plant-room");
+  await expect(plantRoom).toHaveClass(/room--red/);
+  await expect(plantRoom).toHaveAttribute("aria-label", "Level 2 plant room, Not allowed");
   // A space out of the gas-line work's reach stays green.
-  await expect(space(page, "L3-roof-access").locator(".verdict--green")).toBeVisible();
+  await expect(room(page, "L3-roof-access")).toHaveClass(/room--green/);
 
   await plantRoom.click();
-  const panel = page.locator("section.decision");
+  const panel = page.locator("section.answer");
   await expect(panel.getByRole("heading", { name: "Level 2 plant room" })).toBeVisible();
-  await expect(panel.locator(".verdict--red")).toBeVisible();
-  await expect(panel.locator(".decision__reasons")).toContainText("gas-line-work");
-  await expect(panel.locator(".decision__reasons")).toContainText("permit:GAS-1");
-  await expect(panel.getByRole("link", { name: "GAS-1" })).toBeVisible();
+  await expect(panel.locator(".answer__verdict--red")).toContainText("No, not right now");
+  // The reasons are plain words; the server's own message and source are under Details.
+  await panel.getByText("Details", { exact: true }).first().click();
+  await expect(panel.locator(".answer__reasons")).toContainText("gas-line-work");
+  await expect(panel.locator(".answer__reasons")).toContainText("permit:GAS-1");
+  await expect(panel.getByRole("link", { name: /GAS-1/ })).toBeVisible();
 });
 
 test("full_permit_life_with_signing", async ({ browser }) => {
@@ -52,13 +71,21 @@ test("full_permit_life_with_signing", async ({ browser }) => {
   const page = alice.page;
   await page.getByRole("link", { name: "Permits" }).click();
   await page.getByRole("button", { name: "New permit" }).click();
-  await page.getByLabel("Permit type").selectOption({ label: "hot work (facility-maintenance/hot-work)" });
+  await page
+    .getByLabel("Permit type")
+    .selectOption({ label: "hot work (facility-maintenance/hot-work)" });
   await page.getByLabel("Permit id").fill("HOT-1");
-  await page.getByRole("combobox", { name: /^Space\b/ }).selectOption({ label: "Level 3 roof access" });
+  await page
+    .getByRole("combobox", { name: /^Space\b/ })
+    .selectOption({ label: "Level 3 roof access" });
   await page.getByRole("button", { name: "Create permit" }).click();
   await page.getByRole("link", { name: "Open HOT-1" }).click();
-  await expect(page.getByRole("heading", { name: "Permit HOT-1" })).toBeVisible();
-  await expect(page.locator(".facts")).toContainText("Draft");
+  await expect(
+    page.getByRole("heading", { name: "Hot work in the level 3 roof access" }),
+  ).toBeVisible();
+  // A draft is on the first step, and only the Request button is offered.
+  await expect(currentStep(page)).toContainText("Requested");
+  await expect(page.getByRole("button", { name: "Request", exact: true })).toBeVisible();
 
   // Each signed step shows its statement before the password.
   async function step(p: Page, button: string, statement: string, state: string) {
@@ -70,7 +97,8 @@ test("full_permit_life_with_signing", async ({ browser }) => {
   }
 
   await step(page, "Request", "I request this permit", "requested");
-  await expect(page.locator(".facts")).toContainText("Requested");
+  await expect(currentStep(page)).toContainText("Requested");
+  await expect(page.getByRole("button", { name: "Request", exact: true })).toHaveCount(0);
 
   const bob = await contextAs(browser, "bob");
   await bob.page.goto(`/sites/${SITE}/permits/HOT-1`);
@@ -78,11 +106,16 @@ test("full_permit_life_with_signing", async ({ browser }) => {
 
   const ivan = await contextAs(browser, "ivan");
   await ivan.page.goto(`/sites/${SITE}/permits/HOT-1`);
-  await step(ivan.page, "Issue", "I confirm the area, the controls and the people are ready", "active");
-  await expect(ivan.page.locator(".facts")).toContainText("Active");
+  await step(
+    ivan.page,
+    "Issue",
+    "I confirm the area, the controls and the people are ready",
+    "active",
+  );
+  await expect(currentStep(ivan.page)).toContainText("Active");
 
   // The requester's own window followed along.
-  await expect(page.locator(".facts")).toContainText("Active");
+  await expect(currentStep(page)).toContainText("Active");
   await Promise.all([alice.context.close(), bob.context.close(), ivan.context.close()]);
 });
 
@@ -94,7 +127,8 @@ test("second_window_updates_live", async ({ browser }) => {
   const watcher = await contextAs(browser, "bob");
   await watcher.page.goto(`/sites/${SITE}/permits/HOT-3`);
   await waitLive(watcher.page);
-  await expect(watcher.page.locator(".facts")).toContainText("Draft");
+  await expect(currentStep(watcher.page)).toContainText("Requested");
+  await expect(watcher.page.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
 
   const actor = await contextAs(browser, "alice");
   await actor.page.goto(`/sites/${SITE}/permits/HOT-3`);
@@ -103,7 +137,10 @@ test("second_window_updates_live", async ({ browser }) => {
   await expect(dialog).toContainText("Done. The permit is now requested.");
 
   // The other window, untouched, shows the change within 2 s.
-  await expect(watcher.page.locator(".facts")).toContainText("Requested", { timeout: 2_000 });
+  await expect(watcher.page.getByRole("region", { name: "History" })).toContainText(
+    "Request permit",
+    { timeout: 2_000 },
+  );
   await expect(watcher.page.getByRole("button", { name: "Approve", exact: true })).toBeVisible({
     timeout: 2_000,
   });
@@ -142,7 +179,9 @@ test("check_here_on_phone", async ({ browser }) => {
         // The skip link is off screen until focused.
         if (r.bottom < 0 || r.right < 0) continue;
         if (r.width < 44 || r.height < 44) {
-          out.push(`${target.tagName.toLowerCase()} "${(target.textContent ?? "").trim().slice(0, 30)}" ${Math.round(r.width)}×${Math.round(r.height)}`);
+          out.push(
+            `${target.tagName.toLowerCase()} "${(target.textContent ?? "").trim().slice(0, 30)}" ${Math.round(r.width)}×${Math.round(r.height)}`,
+          );
         }
       }
       return out;
@@ -157,10 +196,12 @@ test("check_here_on_phone", async ({ browser }) => {
   await assertPhoneLayout();
   await page.getByRole("button", { name: "Hot work" }).click();
 
-  const panel = page.locator("section.decision");
-  await expect(panel.locator(".verdict--red")).toBeVisible();
-  await expect(panel).toContainText("Not allowed");
-  await expect(panel.locator(".decision__reasons")).toContainText("gas-line-work");
+  const panel = page.locator("section.phone-answer");
+  await expect(panel.locator(".phone-verdict--red")).toBeVisible();
+  await expect(panel.locator(".phone-verdict__word")).toHaveText("No.");
+  await expect(panel).toContainText("is not allowed here right now");
+  await panel.getByText("Why", { exact: true }).click();
+  await expect(panel.locator(".phone-answer__details")).toContainText("gas-line-work");
   await expect(page.getByText("This check is recorded in the site log.")).toBeVisible();
   await assertPhoneLayout();
   await context.close();
@@ -189,7 +230,7 @@ test("concurrent_transition_shows_refusal_and_refreshes", async ({ browser }) =>
   await expect(dialog).toContainText("This refusal is recorded in the site log.");
   await dialog.getByRole("button", { name: "Close" }).click();
   // The screen shows the server's view: approved, no Approve button.
-  await expect(page.locator(".facts")).toContainText("Approved");
+  await expect(currentStep(page)).toContainText("Approved");
   await expect(page.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
   await context.close();
 });
@@ -198,23 +239,45 @@ test("close_area_turns_spaces_red", async ({ browser }) => {
   const { context, page } = await contextAs(browser, "bob");
   await waitLive(page);
   await chooseWork(page, "General maintenance");
-  const room = space(page, "L1-plant-room");
-  await expect(room.locator(".verdict--green")).toBeVisible();
+  const l1 = room(page, "L1-plant-room");
+  await expect(l1).toHaveClass(/room--green/);
 
+  // Areas have their own screen, reached from the map.
+  await page.getByRole("link", { name: "Areas" }).click();
+  await expect(page).toHaveURL(new RegExp(`/sites/${SITE}/areas`));
   const form = page.locator("form.areas__form");
   await form.getByLabel("Area id").fill("EVAC-1");
   await form.getByLabel("Label").fill("Plant room evacuated");
-  await form.getByRole("combobox", { name: /^Space\b/ }).selectOption({ label: "Level 1 plant room" });
+  await form
+    .getByRole("combobox", { name: /^Space\b/ })
+    .selectOption({ label: "Level 1 plant room" });
   await form.getByRole("button", { name: "Close area" }).click();
-
-  await expect(room.locator(".verdict--red")).toBeVisible();
-  await expect(room).toContainText("Not allowed");
   await expect(page.locator(".areas__list")).toContainText("Plant room evacuated");
 
+  await page
+    .getByRole("navigation", { name: "Site sections" })
+    .getByRole("link", { name: "Map" })
+    .click();
+  // Leaving the map forgets the question: ask it again.
+  await chooseWork(page, "General maintenance");
+  await expect(l1).toHaveClass(/room--red/);
+  await expect(l1).toHaveAttribute("aria-label", "Level 1 plant room, Not allowed");
+
   // Reopening asks first, then the space is allowed again.
+  await page.getByRole("link", { name: "Areas" }).click();
   await page.getByRole("button", { name: "Reopen Plant room evacuated" }).click();
-  await page.locator(".areas__confirm").getByRole("button", { name: "Reopen", exact: true }).click();
-  await expect(room.locator(".verdict--green")).toBeVisible();
+  await page
+    .locator(".areas__confirm")
+    .getByRole("button", { name: "Reopen", exact: true })
+    .click();
+  await expect(page.getByText("No areas are closed.")).toBeVisible();
+  await page
+    .getByRole("navigation", { name: "Site sections" })
+    .getByRole("link", { name: "Map" })
+    .click();
+  // Leaving the map forgets the question: ask it again.
+  await chooseWork(page, "General maintenance");
+  await expect(l1).toHaveClass(/room--green/);
   await context.close();
 });
 
@@ -222,7 +285,7 @@ test("stale_feed_greys_map", async ({ browser }) => {
   const { context, page } = await contextAs(browser, "alice");
   await waitLive(page);
   await chooseWork(page, "General maintenance");
-  await expect(space(page, "L2-office").locator(".verdict--green")).toBeVisible();
+  await expect(room(page, "L2-office")).toHaveClass(/room--green/);
 
   // Cut the live feed: the stream is refused from now on, and the page is
   // reloaded so its open connection goes (the API itself still answers, so
@@ -232,16 +295,27 @@ test("stale_feed_greys_map", async ({ browser }) => {
   await page.reload();
   await fresh;
 
-  await expect(page.locator(".space-row .verdict--unknown").first()).toBeVisible({ timeout: 25_000 });
-  await expect(page.locator(".space-row .verdict--unknown")).toHaveCount(await page.locator(".space-row").count());
+  await expect(page.locator(".space-row .verdict--unknown").first()).toBeVisible({
+    timeout: 25_000,
+  });
+  await expect(page.locator(".space-row .verdict--unknown")).toHaveCount(
+    await page.locator(".space-row").count(),
+  );
   await expect(page.locator(".space-row .verdict--green")).toHaveCount(0);
   await expect(page.locator(".space-row .verdict--red")).toHaveCount(0);
   await expect(space(page, "L2-office")).toContainText("Not current");
+  await expect(room(page, "L2-office")).toHaveClass(/room--unknown/);
+  await expect(room(page, "L2-office")).toHaveAttribute(
+    "aria-label",
+    "Level 2 office, Not current",
+  );
   await expect(page.locator(".live-banner")).toBeVisible();
 
   // The feed comes back: colours return.
   await page.unroute("**/api/sites/*/stream*");
-  await expect(space(page, "L2-office").locator(".verdict--green")).toBeVisible({ timeout: 40_000 });
+  await expect(room(page, "L2-office")).toHaveClass(/room--green/, {
+    timeout: 40_000,
+  });
   await context.close();
 });
 
@@ -265,7 +339,10 @@ test("override_with_countdown_and_report", async ({ browser }) => {
   await form.getByLabel("Category").selectOption("life-safety");
   await form.getByLabel("Duration (minutes)").fill("30");
   await form.getByRole("button", { name: "Continue to sign" }).click();
-  const dialog = await signInDialog(page, "I override a blocking safety rule for the stated reason");
+  const dialog = await signInDialog(
+    page,
+    "I override a blocking safety rule for the stated reason",
+  );
   await expect(dialog).toContainText("Done. The permit is now active under an emergency override.");
   await dialog.getByRole("button", { name: "Close" }).click();
 
@@ -276,7 +353,7 @@ test("override_with_countdown_and_report", async ({ browser }) => {
 
   // The neighbouring gas-line work is suspended by the system.
   await page.goto(`/sites/${SITE}/permits/GAS-1`);
-  await expect(page.locator(".facts")).toContainText("Suspended by the system");
+  await expect(currentStep(page)).toContainText("suspended by the system");
   await context.close();
 
   // The overrides report (area authority) lists it, in effect.
@@ -296,7 +373,10 @@ test("event_bodies_match_types", async () => {
   const head: number = site.seq;
   const controller = new AbortController();
   const res = await fetch(`${baseUrl()}/api/sites/${SITE}/stream?from=0`, {
-    headers: { Accept: "text/event-stream", Authorization: `Bearer ${api.token}` },
+    headers: {
+      Accept: "text/event-stream",
+      Authorization: `Bearer ${api.token}`,
+    },
     signal: controller.signal,
   });
   expect(res.ok).toBe(true);
@@ -315,8 +395,14 @@ test("event_bodies_match_types", async () => {
       const frame = buffer.slice(0, end);
       buffer = buffer.slice(end + 2);
       const lines = frame.split("\n");
-      const id = lines.find((l) => l.startsWith("id:"))?.slice(3).trim();
-      const kind = lines.find((l) => l.startsWith("event:"))?.slice(6).trim();
+      const id = lines
+        .find((l) => l.startsWith("id:"))
+        ?.slice(3)
+        .trim();
+      const kind = lines
+        .find((l) => l.startsWith("event:"))
+        ?.slice(6)
+        .trim();
       const data = lines
         .filter((l) => l.startsWith("data:"))
         .map((l) => l.slice(5).replace(/^ /, ""))
@@ -330,11 +416,22 @@ test("event_bodies_match_types", async () => {
 
   expect(seen.length).toBeGreaterThanOrEqual(head);
   const kinds = new Set(seen.map((e) => e.kind));
-  for (const k of ["site_created", "role_granted", "permit_created", "permit_transitioned", "permit_overridden", "area_closed", "area_reopened", "check_recorded"]) {
+  for (const k of [
+    "site_created",
+    "role_granted",
+    "permit_created",
+    "permit_transitioned",
+    "permit_overridden",
+    "area_closed",
+    "area_reopened",
+    "check_recorded",
+  ]) {
     expect(kinds, `the run produced ${k}`).toContain(k);
   }
   const bad = seen.filter(
-    (e) => !(EVENT_KINDS as readonly string[]).includes(e.kind) || !isEventOf(e.kind as EventKind, e.data),
+    (e) =>
+      !(EVENT_KINDS as readonly string[]).includes(e.kind) ||
+      !isEventOf(e.kind as EventKind, e.data),
   );
   expect(bad.map((e) => `${e.seq} ${e.kind}`)).toEqual([]);
 });
@@ -346,7 +443,10 @@ test("axe_main_screens", async ({ page }) => {
       .analyze();
     const serious = results.violations
       .filter((v) => v.impact === "serious" || v.impact === "critical")
-      .map((v) => `${name}: ${v.id} (${v.impact}) ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`);
+      .map(
+        (v) =>
+          `${name}: ${v.id} (${v.impact}) ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`,
+      );
     expect(serious).toEqual([]);
   }
 
@@ -356,11 +456,18 @@ test("axe_main_screens", async ({ page }) => {
 
   await signIn(page, "bob");
   await waitLive(page);
-  await expect(space(page, "L2-plant-room").locator(".verdict")).toBeVisible();
-  await scan("map");
+  await expect(room(page, "L2-plant-room")).toBeVisible();
+  await scan("map, plans");
+
+  await showView(page, "3D");
+  await expect(page.locator(".scene__canvas canvas")).toBeVisible({
+    timeout: 20_000,
+  });
+  await scan("map, 3D");
+  await showView(page, "Plans");
 
   await page.getByRole("link", { name: "Permits" }).click();
-  await expect(page.getByRole("table")).toBeVisible();
+  await expect(page.getByRole("list", { name: "Permits" })).toBeVisible();
   await scan("permits");
 
   await page.getByRole("link", { name: "HOT-1" }).click();
@@ -370,6 +477,52 @@ test("axe_main_screens", async ({ page }) => {
   await page.getByRole("link", { name: "Check here" }).click();
   await page.getByRole("button", { name: "Level 3 roof access" }).click();
   await page.getByRole("button", { name: "Hot work" }).click();
-  await expect(page.locator("section.decision .verdict")).toBeVisible();
+  await expect(
+    page.locator("section.phone-answer, section.decision, section.answer").first(),
+  ).toBeVisible();
   await scan("check here");
+
+  // The demo user has one site, so the picker is reached by its notice-free
+  // URL only when there are several; here it redirects, so scan what it shows.
+  await page.goto("/");
+  await expect(page.locator("main")).toBeVisible();
+  await scan("site picker");
+});
+
+test("map_3d_view_loads_and_selects", async ({ page }) => {
+  await signIn(page, "alice");
+  await waitLive(page);
+  await chooseWork(page, "Hot work");
+
+  await showView(page, "3D");
+  await expect(page.locator(".scene__canvas canvas")).toBeVisible({
+    timeout: 20_000,
+  });
+
+  // The list of spaces is the accessible way to pick a room in 3D.
+  await space(page, "L2-plant-room").click();
+  const panel = page.locator("section.answer");
+  await expect(panel.getByRole("heading", { name: "Level 2 plant room" })).toBeVisible();
+  await expect(panel.locator(".answer__verdict--red")).toContainText("No, not right now");
+
+  // Back on the plans, the same room is still selected.
+  await showView(page, "Plans");
+  await expect(room(page, "L2-plant-room")).toHaveAttribute("aria-pressed", "true");
+  await expect(panel.getByRole("heading", { name: "Level 2 plant room" })).toBeVisible();
+});
+
+test("phone_check_shows_word", async ({ browser }) => {
+  const { context, page } = await contextAs(browser, "fiona", {
+    viewport: { width: 375, height: 812 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  await page.goto(`/sites/${SITE}/check`);
+  await waitLive(page);
+  await page.getByRole("button", { name: "Level 2 plant room" }).click();
+  await page.getByRole("button", { name: "Hot work" }).click();
+  await expect(page.locator(".phone-verdict--red .phone-verdict__word")).toHaveText("No.");
+  // The bottom tab bar is the phone's navigation.
+  await expect(page.getByRole("navigation", { name: "Main sections" })).toBeVisible();
+  await context.close();
 });

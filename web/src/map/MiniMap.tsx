@@ -70,56 +70,62 @@ export function MiniMap({ site, className }: { site: string; className?: string 
   );
 
   return (
-    <Link
-      to={paths.map(site)}
-      aria-label={copy.overview.miniMap}
+    // The caption sits beside the link, not in it: a link's name is its label,
+    // and visible text inside it would have to be part of that name.
+    <div
       className={cn(
-        "block rounded-2xl bg-white/70 p-3 text-foreground no-underline backdrop-blur-sm outline-none transition-shadow hover:shadow-md focus-visible:ring-[3px] focus-visible:ring-ring",
+        "relative rounded-2xl bg-white/70 p-3 text-foreground backdrop-blur-sm transition-shadow hover:shadow-md",
         className,
       )}
     >
-      <span aria-hidden="true" className="flex items-center justify-between gap-2 px-1 pb-1.5 text-xs font-bold text-muted-foreground">
+      <span className="flex items-center justify-between gap-2 px-1 pb-1.5 text-xs font-bold text-muted-foreground">
         <span className="truncate">{workType === undefined ? copy.map.title : copy.overview.miniMapCaption(workType.name)}</span>
         <span className={cn("shrink-0", current && "text-primary")}>
           {current ? copy.overview.miniMapLive : copy.verdict.unknown}
         </span>
       </span>
-      <svg viewBox={drawing.viewBox} className="mx-auto block h-auto max-h-[26rem] w-full" aria-hidden="true" focusable="false">
-        {/* The lowest level first: the ones above are drawn over it. */}
-        {[...drawing.levels].reverse().map((l) => (
-          <g key={l.level.id}>
-            <polygon points={l.slab} transform={`translate(0 ${SLAB_THICKNESS})`} className="fill-hairline" />
-            <polygon points={l.slab} className="fill-white stroke-edge" strokeWidth={0.7} />
-            {l.rooms.map((r, i) => {
-              const v = shownVerdict(verdicts.get(r.space.id), current);
-              return (
-                <polygon
-                  key={`${r.space.id}-${i}`}
-                  points={r.points}
-                  data-space={r.space.id}
-                  data-verdict={v}
-                  className={ROOM_CLASSES[v]}
-                  strokeWidth={1}
-                />
-              );
-            })}
-            {open
-              .filter((p) => zOnSheet(l.zMin, l.zMax, p.b.min[2], p.b.max[2]))
-              .flatMap((p) =>
-                drawing.toPoints(p.parts, l).map((pts, i) => (
+      <Link
+        to={paths.map(site)}
+        aria-label={copy.overview.miniMap}
+        className="block no-underline outline-none after:absolute after:inset-0 after:rounded-2xl focus-visible:after:ring-[3px] focus-visible:after:ring-ring"
+      >
+        <svg viewBox={drawing.viewBox} className="mx-auto block h-auto max-h-[26rem] w-full" aria-hidden="true" focusable="false">
+          {/* The lowest level first: the ones above are drawn over it. */}
+          {[...drawing.levels].reverse().map((l) => (
+            <g key={l.level.id}>
+              <polygon points={l.slab} transform={`translate(0 ${SLAB_THICKNESS})`} className="fill-hairline" />
+              <polygon points={l.slab} className="fill-white stroke-edge" strokeWidth={0.7} />
+              {l.rooms.map((r, i) => {
+                const v = shownVerdict(verdicts.get(r.space.id), current);
+                return (
                   <polygon
-                    key={`${p.id}-${i}`}
-                    points={pts}
-                    data-permit={p.id}
-                    className="fill-primary stroke-primary"
-                    fillOpacity={0.15}
-                    strokeWidth={1.2}
+                    key={`${r.space.id}-${i}`}
+                    points={r.points}
+                    data-space={r.space.id}
+                    data-verdict={v}
+                    className={ROOM_CLASSES[v]}
+                    strokeWidth={1}
                   />
-                )),
-              )}
-          </g>
-        ))}
-      </svg>
-    </Link>
+                );
+              })}
+              {open
+                .filter((p) => zOnSheet(l.zMin, l.zMax, p.b.min[2], p.b.max[2]))
+                .flatMap((p) =>
+                  drawing.toPoints(p.parts, l).map((pts, i) => (
+                    <polygon
+                      key={`${p.id}-${i}`}
+                      points={pts}
+                      data-permit={p.id}
+                      className="fill-primary stroke-primary"
+                      fillOpacity={0.15}
+                      strokeWidth={1.2}
+                    />
+                  )),
+                )}
+            </g>
+          ))}
+        </svg>
+      </Link>
+    </div>
   );
 }

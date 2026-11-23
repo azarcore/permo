@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { isoLevels } from "./iso";
+import { isoLevels, SLAB_THICKNESS } from "./iso";
 import { spaces } from "./planFixture";
 
 /** The element at `i` (a test fails loudly when it is missing). */
@@ -42,6 +42,18 @@ describe("isoLevels", () => {
         expect(y).toBeGreaterThanOrEqual(vy);
         expect(y).toBeLessThanOrEqual(vy + vh);
       }
+  });
+
+  it("iso_levels_do_not_cover_the_level_below", () => {
+    // Each slab (with its edge) ends above the next level's slab starts, so
+    // no level hides the rooms of the one below.
+    const { levels } = isoLevels(spaces, { width: 300 });
+    const ys = (points: string) => pairs(points).map(([, y]) => y ?? NaN);
+    for (let i = 0; i + 1 < levels.length; i++) {
+      const upper = Math.max(...ys(at(levels, i).slab)) + SLAB_THICKNESS;
+      const lower = Math.min(...ys(at(levels, i + 1).slab));
+      expect(upper, `${at(levels, i).level.id} over ${at(levels, i + 1).level.id}`).toBeLessThanOrEqual(lower);
+    }
   });
 
   it("iso_levels_empty_model", () => {

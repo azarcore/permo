@@ -7,10 +7,10 @@ describe("overview text", () => {
   it("headline_counts", () => {
     expect(overviewHeadline(null)).toBe("Loading…");
     expect(overviewHeadline(0)).toBe("Nothing is waiting on you.");
-    expect(overviewHeadline(1)).toBe("One permit is waiting for your approval.");
-    expect(overviewHeadline(2)).toBe("Two permits are waiting for your approval.");
-    expect(overviewHeadline(9)).toBe("Nine permits are waiting for your approval.");
-    expect(overviewHeadline(12)).toBe("12 permits are waiting for your approval.");
+    expect(overviewHeadline(1)).toBe("One permit is waiting on you.");
+    expect(overviewHeadline(2)).toBe("Two permits are waiting on you.");
+    expect(overviewHeadline(9)).toBe("Nine permits are waiting on you.");
+    expect(overviewHeadline(12)).toBe("12 permits are waiting on you.");
   });
 
   it("map_summary_not_current", () => {
@@ -38,12 +38,29 @@ describe("overview text", () => {
     expect(mapSummary("LPG work", verdicts, ["a"], true)).toBe("Right now, LPG work is allowed in 1 of 1 space.");
   });
 
+  it("avatar_palette_is_dark_enough_for_white_initials", () => {
+    expect(AVATAR_PALETTE).toEqual(["#7C3AED", "#0369A1", "#4F46E5", "#A21CAF", "#475569"]);
+    const lum = (hex: string) => {
+      const [r, g, b] = [1, 3, 5].map((i) => {
+        const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+        return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * (r ?? 0) + 0.7152 * (g ?? 0) + 0.0722 * (b ?? 0);
+    };
+    for (const hex of AVATAR_PALETTE) expect((1 + 0.05) / (lum(hex) + 0.05), hex).toBeGreaterThanOrEqual(4.5);
+  });
+
   it("hero_date_and_avatars", () => {
     expect(heroDate(new Date(2026, 10, 23, 9))).toBe("Monday, 23 November");
     expect(initials("Ana Reyes")).toBe("AR");
-    expect(initials("Olga")).toBe("OL");
-    expect(initials("Mary Ann de Vries")).toBe("MV");
+    expect(initials("Olga")).toBe("O");
+    // Letters only: brackets and other marks are not initials.
+    expect(initials("Alice (requester)")).toBe("AR");
+    expect(initials("Bob (area authority)")).toBe("BA");
+    expect(initials("(admin) Carla")).toBe("AC");
+    expect(initials("Mary Ann de Vries")).toBe("MA");
     expect(initials("")).toBe("?");
+    expect(initials("42 (#)")).toBe("?");
     // Stable per actor, always from the palette.
     expect(avatarColour("actor-1")).toBe(avatarColour("actor-1"));
     for (const id of ["a", "b", "actor-1", "0f3c9a7e-55aa-4b1e-9d1c-123456789abc"])

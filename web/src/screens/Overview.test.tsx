@@ -176,7 +176,7 @@ describe("overview", () => {
       ]),
     );
     renderApp("/sites/s1");
-    expect(await screen.findByText("Two permits are waiting for your approval.")).toBeInTheDocument();
+    expect(await screen.findByText("Two permits are waiting on you.")).toBeInTheDocument();
     // The verdict map is empty here: no count is claimed.
     expect(screen.getByText(copy.overview.mapNotCurrent)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: copy.overview.reviewPermits })).toHaveAttribute("href", "/sites/s1/permits");

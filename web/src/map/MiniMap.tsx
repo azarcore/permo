@@ -84,7 +84,7 @@ export function MiniMap({ site, className }: { site: string; className?: string 
           {current ? copy.overview.miniMapLive : copy.verdict.unknown}
         </span>
       </span>
-      <svg viewBox={drawing.viewBox} className="block h-auto max-h-72 w-full" aria-hidden="true" focusable="false">
+      <svg viewBox={drawing.viewBox} className="mx-auto block h-auto max-h-[26rem] w-full" aria-hidden="true" focusable="false">
         {/* The lowest level first: the ones above are drawn over it. */}
         {[...drawing.levels].reverse().map((l) => (
           <g key={l.level.id}>
@@ -99,7 +99,7 @@ export function MiniMap({ site, className }: { site: string; className?: string 
                   data-space={r.space.id}
                   data-verdict={v}
                   className={ROOM_CLASSES[v]}
-                  strokeWidth={0.8}
+                  strokeWidth={1}
                 />
               );
             })}
@@ -111,8 +111,9 @@ export function MiniMap({ site, className }: { site: string; className?: string 
                     key={`${p.id}-${i}`}
                     points={pts}
                     data-permit={p.id}
-                    className="fill-primary/30 stroke-primary"
-                    strokeWidth={1}
+                    className="fill-primary stroke-primary"
+                    fillOpacity={0.15}
+                    strokeWidth={1.2}
                   />
                 )),
               )}

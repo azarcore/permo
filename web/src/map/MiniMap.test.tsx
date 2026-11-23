@@ -111,7 +111,15 @@ describe("MiniMap", () => {
     expect(plant.getAttribute("class") ?? "").not.toMatch(/verdict-ok/);
     // The permit is drawn in blue on its level.
     const map = screen.getByRole("link", { name: copy.overview.miniMap });
-    expect(map.querySelector('[data-permit="P-7"]')).not.toBeNull();
+    const drawn = map.querySelector('[data-permit="P-7"]');
+    expect(drawn).not.toBeNull();
+    // A blue outline with a light, see-through fill, drawn over the rooms.
+    expect(Number(drawn?.getAttribute("fill-opacity"))).toBeGreaterThan(0);
+    expect(Number(drawn?.getAttribute("fill-opacity"))).toBeLessThanOrEqual(0.2);
+    expect(drawn?.getAttribute("class") ?? "").toContain("stroke-primary");
+    expect(drawn?.getAttribute("class") ?? "").not.toMatch(/fill-primary\/\d/);
+    const all = [...map.querySelectorAll("[data-space], [data-permit]")];
+    expect(all.indexOf(drawn as Element)).toBeGreaterThan(all.indexOf(room("L2-plant")));
     // The hero's summary counts the server's allowed spaces.
     expect(screen.getByText("Right now, hot work is allowed in 2 of 3 spaces.")).toBeInTheDocument();
   });

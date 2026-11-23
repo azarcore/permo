@@ -666,9 +666,9 @@ export const copy = {
     loadingHeadline: "Loading…",
     headlineFailed: "Permits could not be loaded.",
     nothingWaits: "Nothing is waiting on you.",
-    /** "One permit is waiting for your approval.", "12 permits are waiting …". */
+    /** "One permit is waiting on you.", "12 permits are waiting on you." (controls to confirm count too). */
     permitsWaiting: (count: string, n: number) =>
-      n === 1 ? `${count} permit is waiting for your approval.` : `${count} permits are waiting for your approval.`,
+      n === 1 ? `${count} permit is waiting on you.` : `${count} permits are waiting on you.`,
     mapNotCurrent: "The map is not current.",
     /** "Right now, hot work is allowed in 1 of 5 spaces." */
     mapAllowed: (work: string, k: number, n: number) =>
@@ -684,18 +684,48 @@ export const copy = {
     today: "Today on site",
   },
 
-  /** The Overview's "Today on site": the site log in plain words. */
+  /** The Overview's "Today on site": one sentence per site-log event. */
   activity: {
     loading: "Loading the site log…",
     none: "Nothing has happened on this site yet.",
     /** An event this client has no words for. */
     other: "Something changed on this site.",
-    siteCreated: "Site set up",
-    areaClosed: (label: string) => `Closed the area ${label}`,
-    areaReopened: (area: string) => `Reopened the area ${area}`,
-    roleGranted: (role: string, who: string) => `Gave the ${role} role to ${who}`,
-    roleRevoked: (role: string, who: string) => `Took the ${role} role from ${who}`,
-    packsActivated: "Activated rule packs",
+    siteCreated: "The site was set up.",
+    /** "Ana Reyes approved P-1". */
+    did: (who: string, verb: string, what: string) => `${who} ${verb} ${what}`,
+    /** "Ana Reyes tried to approve P-1 — refused". */
+    tried: (who: string, verb: string, what: string) => `${who} tried to ${verb} ${what} — refused`,
+    /** What someone did to a permit: [done, tried to …]. */
+    permitVerbs: {
+      create: ["created", "create"],
+      request: ["requested", "request"],
+      approve: ["approved", "approve"],
+      reject: ["rejected", "reject"],
+      issue: ["issued", "issue"],
+      suspend: ["suspended", "suspend"],
+      resume: ["resumed", "resume"],
+      complete: ["completed the work on", "complete the work on"],
+      close: ["closed", "close"],
+      cancel: ["cancelled", "cancel"],
+      handover: ["handed over", "hand over"],
+      accept_handover: ["accepted the handover of", "accept the handover of"],
+      withdraw_handover: ["withdrew the handover of", "withdraw the handover of"],
+      override: ["overrode", "override"],
+    } as Record<string, readonly [string, string]>,
+    /** A transition this client does not know. */
+    changedPermit: ["changed", "change"] as const,
+    confirmed: (control: string) => [`confirmed the ${control} on`, `confirm the ${control} on`] as const,
+    closedArea: ["closed area", "close area"] as const,
+    reopenedArea: ["reopened area", "reopen area"] as const,
+    activatedPacks: ["activated", "activate"] as const,
+    rulePacks: "rule packs",
+    roleGranted: (who: string, role: string, to: string) => `${who} gave ${to} the ${role} role`,
+    roleRevoked: (who: string, role: string, from: string) => `${who} took the ${role} role from ${from}`,
+    /** The site clock: "GAS-1 expired", else "The site clock updated GAS-1". */
+    expired: (ids: string) => `${ids} expired`,
+    clockUpdated: (ids: string) => `The site clock updated ${ids}`,
+    /** "someone" mid-sentence. */
+    someoneLower: "someone",
   },
 
   me: {

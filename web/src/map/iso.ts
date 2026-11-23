@@ -31,8 +31,6 @@ const PAD = 4;
 /** How thick a slab is drawn (its edge, below its top). */
 export const SLAB_THICKNESS = 4;
 const CIRCLE_SIDES = 16;
-/** How much taller than wide the drawing may grow with many levels. */
-const MAX_ASPECT = 1.2;
 
 /** A plan part's outline as model (x, y) points. */
 function outline(part: PlanPart): [number, number][] {
@@ -77,8 +75,9 @@ export function isoLevels(spaces: readonly SpaceView[], opts: { width?: number }
   const k = (width - 2 * PAD) / span;
   const depth = (span * k) / 2; // one slab's height on the drawing
   const n = sheets.length;
-  const gap =
-    n > 1 ? Math.max(depth * 0.12, Math.min(depth * 0.35 + 8, (MAX_ASPECT * width - depth) / (n - 1))) : 0;
+  // Pulled apart: each level starts below the one above it (slab edge and
+  // a margin included), so no slab covers the rooms of the level below.
+  const gap = n > 1 ? depth + SLAB_THICKNESS + Math.max(4, depth * 0.08) : 0;
 
   const project = (pts: readonly [number, number][], offset: number) =>
     pts

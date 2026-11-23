@@ -1,5 +1,6 @@
-// "Today on site": the latest changes in the site log, in the plain words
-// the permit history uses, each with the actor's initials. Display only.
+// "Today on site": the latest changes in the site log, one sentence each
+// ("Ana Reyes approved P-1", "Olga tried to approve P-1 — refused", "GAS-1
+// expired"), with the actor's initials and the time. Display only.
 //
 // Bounded: one read starts WINDOW events before the site's head seq (from
 // `GET /api/sites/{site}`) and reads forward (at most MAX_PAGES pages, if
@@ -14,7 +15,7 @@ import { ClockIcon } from "lucide-react";
 import { api, apiPath, userMessage } from "../api/client";
 import type { EventBody } from "../api/events";
 import { keys } from "../api/keys";
-import { useMembers, type MemberView } from "../api/queries";
+import { useMembers } from "../api/queries";
 import { useSite } from "../api/sites";
 import { ErrorNotice } from "../app/Notice";
 import { copy, roleLabel } from "../copy";
@@ -68,37 +69,57 @@ function shown(row: EventRow): boolean {
 }
 
 interface Line {
-  /** What happened. */
+  /** What happened, as one sentence. */
   text: string;
   /** Who did it (an actor id, never shown), or null for the site itself. */
   actor: string | null;
 }
 
-/** The event in plain words (the permit history's, where it has them). */
-function describe(e: EventBody, members: readonly MemberView[] | undefined): Line {
+type Verbs = readonly [done: string, tried: string];
+
+/** "<Name> approved P-1", or "<Name> tried to approve P-1 — refused". */
+function sentence(who: string, verbs: Verbs, what: string, refused: boolean): string {
+  return refused ? copy.activity.tried(who, verbs[1], what) : copy.activity.did(who, verbs[0], what);
+}
+
+/** A control kind in words: "fire-watch" → "fire watch". */
+const controlWords = (kind: string) => kind.replace(/[-_]+/g, " ");
+
+/** The event as one sentence; `name` names an actor ("Someone" when unknown). */
+function describe(e: EventBody, name: (actor: string) => string): Line {
   const by = (e as { by?: unknown }).by;
   const actor = typeof by === "string" ? by : null;
+  const who = actor === null ? copy.answer.someone : name(actor);
+  const refused = "outcome" in e && e.outcome.result === "error";
+  const lower = (n: string) => (n === copy.answer.someone ? copy.activity.someoneLower : n);
+  const verbs = copy.activity.permitVerbs;
   switch (e.kind) {
     case "permit_created":
-      return { text: `${copy.history.created} · ${e.permit}`, actor };
+      return { text: sentence(who, verbs.create ?? copy.activity.changedPermit, e.permit, refused), actor };
     case "permit_transitioned":
-      return { text: `${copy.history.transition(e.transition.name)} · ${e.permit}`, actor };
+      return {
+        text: sentence(who, verbs[e.transition.name] ?? copy.activity.changedPermit, e.permit, refused),
+        actor,
+      };
     case "control_confirmed":
-      return { text: `${copy.history.control(e.control)} · ${e.permit}`, actor };
+      return { text: sentence(who, copy.activity.confirmed(controlWords(e.control)), e.permit, refused), actor };
     case "permit_overridden":
-      return { text: `${copy.history.overridden(e.category, e.duration_minutes)} · ${e.permit}`, actor };
-    case "ticked":
-      return { text: `${copy.history.ticked} · ${e.changed.join(", ")}`, actor: null };
+      return { text: sentence(who, verbs.override ?? copy.activity.changedPermit, e.permit, refused), actor };
+    case "ticked": {
+      const ids = e.changed.join(", ");
+      const isExpired = e.outcome.result === "state" && e.outcome.state === "expired";
+      return { text: isExpired ? copy.activity.expired(ids) : copy.activity.clockUpdated(ids), actor: null };
+    }
     case "area_closed":
-      return { text: copy.activity.areaClosed(e.label), actor };
+      return { text: sentence(who, copy.activity.closedArea, e.label, refused), actor };
     case "area_reopened":
-      return { text: copy.activity.areaReopened(e.area), actor };
+      return { text: sentence(who, copy.activity.reopenedArea, e.area, refused), actor };
     case "role_granted":
-      return { text: copy.activity.roleGranted(roleLabel(e.role), actorLabel(members, e.actor)), actor };
+      return { text: copy.activity.roleGranted(who, roleLabel(e.role), lower(name(e.actor))), actor };
     case "role_revoked":
-      return { text: copy.activity.roleRevoked(roleLabel(e.role), actorLabel(members, e.actor)), actor };
+      return { text: copy.activity.roleRevoked(who, roleLabel(e.role), lower(name(e.actor))), actor };
     case "packs_activated":
-      return { text: copy.activity.packsActivated, actor };
+      return { text: sentence(who, copy.activity.activatedPacks, copy.activity.rulePacks, refused), actor };
     case "site_created":
       return { text: copy.activity.siteCreated, actor: null };
     default:
@@ -107,9 +128,9 @@ function describe(e: EventBody, members: readonly MemberView[] | undefined): Lin
 }
 
 /** Never throws: a known kind with an unexpected body gets the neutral sentence. */
-function line(e: EventBody, members: readonly MemberView[] | undefined): Line {
+function line(e: EventBody, name: (actor: string) => string): Line {
   try {
-    return describe(e, members);
+    return describe(e, name);
   } catch {
     const by = (e as { by?: unknown }).by;
     return { text: copy.activity.other, actor: typeof by === "string" ? by : null };
@@ -162,7 +183,7 @@ export function SiteActivity({ site, limit = 6 }: { site: string; limit?: number
   return (
     <ul className="px-5">
       {rows.map((row) => {
-        const { text, actor } = line(row.event, members.data);
+        const { text, actor } = line(row.event, (id) => actorLabel(members.data, id));
         const name = actor === null ? null : actorLabel(members.data, actor);
         return (
           <li key={row.seq} className="flex items-center gap-3 border-t border-hairline py-3 first:border-t-0">
@@ -170,7 +191,6 @@ export function SiteActivity({ site, limit = 6 }: { site: string; limit?: number
             <div className="grid min-w-0 gap-0.5">
               <p className="text-sm font-bold break-words">{text}</p>
               <p className="text-xs text-muted-foreground">
-                {name !== null && <>{name} · </>}
                 <time dateTime={row.recorded_at}>{whenShort(row.recorded_at)}</time>
               </p>
             </div>

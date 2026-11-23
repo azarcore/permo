@@ -18,7 +18,9 @@ const OLGA = "actor-olga";
 const STRANGER = "0f3c9a7e-55aa-4b1e-9d1c-123456789abc";
 
 const box = { type: "box", min: { x: 0, y: 0, z: 0 }, max: { x: 1, y: 1, z: 1 } };
-const ok = { kind: "accepted" };
+const ok = { result: "ok" };
+const refused = { result: "error", error: "forbidden" };
+const expired = { result: "state", state: "expired" };
 
 function row(seq: number, event: Record<string, unknown>) {
   return { seq, kind: event.kind, recorded_at: `2026-11-23T08:${String(seq).padStart(2, "0")}:00Z`, event };
@@ -90,20 +92,22 @@ describe("SiteActivity", () => {
     const items = await within(card).findAllByRole("listitem");
     // The latest six changes, newest first.
     expect(items).toHaveLength(6);
-    const text = items.map((li) => li.textContent ?? "");
-    expect(text[0]).toContain(`${copy.history.transition("issue")} · P-1`);
-    expect(text[0]).toContain("Ana Reyes");
-    expect(text[1]).toContain(copy.history.ticked);
-    expect(text[2]).toContain(copy.history.overridden("fire", 30));
-    expect(text[2]).toContain("Olga");
-    expect(text[3]).toContain(copy.activity.areaClosed("Scaffold"));
-    expect(text[4]).toContain(copy.history.control("fire-watch"));
-    expect(text[5]).toContain(`${copy.history.transition("approve")} · P-1`);
+    // One sentence per event (the time on the line below).
+    const said = items.map((li) => li.querySelector("p")?.textContent);
+    expect(said).toEqual([
+      "Ana Reyes issued P-1",
+      "The site clock updated P-1",
+      "Olga overrode P-1",
+      "Olga closed area Scaffold",
+      "Ana Reyes confirmed the fire watch on P-1",
+      "Olga approved P-1",
+    ]);
+    expect(at(items, 0).querySelectorAll("p")[1]?.textContent).toMatch(/^(Today|\d+ \w+( \d{4})?) \d\d:\d\d$/);
     expect(card.textContent).not.toContain("P-0");
     // Avatars: the actor's initials, a palette colour fixed per actor.
     const avatar = (li: HTMLElement) => li.querySelector<HTMLElement>("[data-avatar]");
     expect(avatar(at(items, 0))?.textContent).toBe("AR");
-    expect(avatar(at(items, 2))?.textContent).toBe("OL");
+    expect(avatar(at(items, 2))?.textContent).toBe("O");
     expect(AVATAR_PALETTE).toContain(avatar(at(items, 0))?.dataset.avatar);
     expect(avatar(at(items, 0))?.dataset.avatar).toBe(avatar(at(items, 4))?.dataset.avatar);
     // Bounded: read from shortly before the head, never the whole log.
@@ -131,15 +135,39 @@ describe("SiteActivity", () => {
     const card = await screen.findByRole("region", { name: copy.overview.today });
     const items = await within(card).findAllByRole("listitem");
     expect(items).toHaveLength(3);
-    expect(at(items, 1).textContent).toContain(copy.activity.other);
-    expect(at(items, 1).textContent).toContain(copy.answer.someone);
-    expect(at(items, 2).textContent).toContain(copy.answer.someone);
-    // Newest first: the role given to an unknown actor names them "Someone" too.
-    expect(at(items, 0).textContent).toContain(copy.activity.roleGranted("site admin", copy.answer.someone));
-    expect(at(items, 0).textContent).toContain("Ana Reyes");
+    const said = items.map((li) => li.querySelector("p")?.textContent);
+    expect(said).toEqual([
+      "Ana Reyes gave someone the site admin role",
+      copy.activity.other,
+      "Someone created P-1",
+    ]);
     expect(card.innerHTML).not.toContain(STRANGER);
     expect(card.innerHTML).not.toContain("something_new");
     expect(card.innerHTML).not.toContain("something new");
+  });
+
+  it("activity_refused_requested_and_expired", async () => {
+    const events = [
+      row(1, { kind: "permit_created", by: ANA, permit: "E-1", permit_type: "x", holder: ANA, volume: box, window: { start: "x", end: null }, now: "x", outcome: ok }),
+      row(2, { kind: "permit_transitioned", by: ANA, permit: "E-1", transition: { name: "request" }, now: "x", outcome: ok, decision: null, rechecks: [], signature: null }),
+      row(3, { kind: "permit_transitioned", by: OLGA, permit: "E-1", transition: { name: "approve" }, now: "x", outcome: refused, decision: null, rechecks: [], signature: null }),
+      row(4, { kind: "ticked", now: "x", changed: ["E-1"], outcome: expired, rechecks: [] }),
+      row(5, { kind: "permit_transitioned", by: OLGA, permit: "E-1", transition: { name: "close" }, now: "x", outcome: ok, decision: null, rechecks: [], signature: null }),
+      row(6, { kind: "permit_transitioned", by: OLGA, permit: "E-1", transition: { name: "teleport" }, now: "x", outcome: ok, decision: null, rechecks: [], signature: null }),
+    ];
+    mockFetch(...routes(6, events));
+    renderApp("/sites/s1");
+    const card = await screen.findByRole("region", { name: copy.overview.today });
+    const items = await within(card).findAllByRole("listitem");
+    expect(items.map((li) => li.querySelector("p")?.textContent)).toEqual([
+      "Olga changed E-1",
+      "Olga closed E-1",
+      "E-1 expired",
+      "Olga tried to approve E-1 — refused",
+      "Ana Reyes requested E-1",
+      "Ana Reyes created E-1",
+    ]);
+    expect(card.textContent).not.toContain("teleport");
   });
 
   it("activity_failure_offers_retry", async () => {
@@ -153,6 +181,6 @@ describe("SiteActivity", () => {
     const alert = await within(card).findByRole("alert");
     fail = false;
     within(alert).getByRole("button", { name: copy.errors.retry }).click();
-    expect(await within(card).findByText(copy.history.ticked, { exact: false })).toBeInTheDocument();
+    expect(await within(card).findByText("The site clock updated P-1")).toBeInTheDocument();
   });
 });

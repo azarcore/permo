@@ -45,8 +45,11 @@ export function heroDate(now: Date): string {
   return `${weekday}, ${date}`;
 }
 
-/** Avatar colours: violet, sky, indigo, fuchsia, slate (never a safety colour). */
-export const AVATAR_PALETTE = ["#8B5CF6", "#0EA5E9", "#6366F1", "#D946EF", "#64748B"] as const;
+/**
+ * Avatar colours: violet, sky, indigo, fuchsia, slate (never a safety
+ * colour), each dark enough for white initials (at least 4.5:1).
+ */
+export const AVATAR_PALETTE = ["#7C3AED", "#0369A1", "#4F46E5", "#A21CAF", "#475569"] as const;
 
 /** A colour from the palette, fixed per actor id (FNV-1a hash). */
 export function avatarColour(actor: string): (typeof AVATAR_PALETTE)[number] {
@@ -58,12 +61,16 @@ export function avatarColour(actor: string): (typeof AVATAR_PALETTE)[number] {
   return AVATAR_PALETTE[(h >>> 0) % AVATAR_PALETTE.length] ?? AVATAR_PALETTE[4];
 }
 
-/** "Ana Reyes" → "AR", "Olga" → "OL"; "?" for no name. */
+/**
+ * Initials in letters only: the first letter of the first word and of the
+ * next word that has a letter ("Alice (requester)" → "AR"); one word, one
+ * letter ("Olga" → "O"); "?" for no letters at all.
+ */
 export function initials(name: string): string {
-  const words = name.trim().split(/\s+/).filter((w) => w !== "");
-  const first = words[0];
-  if (first === undefined) return "?";
-  const last = words[words.length - 1] ?? first;
-  const pair = words.length === 1 ? [...first].slice(0, 2).join("") : `${[...first][0] ?? ""}${[...last][0] ?? ""}`;
-  return pair.toUpperCase();
+  const words = name
+    .split(/\s+/)
+    .map((w) => w.replace(/[^\p{L}]/gu, ""))
+    .filter((w) => w !== "");
+  const letters = words.slice(0, 2).map((w) => [...w][0] ?? "");
+  return letters.length === 0 ? "?" : letters.join("").toUpperCase();
 }

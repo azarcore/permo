@@ -17,3 +17,18 @@ export function toLocalInput(t: number): string {
 export function fromLocalInput(value: string): number {
   return value === "" ? NaN : new Date(value).getTime();
 }
+
+/** "Today 02:42", or "21 Nov 18:05" on another day: local time, 24-hour clock. */
+export function whenShort(t: string, now: Date = new Date()): string {
+  const d = new Date(t);
+  if (Number.isNaN(d.getTime())) return t;
+  const p = (n: number) => String(n).padStart(2, "0");
+  const hm = `${p(d.getHours())}:${p(d.getMinutes())}`;
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) return `Today ${hm}`;
+  const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getMonth()];
+  return `${d.getDate()} ${month} ${hm}`;
+}

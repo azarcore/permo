@@ -545,6 +545,22 @@ export const copy = {
     otherSpace: "Other space",
   },
 
+  reasons: {
+    underWay: (work: string, id: string) => `${work} ${id} is under way here.`.replace("  ", " "),
+    underWayId: (id: string) => `${id} is under way here.`,
+    hazards: (tags: string) => `Hazards: ${tags}.`,
+    hazardOnly: (tags: string) => `Hazards here: ${tags}.`,
+    forbidden: (a: string, b: string) => `${a} is never allowed near ${b}.`,
+    conditional: (a: string, b: string) => `${a} near ${b} needs controls.`,
+    thisWork: "This work",
+    otherWork: "other work",
+    areaClosed: (label: string) => `This area is closed: ${label}.`,
+    controlMissing: (k: string) => `Needs ${k} confirmed.`,
+    controlExpired: (k: string) => `${k} has expired. Confirm it again.`,
+    constraint: (c: string) => `A site rule (${c}) is not met.`,
+    cannotCheck: (message: string) => `Permo couldn't check this: ${message}`,
+  },
+
   people: {
     you: "you",
   },

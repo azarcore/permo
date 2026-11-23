@@ -78,7 +78,7 @@ export function MiniMap({ site, className }: { site: string; className?: string 
         className,
       )}
     >
-      <span className="flex items-center justify-between gap-2 px-1 pb-1.5 text-xs font-bold text-muted-foreground">
+      <span aria-hidden="true" className="flex items-center justify-between gap-2 px-1 pb-1.5 text-xs font-bold text-muted-foreground">
         <span className="truncate">{workType === undefined ? copy.map.title : copy.overview.miniMapCaption(workType.name)}</span>
         <span className={cn("shrink-0", current && "text-primary")}>
           {current ? copy.overview.miniMapLive : copy.verdict.unknown}

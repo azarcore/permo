@@ -111,6 +111,8 @@ describe("MiniMap", () => {
     expect(plant.getAttribute("class") ?? "").not.toMatch(/verdict-ok/);
     // The permit is drawn in blue on its level.
     const map = screen.getByRole("link", { name: copy.overview.miniMap });
+    // The link's name is the label alone: the visible caption is hidden from it (axe label-content-name-mismatch).
+    expect(map.querySelector('span[aria-hidden="true"]')).not.toBeNull();
     const drawn = map.querySelector('[data-permit="P-7"]');
     expect(drawn).not.toBeNull();
     // A blue outline with a light, see-through fill, drawn over the rooms.

@@ -10,12 +10,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TOKEN_KEY } from "../api/auth";
 import { copy } from "../copy";
 import { json, mockFetch, on, renderApp, type Route, type SeenRequest } from "../test/harness";
+import { VIEW_STORAGE_KEY } from "./ViewSwitch";
 
 // jsdom has no WebGL: the lazily loaded 3D view is replaced.
-// The stand-in lists the permits it was given to draw.
+// The stand-in lists the permits it was given to draw, and echoes the
+// selection and whether the data is current.
 vi.mock("./Scene3D", () => ({
-  default: ({ permits }: { permits: { id: string }[] }) => (
-    <div data-testid="scene3d">{permits.map((p) => p.id).join(",")}</div>
+  default: ({
+    permits,
+    selected,
+    current,
+  }: {
+    permits: { id: string }[];
+    selected: string | null;
+    current: boolean;
+  }) => (
+    <div data-testid="scene3d" data-selected={selected ?? ""} data-current={String(current)}>
+      {permits.map((p) => p.id).join(",")}
+    </div>
   ),
 }));
 
@@ -161,8 +173,11 @@ function verdictRequests(seen: SeenRequest[]): URLSearchParams[] {
   return seen.filter(isVerdictMap).map((r) => new URL(r.url, "http://x").searchParams);
 }
 
+/** A row of the list of spaces (the plan's rooms are buttons of the same name). */
 const spaceButton = (name: string) =>
-  screen.getByRole("button", { name: new RegExp(`^${name}\\b`) });
+  within(screen.getByRole("list", { name: copy.map.spaces })).getByRole("button", {
+    name: new RegExp(`^${name}\\b`),
+  });
 
 /** Waits until the map shows current verdicts (live, data loaded). */
 async function mapReady() {
@@ -171,14 +186,42 @@ async function mapReady() {
   return list;
 }
 
+/** Phone: the list shows one level; waits until its verdicts are in. */
+async function phoneReady() {
+  const list = await screen.findByRole("list", { name: copy.map.spaces });
+  await waitFor(() => expect(within(list).getAllByText(copy.verdict.green).length).toBeGreaterThan(0));
+}
+
+/** The question "Can I do [work type] [time]?" and its two picker buttons. */
+const question = () => screen.getByRole("heading", { level: 1 });
+const pickers = () => within(question()).getAllByRole("button");
+
+async function pickWorkType(name: string) {
+  await screen.findByRole("heading", { level: 1, name: /Can I do/ });
+  fireEvent.click(pickers()[0] as HTMLElement);
+  const group = screen.getByRole("group", { name: copy.map.workType });
+  fireEvent.click(within(group).getByRole("button", { name }));
+}
+
+async function openTime() {
+  await screen.findByRole("heading", { level: 1, name: /Can I do/ });
+  fireEvent.click(pickers()[1] as HTMLElement);
+}
+
+const viewSwitch = () => screen.getByRole("group", { name: copy.map.viewSwitch });
+const chooseView = (name: string) =>
+  fireEvent.click(within(viewSwitch()).getByRole("button", { name }));
+
 beforeEach(() => {
   sessionStorage.setItem(TOKEN_KEY, "tok");
+  localStorage.clear();
   overrides = {};
   permits = [permit];
 });
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 const ticked = (seq: number) =>
@@ -198,15 +241,14 @@ describe("site map", () => {
     // No end chosen: open-ended, as the server reads an absent end.
     expect(first?.has("end")).toBe(false);
 
-    fireEvent.change(screen.getByLabelText(copy.map.workType), {
-      target: { value: "core/electrical" },
-    });
+    await pickWorkType("Electrical work");
     await waitFor(() =>
       expect(verdictRequests(seen).at(-1)?.get("work_type")).toBe("core/electrical"),
     );
     // The plant room is not red for electrical work.
     await waitFor(() => expect(screen.queryAllByText(copy.verdict.red)).toHaveLength(0));
 
+    await openTime();
     fireEvent.click(screen.getByRole("radio", { name: copy.map.pickTime }));
     fireEvent.change(screen.getByLabelText(copy.map.at), {
       target: { value: "2026-12-01T09:30" },
@@ -224,6 +266,10 @@ describe("site map", () => {
     const { seen } = mockFetch(...siteRoutes());
     renderApp("/sites/s1/map");
     await mapReady();
+    await openTime();
+    fireEvent.click(screen.getByRole("checkbox", { name: copy.map.setEnd }));
+    // Offered but empty: still open-ended.
+    expect(verdictRequests(seen).at(-1)?.has("end")).toBe(false);
     fireEvent.change(screen.getByLabelText(copy.map.until), {
       target: { value: "2026-12-01T17:00" },
     });
@@ -244,6 +290,8 @@ describe("site map", () => {
     mockFetch(...siteRoutes());
     renderApp("/sites/s1/map");
     await mapReady();
+    await screen.findByRole("group", { name: copy.map.viewSwitch });
+    chooseView(copy.map.view3dName);
     const scene = await screen.findByTestId("scene3d");
     await waitFor(() => expect(scene.textContent).toContain("P-expired"));
     const drawn = (scene.textContent ?? "").split(",");
@@ -257,13 +305,13 @@ describe("site map", () => {
     await mapReady();
     fireEvent.click(spaceButton("Level 2 plant room"));
     const panel = await screen.findByRole("region", { name: "Level 2 plant room" });
-    expect(within(panel).getByText(copy.verdict.red)).toBeInTheDocument();
+    expect(within(panel).getByText(copy.answer.verdict.red)).toBeInTheDocument();
 
     // The server's decision changes (the gas-line permit closed).
     overrides = { "L2-plant": "green" };
     stream.push(ticked(10));
-    await waitFor(() => expect(within(panel).getByText(copy.verdict.green)).toBeInTheDocument());
-    expect(within(panel).queryByText(copy.verdict.red)).toBeNull();
+    await waitFor(() => expect(within(panel).getByText(copy.answer.verdict.green)).toBeInTheDocument());
+    expect(within(panel).queryByText(copy.answer.verdict.red)).toBeNull();
     expect(within(panel).queryByText("Gas-line work is active in this space.")).toBeNull();
   });
 
@@ -274,12 +322,12 @@ describe("site map", () => {
     await mapReady();
     fireEvent.click(spaceButton("Level 2 plant room"));
     const panel = await screen.findByRole("region", { name: "Level 2 plant room" });
-    expect(within(panel).getByText(copy.verdict.red)).toBeInTheDocument();
+    expect(within(panel).getByText(copy.answer.verdict.red)).toBeInTheDocument();
 
     // No frame (not even a keep-alive) for over 20 s.
     await act(() => vi.advanceTimersByTimeAsync(21_000));
-    expect(within(panel).getByText(copy.verdict.unknown)).toBeInTheDocument();
-    expect(within(panel).queryByText(copy.verdict.red)).toBeNull();
+    expect(within(panel).getByText(copy.answer.verdict.unknown)).toBeInTheDocument();
+    expect(within(panel).queryByText(copy.answer.verdict.red)).toBeNull();
     expect(within(panel).getByText(copy.decision.notCurrent)).toBeInTheDocument();
     expect(screen.getByText(copy.live.bannerStale)).toBeInTheDocument();
   });
@@ -334,9 +382,7 @@ describe("site map", () => {
     const list = await mapReady();
 
     // Away to electrical work: the hot-work map stays cached, unobserved.
-    fireEvent.change(screen.getByLabelText(copy.map.workType), {
-      target: { value: "core/electrical" },
-    });
+    await pickWorkType("Electrical work");
     await waitFor(() => expect(within(list).queryAllByText(copy.verdict.red)).toHaveLength(0));
     await waitFor(() => expect(within(list).getAllByText(copy.verdict.green)).toHaveLength(5));
 
@@ -347,9 +393,7 @@ describe("site map", () => {
 
     // Back to hot work: the cached map is known to be out of date.
     holdHot = true;
-    fireEvent.change(screen.getByLabelText(copy.map.workType), {
-      target: { value: "core/hot-work" },
-    });
+    await pickWorkType("Hot work");
     await waitFor(() => expect(within(list).getAllByText(copy.verdict.unknown)).toHaveLength(6));
     await act(() => vi.advanceTimersByTimeAsync(1_000));
     expect(within(list).getAllByText(copy.verdict.unknown)).toHaveLength(6);
@@ -411,16 +455,17 @@ describe("site map", () => {
 
     fireEvent.click(spaceButton("Level 2 plant room"));
     const panel = await screen.findByRole("region", { name: "Level 2 plant room" });
-    expect(within(panel).getByText(copy.verdict.red)).toBeInTheDocument();
-    expect(within(panel).getByText("Gas-line work is active in this space.")).toBeInTheDocument();
+    expect(within(panel).getByText(copy.answer.verdict.red)).toBeInTheDocument();
+    // The server's own message is one click away (inside Details).
+    expect(within(panel).getAllByText("Gas-line work is active in this space.").length).toBeGreaterThan(0);
     expect(within(panel).getByText("core/gas-line")).toBeInTheDocument();
     const link = within(panel).getByRole("link", { name: /P-7/ });
     expect(link).toHaveAttribute("href", "/sites/s1/permits/P-7");
 
     fireEvent.click(spaceButton("Level 2 office"));
     const office = await screen.findByRole("region", { name: "Level 2 office" });
-    expect(within(office).getByText(copy.verdict.conditional)).toBeInTheDocument();
-    expect(within(office).getByText("fire-watch")).toBeInTheDocument();
+    expect(within(office).getByText(copy.answer.verdict.conditional)).toBeInTheDocument();
+    expect(within(office).getByText("fire watch")).toBeInTheDocument();
   });
 
   it("space_list_is_keyboard_navigable", async () => {
@@ -477,6 +522,181 @@ describe("site map", () => {
     expect(within(list).queryByText(copy.verdict.red)).toBeNull();
     expect(within(list).queryByText(copy.verdict.green)).toBeNull();
     expect(screen.getByText(copy.live.bannerConnecting)).toBeInTheDocument();
+  });
+
+  it("question_bar_sentence_and_pickers", async () => {
+    const { seen } = mockFetch(...siteRoutes());
+    renderApp("/sites/s1/map");
+    const heading = await screen.findByRole("heading", { level: 1, name: /Can I do/ });
+    expect(heading.textContent).toMatch(/Can I do .* right now\?/);
+    expect(heading).toHaveTextContent("Can I do Hot work right now?");
+
+    await pickWorkType("Electrical work");
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
+        "Can I do Electrical work right now?",
+      ),
+    );
+
+    await openTime();
+    fireEvent.click(screen.getByRole("radio", { name: copy.map.pickTime }));
+    // No end until the user asks for one.
+    expect(screen.queryByLabelText(copy.map.until)).toBeNull();
+    fireEvent.change(screen.getByLabelText(copy.map.at), { target: { value: "2026-12-01T09:30" } });
+    const picked = new Date("2026-12-01T09:30").toISOString().replace(/\.\d{3}Z$/, "Z");
+    await waitFor(() => expect(verdictRequests(seen).at(-1)?.get("start")).toBe(picked));
+    expect(verdictRequests(seen).at(-1)?.get("work_type")).toBe("core/electrical");
+    // `until` stays absent until "Set an end".
+    expect(verdictRequests(seen).at(-1)?.has("end")).toBe(false);
+    expect(screen.queryByLabelText(copy.map.until)).toBeNull();
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/Can I do Electrical work at /);
+    fireEvent.keyDown(screen.getByRole("group", { name: copy.map.time }), { key: "Escape" });
+    expect(screen.queryByLabelText(copy.map.at)).toBeNull();
+  });
+
+  it("view_switch_keeps_selection_and_grey", async () => {
+    const stream = pushableStream();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mockFetch(stream.route, ...siteRoutes());
+    renderApp("/sites/s1/map");
+    const list = await mapReady();
+    fireEvent.click(spaceButton("Level 2 plant room"));
+    expect(await screen.findByRole("region", { name: "Level 2 plant room" })).toBeInTheDocument();
+
+    // The feed goes quiet: nothing shown is current.
+    await act(() => vi.advanceTimersByTimeAsync(21_000));
+    const allGrey = async () => {
+      await waitFor(() => expect(within(list).getAllByText(copy.verdict.unknown)).toHaveLength(6));
+      expect(within(list).queryByText(copy.verdict.red)).toBeNull();
+      const panel = screen.getByRole("region", { name: "Level 2 plant room" });
+      expect(within(panel).getByText(copy.answer.verdict.unknown)).toBeInTheDocument();
+      expect(within(panel).queryByText(copy.answer.verdict.red)).toBeNull();
+    };
+    await allGrey();
+
+    chooseView(copy.map.view3dName);
+    const scene = await screen.findByTestId("scene3d");
+    expect(scene).toHaveAttribute("data-selected", "L2-plant");
+    expect(scene).toHaveAttribute("data-current", "false");
+    await allGrey();
+
+    chooseView(copy.map.viewPlans);
+    expect(screen.queryByTestId("scene3d")).toBeNull();
+    expect(spaceButton("Level 2 plant room")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("group", { name: copy.plan.sheetLabel("Level 2") })).toBeInTheDocument();
+    await allGrey();
+  });
+
+  it("view_choice_remembered", async () => {
+    mockFetch(...siteRoutes());
+    const first = renderApp("/sites/s1/map");
+    await screen.findByRole("group", { name: copy.map.viewSwitch });
+    expect(screen.queryByTestId("scene3d")).toBeNull();
+    chooseView(copy.map.view3dName);
+    await screen.findByTestId("scene3d");
+    expect(localStorage.getItem(VIEW_STORAGE_KEY)).toBe("3d");
+    first.unmount();
+
+    renderApp("/sites/s1/map");
+    expect(await screen.findByTestId("scene3d")).toBeInTheDocument();
+    expect(within(viewSwitch()).getByRole("button", { name: copy.map.view3dName })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it("view_choice_storage_that_throws_still_shows_plans", async () => {
+    const getItem = Storage.prototype.getItem;
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(function (this: Storage, k: string) {
+      if (k === VIEW_STORAGE_KEY) throw new Error("blocked");
+      return getItem.call(this, k);
+    });
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k === VIEW_STORAGE_KEY) throw new Error("blocked");
+      setItem.call(this, k, v);
+    });
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/map");
+    await screen.findByRole("group", { name: copy.map.viewSwitch });
+    expect(screen.queryByTestId("scene3d")).toBeNull();
+    expect(screen.getByRole("group", { name: copy.plan.sheetLabel("Level 2") })).toBeInTheDocument();
+    // Choosing still works for this visit.
+    chooseView(copy.map.view3dName);
+    expect(await screen.findByTestId("scene3d")).toBeInTheDocument();
+    vi.restoreAllMocks();
+  });
+
+  it("phone_shows_one_level_with_tabs", async () => {
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((query: string) => ({
+        matches: query === "(max-width: 767px)",
+        media: query,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      })),
+    );
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/map");
+    await phoneReady();
+    expect(screen.queryByRole("combobox", { name: copy.map.level })).toBeNull();
+    const tabs = screen.getByRole("tablist", { name: copy.map.level });
+    expect(within(tabs).queryByRole("tab", { name: copy.map.allLevels })).toBeNull();
+    // Starts on the first level.
+    expect(within(tabs).getByRole("tab", { name: "Level 1" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getAllByRole("group", { name: /plan$/ })).toHaveLength(1);
+    expect(screen.getByRole("group", { name: copy.plan.sheetLabel("Level 1") })).toBeInTheDocument();
+
+    fireEvent.click(within(tabs).getByRole("tab", { name: "Level 2" }));
+    expect(screen.getAllByRole("group", { name: /plan$/ })).toHaveLength(1);
+    expect(screen.getByRole("group", { name: copy.plan.sheetLabel("Level 2") })).toBeInTheDocument();
+    expect(within(tabs).getByRole("tab", { name: "Level 2" })).toHaveTextContent("L2");
+  });
+
+  it("phone_starts_on_the_level_of_the_selected_room", async () => {
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((query: string) => ({
+        matches: true,
+        media: query,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      })),
+    );
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/map");
+    await phoneReady();
+    // Selecting from the list (which shows the one level) stays on it.
+    fireEvent.click(spaceButton("Level 1 plant room"));
+    const tabs = screen.getByRole("tablist", { name: copy.map.level });
+    expect(within(tabs).getByRole("tab", { name: "Level 1" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("areas_moved_to_own_screen", async () => {
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/map");
+    await mapReady();
+    expect(screen.queryByRole("region", { name: "Closed areas" })).toBeNull();
+    expect(screen.queryByText("Close an area")).toBeNull();
+    // A requester has no link (the server would refuse).
+    expect(screen.queryByRole("link", { name: copy.map.areasLink })).toBeNull();
+  });
+
+  it("areas_link_for_an_area_authority", async () => {
+    mockFetch(
+      on("GET", "/api/sites/s1", () =>
+        json(200, { site: "s1", seq: 3, packs: [], roles_of_caller: ["area-authority"] }),
+      ),
+      ...siteRoutes(),
+    );
+    renderApp("/sites/s1/map");
+    await mapReady();
+    expect(await screen.findByRole("link", { name: copy.map.areasLink })).toHaveAttribute(
+      "href",
+      "/sites/s1/areas",
+    );
+    expect(screen.queryByText("Close an area")).toBeNull();
   });
 
   it("three_is_lazy_loaded", () => {

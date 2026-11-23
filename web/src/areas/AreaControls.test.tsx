@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TOKEN_KEY } from "../api/auth";
+import { copy } from "../copy";
 import { json, mockFetch, on, renderApp } from "../test/harness";
 import { PLANT_SHAPE, recorded, siteRoutes } from "../override/fixtures";
 
@@ -29,9 +30,8 @@ async function region() {
 describe("area controls", () => {
   it("area_controls_hidden_without_role", async () => {
     mockFetch(on("GET", "/api/sites/s1/areas", () => json(200, areas)), ...siteRoutes({ roles: ["requester"] }));
-    renderApp("/sites/s1/map");
-    await screen.findByRole("heading", { level: 1, name: "Map" });
-    await screen.findByRole("combobox", { name: "Work type" });
+    renderApp("/sites/s1/areas");
+    await screen.findByText(copy.areas.notAllowed);
     expect(screen.queryByRole("region", { name: "Closed areas" })).toBeNull();
   });
 
@@ -52,7 +52,7 @@ describe("area controls", () => {
       ...siteRoutes({ roles: ["area-authority"] }),
     );
     const user = userEvent.setup();
-    renderApp("/sites/s1/map");
+    renderApp("/sites/s1/areas");
     const r = within(await region());
     expect(await r.findByText("No areas are closed.")).toBeInTheDocument();
 
@@ -104,7 +104,7 @@ describe("area controls", () => {
       ...siteRoutes({ roles: ["site-admin"] }),
     );
     const user = userEvent.setup();
-    renderApp("/sites/s1/map");
+    renderApp("/sites/s1/areas");
     const r = within(await region());
     await user.type(r.getByLabelText("Area id"), "EVAC-2");
     await user.type(r.getByLabelText("Label"), "Riser");
@@ -138,7 +138,7 @@ describe("area controls", () => {
       ...siteRoutes({ roles: ["site-admin"] }),
     );
     const user = userEvent.setup();
-    renderApp("/sites/s1/map");
+    renderApp("/sites/s1/areas");
     const r = within(await region());
     const list = await r.findByRole("list", { name: "Closed areas" });
     const item = within(list).getByRole("listitem");
@@ -163,7 +163,7 @@ describe("area controls", () => {
     );
     const deletes = () => seen.filter((q) => q.method === "DELETE").length;
     const user = userEvent.setup();
-    renderApp("/sites/s1/map");
+    renderApp("/sites/s1/areas");
     const r = within(await region());
     const item = within(within(await r.findByRole("list", { name: "Closed areas" })).getByRole("listitem"));
     const start = item.getByRole("button", { name: "Reopen Plant room evacuated" });
@@ -209,7 +209,7 @@ describe("close area start", () => {
       ...siteRoutes({ roles: ["site-admin"] }),
     );
     const user = userEvent.setup();
-    renderApp("/sites/s1/map");
+    renderApp("/sites/s1/areas");
     const r = within(await region());
     // Shown: this minute (not the next one).
     const shown = new Date(Math.floor(NOW / 60_000) * 60_000);

@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router";
 
 import { useAuth } from "../api/auth";
+import { AreasScreen } from "../areas/AreasScreen";
 import { CheckHere } from "../check/CheckHere";
 import { MapScreen } from "../map/MapScreen";
 import { OverridesReport } from "../override/OverridesReport";
@@ -49,6 +50,7 @@ export function AppRoutes() {
         <Route path="permits/:permit" element={<PermitDetail />} />
         <Route path="check" element={<CheckHere />} />
         <Route path="overrides" element={<OverridesReport />} />
+        <Route path="areas" element={<AreasScreen />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

@@ -1,14 +1,14 @@
-// The site map: the server's verdict for every space for a chosen work type
-// and time, as a 3D view (loaded lazily, three.js lives only in its chunk)
-// beside an accessible list of spaces, and the decision of the selected
-// space. When what is shown may not be current, every verdict is grey.
+// The site map, asked as a question ("Can I do hot work right now?"): the
+// server's verdict for every space for a chosen work type and time, as plan
+// sheets or a 3D view (loaded lazily, three.js lives only in its chunk)
+// beside the answer for the selected room, and an accessible list of spaces.
+// When what is shown may not be current, every verdict is grey.
 
-import { Component, lazy, Suspense, useMemo, useState, type ReactNode } from "react";
-import { useParams, useSearchParams } from "react-router";
+import { Component, lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Link, useParams, useSearchParams } from "react-router";
 
 import { userMessage } from "../api/client";
 import { keys } from "../api/keys";
-import { AreaControls } from "../areas/AreaControls";
 import {
   NOW,
   useAreas,
@@ -19,11 +19,16 @@ import {
   type PermitView,
   type Verdict as VerdictValue,
 } from "../api/queries";
+import { isSafetyManager, useSite } from "../api/sites";
+import { paths } from "../app/paths";
 import { copy } from "../copy";
 import { useShownCurrent } from "../live/LiveProvider";
-import { DecisionPanel } from "./DecisionPanel";
+import type { PhraseContext } from "../outcome/phrases";
+import { AnswerPanel } from "./AnswerPanel";
+import { PlanSheets } from "./PlanSheets";
+import { QuestionBar } from "./QuestionBar";
 import { groupByLevel, levelOf, SpaceList } from "./SpaceList";
-import { WorkTimeBar } from "./WorkTimeBar";
+import { readStoredView, ViewSwitch, type MapView } from "./ViewSwitch";
 
 const Scene3D = lazy(() => import("./Scene3D"));
 
@@ -34,6 +39,29 @@ const Scene3D = lazy(() => import("./Scene3D"));
 const ENDED_STATES: ReadonlySet<string> = new Set(["closed", "rejected", "cancelled"]);
 
 const ALL_LEVELS = "";
+
+const PHONE = "(max-width: 767px)";
+
+/** True while the viewport matches `query` (false where matchMedia is missing). */
+function useMediaQuery(query: string): boolean {
+  const get = () => typeof window.matchMedia === "function" && window.matchMedia(query).matches;
+  const [matches, setMatches] = useState(get);
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia(query);
+    const update = () => setMatches(mq.matches);
+    update();
+    mq.addEventListener?.("change", update);
+    return () => mq.removeEventListener?.("change", update);
+  }, [query]);
+  return matches;
+}
+
+/** "Level 3" -> "L3"; any other level name stays whole. */
+function levelTabText(name: string): string {
+  const m = /^level\s+(\S+)$/i.exec(name.trim());
+  return m?.[1] === undefined ? name : `L${m[1]}`;
+}
 
 /** The 3D view failed (no WebGL, chunk failed to load): the list remains. */
 class SceneBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
@@ -78,8 +106,10 @@ export function MapScreen() {
   const catalog = useCatalog(site);
   const areas = useAreas(site);
   const permits = usePermits(site);
+  const siteQuery = useSite(site);
+  const phone = useMediaQuery(PHONE);
 
-  const workTypes = catalog.data?.work_types ?? [];
+  const workTypes = useMemo(() => catalog.data?.work_types ?? [], [catalog.data]);
   const wanted = params.get("work");
   const workType = workTypes.find((w) => w.id === wanted)?.id ?? workTypes[0]?.id;
   const time = params.get("at") ?? NOW;
@@ -89,8 +119,10 @@ export function MapScreen() {
     keys.verdictMap(site, { workType: workType ?? "", start: time, end }),
   );
 
-  const [level, setLevel] = useState(ALL_LEVELS);
+  // The level the user picked (null: none yet); kept across view switches.
+  const [levelPick, setLevelPick] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const [view, setView] = useState<MapView>(readStoredView);
 
   const setParam = (name: string, value: string | null) =>
     setParams(
@@ -106,6 +138,17 @@ export function MapScreen() {
   const spaces = useMemo(() => model.data?.spaces ?? [], [model.data]);
   const byId = useMemo(() => new Map(spaces.map((s) => [s.id, s])), [spaces]);
   const levels = useMemo(() => spaces.filter((s) => s.level), [spaces]);
+  // A phone shows one level: the picked one, else the one holding the
+  // selected room, else the first. Elsewhere none picked means all levels.
+  const selectedSpace = selected === null ? undefined : byId.get(selected);
+  const selectedLevel = selectedSpace === undefined ? null : levelOf(selectedSpace, byId);
+  const level: string = useMemo(() => {
+    if (levelPick !== null && levels.some((l) => l.id === levelPick)) return levelPick;
+    if (!phone) return ALL_LEVELS;
+    return (
+      levels.find((l) => l.id === selectedLevel)?.id ?? levels[0]?.id ?? ALL_LEVELS
+    );
+  }, [levelPick, levels, phone, selectedLevel]);
   const visible = useMemo(
     () =>
       new Set(
@@ -139,15 +182,26 @@ export function MapScreen() {
     () => (permits.data ?? []).filter((p) => !ENDED_STATES.has(p.state)),
     [permits.data],
   );
-  const selectedSpace = selected === null ? undefined : byId.get(selected);
+
+  const phrases = useMemo<PhraseContext>(() => {
+    const workTypeNames = new Map(workTypes.map((w) => [w.id, w.name]));
+    return {
+      permits: new Map((permits.data ?? []).map((p) => [p.id, p])),
+      workTypes: workTypeNames,
+      areas: new Map((areas.data ?? []).map((a) => [a.area, a])),
+      requestedWorkType: workType === undefined ? undefined : workTypeNames.get(workType),
+    };
+  }, [workTypes, permits.data, areas.data, workType]);
+  const levelName =
+    selectedLevel === null || selectedLevel === selectedSpace?.id
+      ? null
+      : (byId.get(selectedLevel)?.name ?? null);
 
   return (
-    <section className="screen map" aria-labelledby="map-title">
-      <header className="map__header">
+    <section className="screen map" aria-label={copy.map.title}>
+      {!(model.isSuccess && catalog.isSuccess && workType !== undefined) && (
         <h1 id="map-title">{copy.map.title}</h1>
-        <p className="muted">{copy.map.intro}</p>
-      </header>
-
+      )}
       {(model.isPending || catalog.isPending) && <p className="muted">{copy.map.loading}</p>}
       {model.isError && <Failed error={model.error} retry={() => void model.refetch()} />}
       {catalog.isError && <Failed error={catalog.error} retry={() => void catalog.refetch()} />}
@@ -157,7 +211,7 @@ export function MapScreen() {
           {workType === undefined ? (
             <p className="notice">{copy.map.noWorkTypes}</p>
           ) : (
-            <WorkTimeBar
+            <QuestionBar
               workTypes={workTypes}
               workType={workType}
               onWorkType={(id) => setParam("work", id)}
@@ -171,61 +225,102 @@ export function MapScreen() {
             <Failed error={verdictMap.error} retry={() => void verdictMap.refetch()} />
           )}
 
-          {levels.length > 0 && (
-            <label className="field map__level">
-              <span>{copy.map.level}</span>
-              <select value={level} onChange={(e) => setLevel(e.target.value)}>
-                <option value={ALL_LEVELS}>{copy.map.allLevels}</option>
-                {levels.map((l) => (
-                  <option key={l.id} value={l.id}>
-                    {l.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
+          <div className="map__toolbar">
+            <ViewSwitch value={view} onChange={setView} />
+            {levels.length > 0 &&
+              (phone ? (
+                <div className="level-tabs" role="tablist" aria-label={copy.map.level}>
+                  {levels.map((l) => (
+                    <button
+                      key={l.id}
+                      type="button"
+                      role="tab"
+                      className="level-tabs__tab"
+                      aria-selected={level === l.id}
+                      aria-label={l.name}
+                      onClick={() => setLevelPick(l.id)}
+                    >
+                      {levelTabText(l.name)}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <label className="field map__level">
+                  <span>{copy.map.level}</span>
+                  <select
+                    value={level}
+                    onChange={(e) => setLevelPick(e.target.value === ALL_LEVELS ? null : e.target.value)}
+                  >
+                    <option value={ALL_LEVELS}>{copy.map.allLevels}</option>
+                    {levels.map((l) => (
+                      <option key={l.id} value={l.id}>
+                        {l.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+            {isSafetyManager(siteQuery.data?.roles_of_caller) && (
+              <Link className="map__areas" to={paths.areas(site)}>
+                {copy.map.areasLink}
+              </Link>
+            )}
+          </div>
 
           <div className="map__body">
-            <div className="map__scene">
-              <SceneBoundary>
-                <Suspense fallback={<p className="muted scene__loading">{copy.map.view3dLoading}</p>}>
-                  <Scene3D
-                    spaces={spaces}
-                    visible={visible}
-                    verdicts={verdicts}
-                    current={current}
-                    selected={selected}
-                    onSelect={setSelected}
-                    permits={shownPermits}
-                    areas={areas.data ?? []}
-                  />
-                </Suspense>
-              </SceneBoundary>
+            <div className="map__view">
+              {view === "plans" ? (
+                <PlanSheets
+                  spaces={spaces}
+                  level={level === ALL_LEVELS ? null : level}
+                  verdicts={verdicts}
+                  current={current}
+                  selected={selected}
+                  onSelect={setSelected}
+                  permits={shownPermits}
+                  areas={areas.data ?? []}
+                />
+              ) : (
+                <SceneBoundary>
+                  <Suspense fallback={<p className="muted scene__loading">{copy.map.view3dLoading}</p>}>
+                    <Scene3D
+                      spaces={spaces}
+                      visible={visible}
+                      verdicts={verdicts}
+                      current={current}
+                      selected={selected}
+                      onSelect={setSelected}
+                      permits={shownPermits}
+                      areas={areas.data ?? []}
+                    />
+                  </Suspense>
+                </SceneBoundary>
+              )}
             </div>
-            <div className="map__side">
-              <div className="map__decision">
-                {selectedSpace === undefined ? (
-                  <p className="muted">{copy.map.selectHint}</p>
-                ) : (
-                  <DecisionPanel
-                    decision={decisions.get(selectedSpace.id)}
-                    space={selectedSpace}
-                    current={current}
-                  />
-                )}
-              </div>
-              <SpaceList
-                groups={groups}
-                verdicts={verdicts}
-                current={current}
-                selected={selected}
-                onSelect={setSelected}
-              />
-            </div>
+            <aside className="map__side">
+              {selectedSpace === undefined ? (
+                <p className="muted">{copy.map.selectHint}</p>
+              ) : (
+                <AnswerPanel
+                  decision={decisions.get(selectedSpace.id)}
+                  space={selectedSpace}
+                  levelName={levelName}
+                  current={current}
+                  picked={time !== NOW}
+                  phrases={phrases}
+                />
+              )}
+            </aside>
           </div>
+          <SpaceList
+            groups={groups}
+            verdicts={verdicts}
+            current={current}
+            selected={selected}
+            onSelect={setSelected}
+          />
         </>
       )}
-      <AreaControls site={site} />
     </section>
   );
 }

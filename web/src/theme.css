@@ -459,46 +459,159 @@ a {
 .map__header p {
   margin: 0 0 var(--space-4);
 }
-/* Work type, time and "until" read as one row: labels on one line, controls
-   on the next (the legend is floated so it sits in the row like a label). */
-.work-time {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: var(--space-4);
+/* The question: "Can I do [work type] [time]?" with popovers. */
+.ask {
+  position: relative;
   margin-bottom: var(--space-4);
 }
-.work-time__field select,
-.work-time__field input,
-.map__level select {
+.ask__sentence {
+  margin: 0;
+  font-size: 1.75rem;
+  font-weight: 600;
+  font-stretch: 90%;
+  line-height: 1.3;
+}
+.ask__pick {
+  font: inherit;
+  color: var(--act);
+  background: none;
+  border: 0;
+  border-bottom: 2px solid var(--act);
+  border-radius: 0;
+  padding: 0 2px;
+  cursor: pointer;
+}
+.ask__pick::after {
+  content: " ▾";
+  font-size: 0.6em;
+  vertical-align: 0.2em;
+}
+.ask__popover {
+  position: absolute;
+  z-index: 5;
+  top: 100%;
+  left: 0;
+  display: grid;
+  gap: var(--space-2);
+  min-width: 16rem;
+  max-width: min(24rem, 100%);
+  margin-top: var(--space-2);
+  padding: var(--space-3);
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  box-shadow: 0 6px 20px rgb(24 32 43 / 0.15);
+}
+.ask__popover input[type="datetime-local"] {
   min-height: var(--tap);
   padding: 0 var(--space-3);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--text);
+  border: 1px solid var(--draw);
+  border-radius: var(--r-s);
+  background: var(--sheet);
+  color: var(--ink);
   font: inherit;
   font-weight: 400;
 }
-.work-time__time {
+.ask__popover p {
+  margin: 0;
+}
+.ask__options {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ask__option {
+  width: 100%;
+  min-height: var(--tap);
+  padding: 0 var(--space-3);
+  font: inherit;
+  text-align: left;
+  color: var(--ink);
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--r-s);
+  cursor: pointer;
+}
+.ask__option:hover {
+  background: var(--paper);
+}
+.ask__option[aria-pressed="true"] {
+  color: var(--act);
+  border-color: var(--act);
+  font-weight: 600;
+}
+.map__toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0 var(--space-4);
-  margin: 0;
-  padding: 0;
+  gap: var(--space-3) var(--space-4);
+  margin-bottom: var(--space-4);
+}
+.seg {
+  display: inline-flex;
+  border: 1px solid var(--draw);
+  border-radius: var(--r-s);
+  overflow: hidden;
+}
+.seg__button {
+  min-height: var(--tap);
+  padding: 0 var(--space-4);
+  font: inherit;
+  color: var(--ink);
+  background: var(--sheet);
   border: 0;
+  cursor: pointer;
 }
-.work-time__time legend {
-  float: left;
-  width: 100%;
-  padding: 0;
-  margin-bottom: var(--space-1);
-  font-weight: 600;
+.seg__button + .seg__button {
+  border-left: 1px solid var(--draw);
 }
-.work-time__time .work-time__field {
-  flex-basis: 100%;
-  margin-top: var(--space-2);
+.seg__button[aria-pressed="true"] {
+  color: var(--act-ink);
+  background: var(--act);
+}
+.map__level {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.map__level select {
+  min-height: var(--tap);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--draw);
+  border-radius: var(--r-s);
+  background: var(--sheet);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 400;
+}
+.map__areas {
+  margin-left: auto;
+  color: var(--act);
+}
+.level-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+.level-tabs__tab {
+  min-width: var(--tap);
+  min-height: var(--tap);
+  padding: 0 var(--space-3);
+  font: inherit;
+  font-stretch: 75%;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  background: var(--sheet);
+  border: 1px solid var(--draw);
+  border-radius: var(--r-s);
+  cursor: pointer;
+}
+.level-tabs__tab[aria-selected="true"] {
+  color: var(--act-ink);
+  background: var(--act);
+  border-color: var(--act);
 }
 .radio,
 .check {
@@ -513,19 +626,17 @@ a {
   height: 1.25rem;
   accent-color: var(--accent);
 }
-.map__level {
-  display: inline-grid;
-  margin-bottom: var(--space-4);
-}
 .map__body {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(18rem, 24rem);
   gap: var(--space-4);
   align-items: start;
 }
+.map__view {
+  min-width: 0;
+}
 .map__side {
-  display: grid;
-  gap: var(--space-4);
+  min-width: 0;
 }
 .scene__canvas {
   height: min(65vh, 36rem);
@@ -698,6 +809,11 @@ a {
   font-weight: 600;
 }
 
+@media (max-width: 47.9375rem) {
+  .ask__sentence {
+    font-size: 1.375rem;
+  }
+}
 @media (max-width: 56rem) {
   .map__body {
     grid-template-columns: minmax(0, 1fr);
@@ -800,10 +916,6 @@ a {
     border-radius: 0;
     padding: var(--space-4);
   }
-}
-.work-time__hint {
-  margin: var(--space-1) 0 0;
-  max-width: 16rem;
 }
 .decision__verdict {
   margin: 0;
@@ -1101,16 +1213,15 @@ a {
   overflow-wrap: anywhere;
 }
 
-/* Closed areas (map screen) */
+/* Closed areas (own screen) */
 .areas {
-  margin-top: var(--space-8);
   padding: var(--space-4);
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
 }
-.areas h2 {
-  font-size: 1.125rem;
+.areas h1 {
+  font-size: 1.375rem;
   margin: 0 0 var(--space-2);
 }
 .areas__list {

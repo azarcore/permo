@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { safeNext } from "./paths";
+import { paths, safeNext } from "./paths";
 
 const ORIGIN = "https://permo.example";
 
@@ -30,5 +30,11 @@ describe("safeNext", () => {
   it("safe_next_keeps_same_app_paths", () => {
     expect(safeNext("/sites/demo/map?x=1#y", ORIGIN)).toBe("/sites/demo/map?x=1#y");
     expect(safeNext("/sites/a%20b/permits", ORIGIN)).toBe("/sites/a%20b/permits");
+  });
+
+  it("areas_path_is_per_site_and_encoded", () => {
+    expect(paths.areas("demo")).toBe("/sites/demo/areas");
+    expect(paths.areas("a b")).toBe("/sites/a%20b/areas");
+    expect(safeNext("/sites/demo/areas", ORIGIN)).toBe("/sites/demo/areas");
   });
 });

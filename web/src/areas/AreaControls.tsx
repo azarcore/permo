@@ -151,7 +151,7 @@ function AreaPanel({ site }: { site: string }) {
 
   return (
     <section className="areas" aria-labelledby={titleId}>
-      <h2 id={titleId}>{copy.areas.title}</h2>
+      <h1 id={titleId}>{copy.areas.title}</h1>
       <p className="muted small">{copy.areas.intro}</p>
 
       {areas.isPending && <p className="muted">{copy.areas.loading}</p>}

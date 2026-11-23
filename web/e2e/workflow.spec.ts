@@ -245,7 +245,10 @@ test("close_area_turns_spaces_red", async ({ browser }) => {
   await expect(l1).toHaveClass(/room--green/);
 
   // Areas have their own screen, reached from the map.
-  await page.getByRole("link", { name: "Areas" }).click();
+  await page
+    .getByRole("navigation", { name: "Site sections" })
+    .getByRole("link", { name: "Areas" })
+    .click();
   await expect(page).toHaveURL(new RegExp(`/sites/${SITE}/areas`));
   const form = page.locator("form.areas__form");
   await form.getByLabel("Area id").fill("EVAC-1");
@@ -267,7 +270,10 @@ test("close_area_turns_spaces_red", async ({ browser }) => {
   await expect(l1).toHaveAttribute("aria-label", "Level 1 plant room, Not allowed");
 
   // Reopening asks first, then the space is allowed again.
-  await page.getByRole("link", { name: "Areas" }).click();
+  await page
+    .getByRole("navigation", { name: "Site sections" })
+    .getByRole("link", { name: "Areas" })
+    .click();
   await page.getByRole("button", { name: "Reopen Plant room evacuated" }).click();
   await page
     .locator(".areas__confirm")
@@ -299,14 +305,14 @@ test("stale_feed_greys_map", async ({ browser }) => {
   await page.reload();
   await fresh;
 
-  await expect(page.locator(".space-row .verdict--unknown").first()).toBeVisible({
+  await expect(page.locator("button[data-space] .verdict--unknown").first()).toBeVisible({
     timeout: 25_000,
   });
-  await expect(page.locator(".space-row .verdict--unknown")).toHaveCount(
-    await page.locator(".space-row").count(),
+  await expect(page.locator("button[data-space] .verdict--unknown")).toHaveCount(
+    await page.locator("button[data-space]").count(),
   );
-  await expect(page.locator(".space-row .verdict--green")).toHaveCount(0);
-  await expect(page.locator(".space-row .verdict--red")).toHaveCount(0);
+  await expect(page.locator("button[data-space] .verdict--green")).toHaveCount(0);
+  await expect(page.locator("button[data-space] .verdict--red")).toHaveCount(0);
   await expect(space(page, "L2-office")).toContainText("Not current");
   await expect(room(page, "L2-office")).toHaveClass(/room--unknown/);
   await expect(room(page, "L2-office")).toHaveAttribute(
@@ -449,7 +455,7 @@ test("axe_main_screens", async ({ page, browser }) => {
       .filter((v) => v.impact === "serious" || v.impact === "critical")
       .map(
         (v) =>
-          `${name}: ${v.id} (${v.impact}) ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`,
+          `${name}: ${v.id} (${v.impact}) ${v.nodes.map((n) => n.target.join(" ") + " " + (n.any[0]?.message ?? "") + n.html.slice(0, 300)).join(", ")}`,
       );
     expect(serious).toEqual([]);
   }
@@ -462,6 +468,19 @@ test("axe_main_screens", async ({ page, browser }) => {
   await waitLive(page);
   await expect(room(page, "L2-plant-room")).toBeVisible();
   await scan("map, plans");
+
+  await page
+    .getByRole("navigation", { name: "Site sections" })
+    .getByRole("link", { name: "Overview" })
+    .click();
+  await expect(page).toHaveURL(new RegExp(`/sites/${SITE}$`));
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  await scan("overview");
+  await page
+    .getByRole("navigation", { name: "Site sections" })
+    .getByRole("link", { name: "Map" })
+    .click();
+  await expect(room(page, "L2-plant-room")).toBeVisible();
 
   await showView(page, "3D");
   await expect(page.locator(".scene__canvas canvas")).toBeVisible({

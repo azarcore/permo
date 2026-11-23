@@ -200,6 +200,25 @@ describe("shell", () => {
     expect(screen.queryByText("ana")).toBeNull();
   });
 
+  it("avatar_initials_are_not_text_so_the_button_name_is_its_label", async () => {
+    // axe: a button whose visible text is not in its name (label-content-name-mismatch).
+    phone(false);
+    mockFetch(...routes([]));
+    renderApp("/sites/s1/me");
+    const button = await screen.findByRole("button", { name: copy.shell.account });
+    await waitFor(() => expect(button).toHaveAttribute("data-initials", "AR"));
+    expect(button).toHaveTextContent("");
+  });
+
+  it("phone_top_bar_buttons_are_44px", async () => {
+    phone(true);
+    mockFetch(...routes([]));
+    renderApp("/sites/s1/me");
+    for (const name of [copy.shell.menu, copy.shell.openSearch]) {
+      expect(await screen.findByRole("button", { name })).toHaveClass("size-11");
+    }
+  });
+
   it("me_never_shows_the_actor_id", async () => {
     phone(true);
     mockFetch(on("GET", "/api/sites/s1/members", () => json(200, [])), ...routes([]));

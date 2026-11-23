@@ -156,7 +156,7 @@ export function PhoneVerdict({
                 return (
                   // A permit link is a control: at least 44 px tall.
                   <li key={id} className="flex min-h-11 items-center gap-2">
-                    <Badge asChild variant="outline" className="h-8 px-2.5 font-mono font-semibold">
+                    <Badge asChild variant="outline" className="h-11 min-w-11 justify-center px-3 font-mono font-semibold">
                       <Link to={paths.permit(site, id)}>{id}</Link>
                     </Badge>
                     {work !== undefined && <span className="text-sm">{work}</span>}

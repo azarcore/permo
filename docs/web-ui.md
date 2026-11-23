@@ -4,11 +4,87 @@ The web app in `web/` (Vite + React + TypeScript) shows which spaces are safe
 for which work, right now, and why, and runs the permit workflow against the
 real server. Design: `docs/design/2026-11-22-permo-web-ui-design.md`; the
 redesign (question-first map, plans and 3D, plain words, phone tab bar):
-`docs/design/2026-11-23-permo-ui-redesign-design.md`.
+`docs/design/2026-11-23-permo-ui-redesign-design.md`; the rebuild
+on Tailwind and shadcn/ui (sidebar shell, Overview, three columns):
+`docs/design/2026-11-24-permo-ui-shadcn-design.md`.
 
 The UI never decides safety: verdicts, allowed actions and outcomes are the
 server's. When the live feed is not current, every verdict is grey
 "Not current" (SR-WEB-001).
+
+## Layout
+
+Every site screen sits in a **shell** (`web/src/app/Shell.tsx`): a sidebar
+(Overview, Map, Permits with the count of open permits, Check here, and for
+safety managers Overrides and Areas), and above the page a top bar with the
+breadcrumb (site / section / item), the search ("Find a permit or room"), the
+live status and the account avatar (who is signed in, roles, sign out). The
+sign-in page and the site picker are outside the shell.
+
+- **Overview** (`/sites/<site>`, the home of a site) shows four counts (open
+  permits, waiting on you, active overrides, closed areas), the permits that
+  wait on you, and the overrides in effect. The numbers come from the server's
+  lists; nothing is decided here.
+- **Map**: three columns on a wide screen: the question and the spaces, the
+  plan or 3D view, and the answer panel.
+- **Permits**: a three-column workspace: the queue (a table with Open / Closed
+  / All), the selected permit, and its context (details, controls, last
+  decision, history). Under 48 rem (768 px) the columns stack.
+- **On a phone** (under 768 px) the sidebar is a sheet behind a menu button and
+  a bottom tab bar (Map, Check here, Permits, Me) takes its place for the main
+  places; search sits behind an icon.
+
+Screenshots: `overview-desktop.png`, `overview-phone.png`,
+`permits-workspace-desktop.png` and the others in `docs/web-ui/screenshots/`.
+
+## Styling: Tailwind and shadcn/ui
+
+The app is styled with Tailwind CSS v4 and shadcn/ui (style "new-york", config
+in `web/components.json`).
+
+- `web/src/index.css` imports Tailwind and defines the design tokens: the
+  shadcn ones (`--background`, `--primary`, `--ring`, ...) and the Tailwind
+  colour names mapped from them. The action colour is blue (`--primary`
+  `#2563EB`, white text; `--ring` the same blue). Blue is never a verdict.
+- `web/src/theme.css` holds the safety colours as custom properties
+  (`--ok`, `--ctl`, `--no`, their `-bg` tints, and the grey pair `--unk`,
+  `--unk-bg`), exposed to Tailwind as `verdict-ok`, `verdict-ctl`, `verdict-no`,
+  `verdict-unk` (and `-bg`) and `emergency`.
+- shadcn/ui components, as generated, are in `web/src/components/ui/`
+  (Button, Badge, Card, Dialog, Sheet, Popover, Table, Tabs, Toggle, ...). Add
+  more with `pnpm -C web dlx shadcn@latest add <name>`. App components are in
+  feature folders: `app/` (shell, sidebar, top bar, tab bar, brand mark),
+  `map/`, `permits/`, `check/`, `sign/`, `override/`, `areas/`, `screens/`,
+  `verdict/`, `outcome/`.
+- The font is Inter (variable), self-hosted from `@fontsource-variable/inter`,
+  so the strict CSP (`default-src 'self'`) holds and no external request is made.
+
+### The safety-colour guard
+
+The safety colours are used only for verdicts and the emergency override. Two
+tests keep it so:
+
+- `web/src/theme.test.ts` checks the stylesheets: a rule outside verdict,
+  override, room and `:root` selectors may not use them.
+- `web/src/theme.guard.test.ts` checks the source: a safety colour utility
+  (`bg-`, `text-`, `border-`, `ring-`, `fill-`, `stroke-`, ... followed by
+  `verdict-ok|ctl|no[-bg]` or `emergency`) may appear only in the files of
+  `SAFETY_UTILITY_FILES`: `verdict/Verdict.tsx`, `map/PlanSheets.tsx`,
+  `map/AnswerPanel.tsx`, `map/Scene3D.tsx`, `map/SpaceList.tsx`,
+  `check/PhoneVerdict.tsx`, `override/OverrideDialog.tsx`,
+  `override/Countdown.tsx`, `override/OverridesReport.tsx` and
+  `permits/PermitDetail.tsx` (its "Right now" verdict and override block only).
+  Grey (`verdict-unk`) is not a safety colour. `components/ui` and tests are not
+  scanned. To use a safety colour in a new file, show a verdict through the
+  `Verdict` component instead; add a file to the list only for a new kind of
+  verdict display, and say why in the review.
+
+## The logo
+
+The mark is a blue permit tag with a white "P" (`docs/brand/permo-mark.svg`,
+and `permo-mark-mono.svg` for one-ink use; rules in `docs/brand/README.md`).
+The app draws it with `web/src/app/BrandMark.tsx`, and the favicon is
+`web/public/favicon.svg`.
 
 ## What the screens show
 
@@ -44,16 +120,12 @@ current step marked, with a side mark such as "suspended by the system"), and a
 **Areas** (closing and reopening an area) is its own screen, `/sites/<site>/areas`,
 linked from the map toolbar and from Me for safety managers.
 
-**On a phone** (under 768 px) the header navigation becomes a bottom tab bar:
-Map, Check here, Permits (with the count of permits that are not closed,
+**On a phone** (under 768 px) the sidebar is a sheet and a bottom tab bar
+offers Map, Check here, Permits (with the count of permits that are not closed,
 rejected or cancelled) and Me. "Check here" answers with one full-width word,
 "No." or "Yes.", and the first reason; the rest is behind "Why". **Me**
 (`/sites/<site>/me`) shows who is signed in, the site and the roles, with links
 to Overrides and Areas for safety managers, and sign out.
-
-The font (Archivo, variable) is self-hosted from the npm package
-`@fontsource-variable/archivo`, so the strict CSP (`default-src 'self'`)
-holds and no external request is made.
 
 ## Run the demo
 
@@ -124,9 +196,9 @@ Checks (also run by `scripts/check.sh`): `pnpm -C web lint`,
 `pnpm -C web typecheck` (app and e2e), `pnpm -C web test` (Vitest unit tests,
 `web/src/**/*.test.ts(x)`).
 
-All user-facing strings live in `web/src/copy.ts`; theme colours in
-`web/src/theme.css` (safety colours only for verdicts and the emergency
-override).
+All user-facing strings live in `web/src/copy.ts`; design tokens in
+`web/src/index.css` and the safety colours in `web/src/theme.css` (only for
+verdicts and the emergency override; see the guard above).
 
 ## Regenerate the API types
 
@@ -168,12 +240,13 @@ connection cut mid-session, a stale feed and a resync are covered by the
 Vitest tests in `web/src/live/LiveProvider.test.tsx`, SR-WEB-001), an
 emergency override with its countdown and report, every streamed event body
 matching its type, an axe scan (no serious or critical WCAG 2.1 AA violations)
-of sign-in, the map (plans and 3D), permits, permit detail, check here and the
-site picker, the 3D view loading and keeping its selection when switching
+of sign-in, the Overview, the map (plans and 3D), the permits workspace, permit
+detail, check here and the site picker, the 3D view loading and keeping its selection when switching
 back to Plans, and the phone check showing "No.".
 
 ## Screenshots
 
 `docs/web-ui/screenshots/` holds desktop and phone screenshots of each main
-screen for review, plus `map-3d-desktop.png` (the 3D view) and `me-phone.png`
-(`scripts/e2e.sh --screenshots` refreshes them).
+screen for review, plus `map-3d-desktop.png` (the 3D view),
+`permits-workspace-desktop.png` (the three-column permits workspace) and
+`me-phone.png` (`scripts/e2e.sh --screenshots` refreshes them).

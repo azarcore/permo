@@ -119,9 +119,12 @@ function AccountMenu({ site }: { site: string }) {
         <Button
           variant="ghost"
           aria-label={copy.shell.account}
-          className="size-9 rounded-full border bg-muted p-0 text-xs font-semibold text-foreground hover:bg-accent"
+          // The initials are drawn from an attribute, not text, so the visible
+          // label is the icon-button's name ("Account") for every reader.
+          data-initials={short ?? undefined}
+          className="size-9 rounded-full border bg-muted p-0 text-xs font-semibold text-foreground before:content-[attr(data-initials)] hover:bg-accent"
         >
-          {short === null ? <UserIcon aria-hidden="true" /> : <span aria-hidden="true">{short}</span>}
+          {short === null && <UserIcon aria-hidden="true" />}
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="grid w-72 gap-3">
@@ -159,7 +162,7 @@ export function TopBar({ site, phone, onMenu }: { site: string; phone: boolean; 
       <div className="flex h-16 items-center gap-3 px-4 md:gap-4 md:px-8">
         {phone && (
           <>
-            <Button variant="ghost" size="icon" aria-label={copy.shell.menu} onClick={onMenu} className="-ml-2">
+            <Button variant="ghost" size="icon" aria-label={copy.shell.menu} onClick={onMenu} className="-ml-2 size-11">
               <MenuIcon aria-hidden="true" className="size-5" />
             </Button>
             <BrandMark size={28} labelled />
@@ -174,6 +177,7 @@ export function TopBar({ site, phone, onMenu }: { site: string; phone: boolean; 
               aria-label={copy.shell.openSearch}
               aria-expanded={searching}
               onClick={() => setSearching((s) => !s)}
+              className="size-11"
             >
               <SearchIcon aria-hidden="true" className="size-5" />
             </Button>

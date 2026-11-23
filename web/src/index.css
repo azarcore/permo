@@ -39,7 +39,7 @@
   --secondary: oklch(0.97 0 0);
   --secondary-foreground: oklch(0.205 0 0);
   --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
+  --muted-foreground: oklch(0.5 0 0);
   /* A soft blue: the active navigation item and ghost hovers. */
   --accent: #eff6ff;
   --accent-foreground: #1d4ed8;

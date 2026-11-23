@@ -34,6 +34,11 @@ async function screens(browser: Browser, size: Size) {
 
   const { context, page } = await contextAs(browser, "bob", opts);
   await waitLive(page);
+  // The home of a site.
+  await page.goto(`/sites/${SITE}`);
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  await shot(page, "overview", size);
+  await page.goto(`/sites/${SITE}/map`);
   await page.locator(".ask__pick").first().click();
   await page.locator(".ask__options").getByRole("button", { name: "Hot work", exact: true }).click();
   // A phone shows one level at a time.
@@ -53,6 +58,13 @@ async function screens(browser: Browser, size: Size) {
   await page.goto(`/sites/${SITE}/permits`);
   await expect(page.getByRole("table", { name: "Permits" })).toBeVisible();
   await shot(page, "permits", size);
+
+  if (size === "desktop") {
+    // The three-column workspace: the queue, the permit, its context.
+    await page.getByRole("link", { name: "SHOT-1" }).click();
+    await expect(page.getByRole("heading", { name: "History" })).toBeVisible();
+    await shot(page, "permits-workspace", size);
+  }
 
   await page.goto(`/sites/${SITE}/permits/SHOT-1`);
   await expect(page.getByRole("heading", { name: "History" })).toBeVisible();

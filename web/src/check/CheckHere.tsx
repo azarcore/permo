@@ -214,7 +214,7 @@ export function CheckHere() {
               <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
                 <span className="text-muted-foreground">{copy.check.space}: </span>
                 <strong className="font-semibold">{space.name}</strong>{" "}
-                <Button type="button" variant="link" size="sm" className="h-auto px-1" onClick={() => pickSpace(null)}>
+                <Button type="button" variant="link" size="sm" className="h-11 min-w-11 px-2" onClick={() => pickSpace(null)}>
                   {copy.check.changeSpace}
                 </Button>
               </p>

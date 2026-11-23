@@ -30,7 +30,7 @@ import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeome
 import type { Shape } from "../api/events";
 import { copy } from "../copy";
 import { shownVerdict, verdictLabel, type VerdictShown } from "../verdict/Verdict";
-import { cutawayLayout, offsetForVolume } from "./cutaway";
+import { cutawayLayout, labelPoint, offsetForVolume, toThree } from "./cutaway";
 import { bounds3, zOnSheet } from "./plan";
 import { applyWorldUVs, shapeToGeometry, VERDICT_STYLES, type FillPattern } from "./shapes";
 import type { MapViewProps } from "./view";
@@ -243,8 +243,8 @@ function clickTo(id: string, onSelect: (space: string) => void) {
 }
 
 /**
- * A room: a solid volume. A space that holds others (or a building on no
- * level) is edges only: no fill, and clicks pass through to the rooms inside.
+ * A room: a solid volume. A space that holds others is edges only: no
+ * fill, and clicks pass through to the rooms inside.
  */
 function Room({
   id,
@@ -434,17 +434,20 @@ function LabelProjector({
   const point = useMemo(() => new Vector3(), []);
   const place = useCallback(
     (cam: Camera, width: number, height: number) => {
+      // useFrame runs before the render that refreshes the view matrix, so
+      // without this the labels would use the previous frame's camera.
+      cam.updateMatrixWorld();
       for (const l of labels) {
         const el = elements.current.get(l.key);
         if (el === undefined) continue;
-        let best: { x: number; y: number } | null = null;
-        for (const c of l.corners) {
-          point.copy(c).project(cam);
-          if (point.z < -1 || point.z > 1) continue; // behind the camera or beyond its far plane
-          const x = ((point.x + 1) / 2) * width;
-          const y = ((1 - point.y) / 2) * height;
-          if (best === null || x < best.x) best = { x, y };
-        }
+        const best = labelPoint(
+          l.corners.map((c) => {
+            point.copy(c).project(cam);
+            return { x: point.x, y: point.y, z: point.z };
+          }),
+          width,
+          height,
+        );
         el.style.visibility = best === null ? "hidden" : "visible";
         if (best !== null) {
           el.style.transform = `translate(${best.x.toFixed(1)}px, ${best.y.toFixed(1)}px) translate(-100%, -50%)`;
@@ -534,7 +537,7 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
         key: slab.id,
         name: slab.name,
         datum: slab.datum,
-        corners: slab.corners.map(([x, y, z]) => new Vector3(x, z, -y)),
+        corners: slab.corners.map((c) => new Vector3(...toThree(c))),
       })),
     [layout],
   );

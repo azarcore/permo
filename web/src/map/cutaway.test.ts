@@ -3,6 +3,9 @@ import { describe, expect, it } from "vitest";
 import type { Shape } from "../api/events";
 import {
   cutawayLayout,
+  labelPoint,
+  slabCorners,
+  toThree,
   levelGap,
   explodedOffsets,
   footprint,
@@ -120,11 +123,35 @@ describe("cutawayLayout", () => {
   it("containers_and_spanning_other_spaces_are_edges_only", () => {
     const layout = cutawayLayout(withBuilding, null);
     const edgesOnly = (id: string) => layout.rooms.find((r) => r.space.id === id)?.edgesOnly;
-    expect(edgesOnly("building")).toBe(true); // on no level, spans all three
     expect(edgesOnly("L2-office")).toBe(true); // holds the desk area
     expect(edgesOnly("L2-desk")).toBe(false);
     expect(edgesOnly("L2-plant")).toBe(false);
     expect(edgesOnly("yard")).toBe(false); // on no level, within one level's height
+  });
+
+  it("spanning_other_spaces_not_drawn", () => {
+    // On no level and across several levels: it would wrap the unexploded floors.
+    const ids = cutawayLayout(withBuilding, null).rooms.map((r) => r.space.id);
+    expect(ids).not.toContain("building");
+    expect(ids).toContain("yard");
+  });
+
+  it("label_anchor_is_its_own_slab_top", () => {
+    const layout = cutawayLayout(withBuilding, null);
+    const sheets = planSheets(withBuilding);
+    for (const slab of layout.slabs) {
+      const sheet = sheets.find((s) => s.level?.id === slab.id);
+      if (sheet === undefined) throw new Error("no sheet");
+      const corners = slabCorners(sheet, layout.offsets);
+      expect(corners).toEqual(slab.corners);
+      // At the top of its own lifted slab, not any other level's.
+      const top = bounds3(slab.shape).max[2] + slab.dz;
+      for (const c of corners) expect(c[2]).toBe(top);
+    }
+    const z = (id: string) => layout.slabs.find((s) => s.id === id)?.corners[0]?.[2];
+    expect([z("L1"), z("L2"), z("L3")]).toEqual([0, 22, 44]);
+    // Server (x, y, z), z up → three (x, z, -y), y up.
+    expect(toThree([1, 2, 3])).toEqual([1, 3, -2]);
   });
 
   it("labels_only_for_levels_at_their_own_slab_corners", () => {
@@ -147,5 +174,23 @@ describe("cutawayLayout", () => {
     const layout = cutawayLayout(withBuilding, "L2");
     expect(layout.slabs.map((s) => s.id)).toEqual(["L2"]);
     expect(layout.rooms.map((r) => r.space.id).sort()).toEqual(["L2-desk", "L2-office", "L2-plant"]);
+  });
+});
+
+describe("labelPoint", () => {
+  it("label_point_is_leftmost_visible_corner_in_canvas_pixels", () => {
+    // Normalised device coordinates: x, y in -1..1 (y up), z in -1..1 when visible.
+    const p = labelPoint(
+      [
+        { x: 0.5, y: 0, z: 0.5 },
+        { x: -0.5, y: 0.5, z: 0.5 },
+        { x: -0.9, y: 0, z: 1.5 }, // beyond the far plane: ignored
+      ],
+      800,
+      400,
+    );
+    expect(p).toEqual({ x: 200, y: 100 });
+    expect(labelPoint([{ x: 0, y: 0, z: 2 }], 800, 400)).toBeNull();
+    expect(labelPoint([{ x: -1, y: -1, z: 0 }], 800, 400)).toEqual({ x: 0, y: 400 });
   });
 });

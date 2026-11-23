@@ -113,10 +113,7 @@ export interface CutawaySlab {
 export interface CutawayRoom {
   space: SpaceView;
   dz: number;
-  /**
-   * Drawn as edges only, with no fill and not clickable: a space that holds
-   * others, or a space on no level that spans several levels (a building).
-   */
+  /** Drawn as edges only, with no fill and not clickable: a space that holds others. */
   edgesOnly: boolean;
 }
 
@@ -147,29 +144,62 @@ export function cutawayLayout(spaces: readonly SpaceView[], level: string | null
   for (const sheet of shown) {
     const dz = sheet.level === null ? 0 : (offsets.get(sheet.level.id) ?? 0);
     if (sheet.level !== null) {
-      const b = bounds3(sheet.level.shape);
-      const z = sheet.zMin + dz;
       slabs.push({
         id: sheet.level.id,
         name: sheet.level.name,
         datum: datumLabel(sheet.zMin),
         shape: footprint(sheet.level.shape, sheet.zMin - SLAB_M, sheet.zMin),
         dz,
-        corners: [
-          [b.min[0], b.min[1], z],
-          [b.max[0], b.min[1], z],
-          [b.max[0], b.max[1], z],
-          [b.min[0], b.max[1], z],
-        ],
+        corners: slabCorners(sheet, offsets),
       });
     }
     for (const r of sheet.rooms) {
-      rooms.push({
-        space: r.space,
-        dz: offsets.get(r.space.id) ?? 0,
-        edgesOnly: parents.has(r.space.id) || (sheet.level === null && spansLevels(r.space.shape)),
-      });
+      // On no level and across several levels (a building): it would wrap the
+      // unexploded floors, so it is not drawn (the list and panel still have it).
+      if (sheet.level === null && spansLevels(r.space.shape)) continue;
+      rooms.push({ space: r.space, dz: offsets.get(r.space.id) ?? 0, edgesOnly: parents.has(r.space.id) });
     }
   }
   return { sheets, shown, offsets, slabs, rooms };
+}
+
+/**
+ * A level's label anchors (server x, y, z): its four plan corners at the top
+ * of its own slab, i.e. its floor lifted by its own offset.
+ */
+export function slabCorners(sheet: PlanSheet, offsets: ReadonlyMap<string, number>): [number, number, number][] {
+  if (sheet.level === null) return [];
+  const b = bounds3(sheet.level.shape);
+  const z = sheet.zMin + (offsets.get(sheet.level.id) ?? 0);
+  return [
+    [b.min[0], b.min[1], z],
+    [b.max[0], b.min[1], z],
+    [b.max[0], b.max[1], z],
+    [b.min[0], b.max[1], z],
+  ];
+}
+
+/** Server (x, y, z), z up, into three's frame (x, z, -y), y up; as shapes.ts turns geometry. */
+export function toThree([x, y, z]: readonly [number, number, number]): [number, number, number] {
+  return [x, z, -y];
+}
+
+/**
+ * Where a label goes, in canvas pixels from its top-left: the leftmost of the
+ * projected anchors (normalised device coordinates) that is in view depth-wise;
+ * null when none is.
+ */
+export function labelPoint(
+  ndc: readonly { x: number; y: number; z: number }[],
+  width: number,
+  height: number,
+): { x: number; y: number } | null {
+  let best: { x: number; y: number } | null = null;
+  for (const p of ndc) {
+    if (p.z < -1 || p.z > 1) continue;
+    const x = ((p.x + 1) / 2) * width;
+    const y = ((1 - p.y) / 2) * height;
+    if (best === null || x < best.x) best = { x, y };
+  }
+  return best;
 }

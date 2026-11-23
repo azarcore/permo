@@ -160,10 +160,12 @@ function lastSeqOf(data: unknown): number | null {
 function affectedBy(site: string, kind: string): (readonly unknown[])[] | "all" {
   if (kind === "check_recorded" || kind === "site_created") return [];
   if (kind.startsWith("permit_") || kind === "control_confirmed" || kind === "ticked") {
-    return [keys.permits(site), keys.verdictMap(site), keys.overrides(site)];
+    return [keys.permits(site), keys.verdictMap(site), keys.overrides(site), keys.siteEvents(site)];
   }
   // Re-checks in an area event can suspend permits.
-  if (kind.startsWith("area_")) return [keys.areas(site), keys.verdictMap(site), keys.permits(site)];
+  if (kind.startsWith("area_")) {
+    return [keys.areas(site), keys.verdictMap(site), keys.permits(site), keys.siteEvents(site)];
+  }
   // role_*, packs_activated, and any kind this client does not know.
   return "all";
 }

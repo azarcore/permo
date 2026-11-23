@@ -13,7 +13,7 @@ import { describe, expect, it } from "vitest";
 
 /**
  * The only source files (relative to `src/`) allowed to use a safety colour
- * utility: the verdict, plan room, answer, 3D legend, phone-verdict,
+ * utility: the verdict, plan room, mini-map room, answer, 3D legend, phone-verdict,
  * override, overrides report and countdown components.
  *
  * `permits/PermitDetail.tsx` is listed for its "Right now" verdict and its
@@ -26,6 +26,7 @@ import { describe, expect, it } from "vitest";
 export const SAFETY_UTILITY_FILES: readonly string[] = [
   "verdict/Verdict.tsx",
   "map/PlanSheets.tsx",
+  "map/MiniMap.tsx",
   "map/AnswerPanel.tsx",
   "map/Scene3D.tsx",
   "check/PhoneVerdict.tsx",

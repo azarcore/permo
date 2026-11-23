@@ -26,6 +26,8 @@ export const keys = {
   permit: (site: string, permit: string) => ["permits", site, permit] as const,
   /** Under `permit(site, permit)`, so whatever refreshes the permit refreshes it too. */
   permitHistory: (site: string, permit: string) => ["permits", site, permit, "history"] as const,
+  /** The latest events of the site log (the Overview's "Today on site"). */
+  siteEvents: (site: string) => ["site-events", site] as const,
   /** Without `params`: every verdict map of the site (for invalidation). */
   verdictMap: (site: string, params?: VerdictMapParams) =>
     params === undefined

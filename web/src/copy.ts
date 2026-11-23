@@ -663,6 +663,39 @@ export const copy = {
     waitingNone: "Nothing waits on you.",
     overridesNone: "No emergency override is in effect.",
     viewAll: "All permits",
+    loadingHeadline: "Loading…",
+    headlineFailed: "Permits could not be loaded.",
+    nothingWaits: "Nothing is waiting on you.",
+    /** "One permit is waiting for your approval.", "12 permits are waiting …". */
+    permitsWaiting: (count: string, n: number) =>
+      n === 1 ? `${count} permit is waiting for your approval.` : `${count} permits are waiting for your approval.`,
+    mapNotCurrent: "The map is not current.",
+    /** "Right now, hot work is allowed in 1 of 5 spaces." */
+    mapAllowed: (work: string, k: number, n: number) =>
+      `Right now, ${work} is allowed in ${k} of ${n} ${n === 1 ? "space" : "spaces"}.`,
+    reviewPermits: "Review permits",
+    miniMap: "Site map right now. Open the map",
+    /** The mini-map's caption: "Hot work · right now". */
+    miniMapCaption: (work: string) => `${work} · right now`,
+    miniMapLive: "Live",
+    review: "Review",
+    reviewPermit: (id: string) => `Review ${id}`,
+    requestedBy: (name: string) => `Requested by ${name}`,
+    today: "Today on site",
+  },
+
+  /** The Overview's "Today on site": the site log in plain words. */
+  activity: {
+    loading: "Loading the site log…",
+    none: "Nothing has happened on this site yet.",
+    /** An event this client has no words for. */
+    other: "Something changed on this site.",
+    siteCreated: "Site set up",
+    areaClosed: (label: string) => `Closed the area ${label}`,
+    areaReopened: (area: string) => `Reopened the area ${area}`,
+    roleGranted: (role: string, who: string) => `Gave the ${role} role to ${who}`,
+    roleRevoked: (role: string, who: string) => `Took the ${role} role from ${who}`,
+    packsActivated: "Activated rule packs",
   },
 
   me: {

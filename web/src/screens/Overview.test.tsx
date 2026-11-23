@@ -70,6 +70,8 @@ function routes(permits: unknown[], areas: unknown[] = [], extra: Route[] = []):
         override: null,
       }),
     ),
+    (req) => (req.url.startsWith("/api/sites/s1/verdict-map?") ? json(200, []) : undefined),
+    (req) => (req.url.startsWith("/api/sites/s1/events?") ? json(200, []) : undefined),
   ];
 }
 
@@ -163,6 +165,40 @@ describe("overview", () => {
     const overrides = screen.getByRole("region", { name: copy.overview.activeOverrides });
     expect(within(overrides).getByRole("link", { name: /P-3/ })).toHaveAttribute("href", "/sites/s1/permits/P-3");
     expect(within(overrides).getByRole("timer")).toHaveTextContent(/^.*Ends in /);
+  });
+
+  it("overview_hero_says_what_waits_and_links_on", async () => {
+    mockFetch(
+      ...routes([
+        permit("P-1", "requested", { allowed_transitions: ["approve"] }),
+        permit("P-2", "requested", { allowed_transitions: ["approve"] }),
+        permit("P-3", "active"),
+      ]),
+    );
+    renderApp("/sites/s1");
+    expect(await screen.findByText("Two permits are waiting for your approval.")).toBeInTheDocument();
+    // The verdict map is empty here: no count is claimed.
+    expect(screen.getByText(copy.overview.mapNotCurrent)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: copy.overview.reviewPermits })).toHaveAttribute("href", "/sites/s1/permits");
+    expect(screen.getByRole("link", { name: copy.overview.openMap })).toHaveAttribute("href", "/sites/s1/map");
+    // "Waiting on you" is the one tile filled blue.
+    expect(card(copy.overview.waitingOnYou).className).toContain("bg-primary");
+    expect(card(copy.overview.openPermits).className).not.toContain("bg-primary");
+    // Each row: id, title, requester and window, and a Review link to the permit.
+    const waiting = screen.getByRole("region", { name: copy.overview.waitingOnYou });
+    const review = within(waiting).getByRole("link", { name: copy.overview.reviewPermit("P-2") });
+    expect(review).toHaveAttribute("href", "/sites/s1/permits/P-2");
+    expect(review).toHaveTextContent(copy.overview.review);
+    expect(within(waiting).getAllByText(new RegExp(copy.overview.requestedBy("Ana Reyes"))).length).toBe(2);
+  });
+
+  it("overview_headline_waits_for_permits", async () => {
+    mockFetch(
+      ...routes([], [], [(req) => (req.url === "/api/sites/s1/permits" ? new Promise<Response>(() => undefined) : undefined)]),
+    );
+    renderApp("/sites/s1");
+    expect(await screen.findByText("Loading…")).toBeInTheDocument();
+    expect(screen.queryByText("Nothing is waiting on you.")).toBeNull();
   });
 
   it("waiting_on_you_counts_a_control_to_confirm", async () => {

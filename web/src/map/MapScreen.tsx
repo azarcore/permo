@@ -4,7 +4,7 @@
 // beside the answer for the selected room, and an accessible list of spaces.
 // When what is shown may not be current, every verdict is grey.
 
-import { Component, lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Component, lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 
 import { userMessage } from "../api/client";
@@ -125,8 +125,16 @@ export function MapScreen() {
   const [restored, setRestored] = useState<Question | null>(() =>
     params.has("work") || params.has("at") || params.has("until") ? null : readQuestion(site),
   );
+  const urlWork = params.get("work");
+  const urlAt = params.get("at");
+  const urlUntil = params.get("until");
+  // The router applies a navigation as a transition, so `restored` is cleared
+  // only once the URL carries the question: clearing it in the same effect
+  // could render a frame with neither (the default question, wrongly asked).
+  const pushed = useRef(false);
   useEffect(() => {
-    if (restored === null) return;
+    if (restored === null || pushed.current) return;
+    pushed.current = true;
     setParams(
       (prev) => {
         const next = new URLSearchParams(prev);
@@ -137,11 +145,11 @@ export function MapScreen() {
       },
       { replace: true },
     );
-    setRestored(null);
   }, [restored, setParams]);
-  const urlWork = params.get("work");
-  const urlAt = params.get("at");
-  const urlUntil = params.get("until");
+  const questionInUrl = urlWork !== null || urlAt !== null || urlUntil !== null;
+  useEffect(() => {
+    if (restored !== null && questionInUrl) setRestored(null);
+  }, [restored, questionInUrl]);
   useEffect(() => {
     if (restored === null) writeQuestion(site, { work: urlWork, at: urlAt, until: urlUntil });
   }, [site, restored, urlWork, urlAt, urlUntil]);

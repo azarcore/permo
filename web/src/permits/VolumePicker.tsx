@@ -21,7 +21,7 @@ type BoxFields = Record<`${"min" | "max"}${Axis}`, string>;
 
 /** A form section title (also the volume legend): small caps over a hairline. */
 export const FORM_SECTION =
-  "border-b pb-1.5 text-xs font-semibold tracking-[0.08em] text-muted-foreground uppercase";
+  "border-b border-hairline pb-1.5 text-xs font-bold tracking-[0.08em] text-muted-foreground uppercase";
 
 const EMPTY_BOX: BoxFields = { minx: "", miny: "", minz: "", maxx: "", maxy: "", maxz: "" };
 

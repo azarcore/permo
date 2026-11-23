@@ -12,6 +12,7 @@ import { useMembers } from "../api/queries";
 import { isSafetyManager, useSite, useSites } from "../api/sites";
 import { PageHeader } from "../app/PageHeader";
 import { paths } from "../app/paths";
+import { SOFT_CARD } from "../app/soft";
 import { actorLabel } from "../people/ActorName";
 import { copy, roleLabel } from "../copy";
 
@@ -26,25 +27,25 @@ export function Me() {
   const roles = siteQuery.data?.roles_of_caller ?? [];
 
   // At least 48 px tall: every phone control is a 44 px target or more.
-  const action = "h-12 w-full";
+  const action = "h-12 w-full font-bold";
 
   return (
     <section className="mx-auto grid max-w-md gap-4" aria-labelledby="me-title">
       <PageHeader titleId="me-title" title={copy.me.title} />
-      <Card>
+      <Card className={SOFT_CARD}>
         <CardContent>
           {/* me__name / me__site are test hooks, not styles. */}
-          <dl className="grid gap-4">
+          <dl className="grid gap-5">
             <div className="grid gap-1">
-              <dt className="text-sm text-muted-foreground">{copy.me.name}</dt>
-              <dd className="me__name text-lg font-medium break-words">{shownName}</dd>
+              <dt className="text-sm font-semibold text-muted-foreground">{copy.me.name}</dt>
+              <dd className="me__name text-lg font-extrabold tracking-[-0.01em] break-words">{shownName}</dd>
             </div>
             <div className="grid gap-1">
-              <dt className="text-sm text-muted-foreground">{copy.me.site}</dt>
-              <dd className="me__site text-lg font-medium break-words">{site}</dd>
+              <dt className="text-sm font-semibold text-muted-foreground">{copy.me.site}</dt>
+              <dd className="me__site text-lg font-extrabold tracking-[-0.01em] break-words">{site}</dd>
             </div>
             <div className="grid gap-1">
-              <dt className="text-sm text-muted-foreground">{copy.me.roles}</dt>
+              <dt className="text-sm font-semibold text-muted-foreground">{copy.me.roles}</dt>
               <dd>
                 {roles.length === 0 ? (
                   <span className="text-muted-foreground">{copy.me.noRoles}</span>
@@ -62,7 +63,7 @@ export function Me() {
           </dl>
         </CardContent>
       </Card>
-      <Card>
+      <Card className={SOFT_CARD}>
         <CardContent className="grid gap-2">
           {isSafetyManager(roles) && (
             <>

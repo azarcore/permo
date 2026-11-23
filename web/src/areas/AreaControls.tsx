@@ -11,11 +11,11 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { cn } from "@/lib/utils";
 
 import { api, apiPath, userMessage } from "../api/client";
 import type { EventBody, Recorded, Shape } from "../api/events";
@@ -24,6 +24,7 @@ import { toRfc3339, useAreas, useModel, useSiteName, type AreaView } from "../ap
 import { isSafetyManager, useSite } from "../api/sites";
 import { ErrorNotice, Notice } from "../app/Notice";
 import { PageHeader } from "../app/PageHeader";
+import { IdPill, SOFT_CARD } from "../app/soft";
 import { copy } from "../copy";
 import { Outcome } from "../outcome/Outcome";
 import { fromLocalInput, toLocalInput, whenShort } from "../permits/format";
@@ -169,27 +170,25 @@ function AreaPanel({ site }: { site: string }) {
       {areas.isError && <ErrorNotice message={userMessage(areas.error)} onRetry={() => void areas.refetch()} />}
 
       <div className="grid items-start gap-4 md:gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-        <Card className="gap-0 overflow-hidden rounded-xl py-0 shadow-xs">
+        <Card className={cn(SOFT_CARD, "gap-0 overflow-hidden py-0")}>
           {areas.isSuccess && list.length === 0 && (
             <p className="px-5 py-8 text-center text-sm text-muted-foreground">{copy.areas.none}</p>
           )}
           {list.length > 0 && (
-            <ul className="areas__list divide-y" aria-labelledby={titleId}>
+            <ul className="areas__list divide-y divide-hairline" aria-labelledby={titleId}>
               {list.map((a) => (
                 <li key={a.area} className="grid gap-3 px-5 py-4">
                   <div className="grid gap-0.5">
-                    <p className="flex flex-wrap items-center gap-2 font-semibold">
+                    <p className="flex flex-wrap items-center gap-2 font-bold">
                       {a.label}{" "}
-                      <Badge variant="outline" className="font-mono font-semibold">
-                        {a.area}
-                      </Badge>
+                      <IdPill id={a.area} />
                     </p>
                     <p className="text-sm">{describeVolume(a.volume, spaces)}</p>
                     <p className="text-xs text-muted-foreground">{windowText(a.window)}</p>
                   </div>
                   {confirming === a.area ? (
                     <div
-                      className="areas__confirm grid gap-3 rounded-lg border border-l-4 border-l-foreground bg-muted/40 p-3"
+                      className="areas__confirm grid gap-3 rounded-xl border-l-4 border-l-foreground bg-tile p-3.5"
                       role="group"
                       aria-labelledby={`${id}-confirm-${a.area}`}
                       onKeyDown={(e) => onConfirmKey(e, a.area)}
@@ -209,9 +208,9 @@ function AreaPanel({ site }: { site: string }) {
                   ) : (
                     <Button
                       type="button"
-                      variant="outline"
                       size="sm"
-                      className="w-fit"
+                      // The dark "secondary strong" row button.
+                      className="w-fit rounded-[10px] bg-foreground px-3.5 font-bold text-background shadow-none hover:bg-foreground/85"
                       disabled={busy}
                       aria-label={copy.areas.reopen(a.label)}
                       ref={(el) => {
@@ -229,7 +228,7 @@ function AreaPanel({ site }: { site: string }) {
           )}
         </Card>
 
-        <Card className="gap-0 rounded-xl p-5 shadow-xs">
+        <Card className={cn(SOFT_CARD, "gap-0 p-5 md:p-6")}>
           <form className="areas__form grid gap-5" aria-labelledby={formTitleId} onSubmit={(e) => void close(e)} noValidate>
             <h2 id={formTitleId} className={SECTION_TITLE}>
               {copy.areas.closeTitle}
@@ -308,7 +307,7 @@ function AreaPanel({ site }: { site: string }) {
             )}
 
             <div>
-              <Button type="submit" disabled={busy}>
+              <Button type="submit" size="lg" className="font-bold" disabled={busy}>
                 {busy ? copy.areas.submitting : copy.areas.submit}
               </Button>
             </div>

@@ -9,6 +9,7 @@ import { Card } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 
 import type { SpaceView, Verdict as VerdictValue } from "../api/queries";
+import { CARD_TITLE, SOFT_CARD } from "../app/soft";
 import { copy } from "../copy";
 import { Verdict } from "../verdict/Verdict";
 
@@ -86,9 +87,9 @@ export function SpaceList({
   };
 
   return (
-    <Card className={cn("gap-0 overflow-hidden rounded-xl py-0 shadow-xs", className)}>
-      <div className="border-b px-4 py-3.5">
-        <h2 id="space-list-title" className="text-sm font-semibold">
+    <Card className={cn(SOFT_CARD, "gap-0 overflow-hidden py-0", className)}>
+      <div className="border-b border-hairline px-4 py-3.5">
+        <h2 id="space-list-title" className={CARD_TITLE}>
           {copy.map.spaces}
         </h2>
         <p id="space-list-hint" className="sr-only">
@@ -102,7 +103,7 @@ export function SpaceList({
               <div role="group" aria-labelledby={`level-${g.level ?? "other"}`}>
                 <h3
                   id={`level-${g.level ?? "other"}`}
-                  className="px-2 pt-3 pb-1 text-[0.6875rem] font-semibold tracking-[0.08em] text-muted-foreground uppercase"
+                  className="px-2 pt-3 pb-1 text-[0.6875rem] font-bold tracking-[0.08em] text-muted-foreground uppercase"
                 >
                   {g.title}
                 </h3>
@@ -116,7 +117,7 @@ export function SpaceList({
                         tabIndex={s.id === tabStop ? 0 : -1}
                         onClick={() => onSelect(s.id)}
                         onKeyDown={(e) => onKeyDown(e, s.id)}
-                        className="h-auto min-h-11 w-full flex-col items-start justify-center gap-1 px-2 py-2 text-left font-normal whitespace-normal aria-pressed:bg-accent aria-pressed:font-medium aria-pressed:text-accent-foreground"
+                        className="h-auto min-h-11 w-full flex-col items-start justify-center gap-1 px-2.5 py-2 text-left font-semibold whitespace-normal hover:bg-tile aria-pressed:bg-accent aria-pressed:font-bold aria-pressed:text-accent-foreground"
                       >
                         <span className="min-w-0">
                           {s.name}

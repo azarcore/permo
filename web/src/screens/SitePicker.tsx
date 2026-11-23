@@ -30,11 +30,11 @@ function useLeftSiteNotice(): string | null {
   return notice;
 }
 
-/** The picker's page: the light grey canvas, a narrow column, outside the site shell. */
+/** The picker's page: a white rounded card on the soft grey page, outside the site shell. */
 function Page({ children }: { children: ReactNode }) {
   return (
     <main className="min-h-dvh bg-canvas px-4 py-10" id="main">
-      <div className="mx-auto grid w-full max-w-xl gap-6">{children}</div>
+      <div className="mx-auto grid w-full max-w-xl gap-6 rounded-3xl bg-card p-5 shadow-canvas sm:p-8">{children}</div>
     </main>
   );
 }
@@ -67,7 +67,7 @@ export function SitePicker() {
     <Page>
       <span className="flex items-center gap-2.5">
         <BrandMark />
-        <span className="text-[0.9375rem] font-semibold tracking-tight">{copy.appName}</span>
+        <span className="text-base font-extrabold tracking-[-0.02em]">{copy.appName}</span>
       </span>
       <PageHeader title={copy.sites.title} />
       {notice !== null && (
@@ -78,16 +78,16 @@ export function SitePicker() {
       {sites.data.length === 0 ? (
         <Notice>{copy.sites.none}</Notice>
       ) : (
-        <Card className="gap-0 overflow-hidden rounded-xl py-0 shadow-xs">
-          <ul className="divide-y">
+        <Card className="gap-0 overflow-hidden rounded-2xl border-hairline py-0 shadow-none">
+          <ul className="divide-y divide-hairline">
             {sites.data.map((s) => (
               <li key={s.site}>
                 <Link
-                  className="group flex min-h-14 items-center gap-3 px-5 py-3.5 text-foreground no-underline outline-none hover:bg-muted/60 focus-visible:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:ring-inset"
+                  className="group flex min-h-14 items-center gap-3 px-5 py-3.5 text-foreground no-underline outline-none hover:bg-tile focus-visible:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:ring-inset"
                   to={paths.map(s.site)}
                 >
                   <span className="grid min-w-0 flex-1 gap-1.5">
-                    <span className="font-semibold break-words">{s.site}</span>
+                    <span className="font-extrabold tracking-[-0.01em] break-words">{s.site}</span>
                     <span className="sr-only">{copy.sites.rolesLabel}: </span>
                     <span className="flex flex-wrap gap-1.5">
                       {(s.roles_of_caller.length > 0 ? s.roles_of_caller : [copy.sites.noRoles]).map((r) => (

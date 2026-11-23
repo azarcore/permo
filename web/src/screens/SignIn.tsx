@@ -58,14 +58,14 @@ export function SignIn() {
   // A centred Card on the light grey page, outside the site shell.
   return (
     <main className="grid min-h-dvh place-items-center bg-canvas px-4 py-10" id="main">
-      <Card className="w-full max-w-sm gap-6 rounded-xl px-6 py-8 shadow-sm">
+      <Card className="w-full max-w-sm gap-6 rounded-3xl border-0 px-6 py-8 shadow-canvas sm:px-8 sm:py-10">
         <header className="grid gap-4">
           <span className="flex items-center gap-2.5">
             <BrandMark />
-            <span className="text-[0.9375rem] font-semibold tracking-tight">{copy.appName}</span>
+            <span className="text-base font-extrabold tracking-[-0.02em]">{copy.appName}</span>
           </span>
           <div className="grid gap-1.5">
-            <h1 className="text-2xl leading-tight font-semibold tracking-tight">{copy.signIn.title}</h1>
+            <h1 className="text-[1.75rem] leading-tight font-extrabold tracking-[-0.02em]">{copy.signIn.title}</h1>
             <p className="text-sm text-muted-foreground">{copy.signIn.intro}</p>
           </div>
         </header>
@@ -104,7 +104,7 @@ export function SignIn() {
               {error}
             </Notice>
           )}
-          <Button type="submit" className="h-11 w-full" disabled={busy}>
+          <Button type="submit" className="h-11 w-full font-bold" disabled={busy}>
             {busy ? copy.signIn.submitting : copy.signIn.submit}
           </Button>
         </form>

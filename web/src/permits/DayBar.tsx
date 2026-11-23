@@ -36,7 +36,7 @@ export function DayBar({ start, end }: { start: string; end: string }) {
 
   return (
     <div className="daybar relative mt-2 max-w-md pb-5" data-days={days}>
-      <div className="relative h-2.5 rounded-full border bg-muted" aria-hidden="true">
+      <div className="relative h-2.5 rounded-full bg-icon-tile" aria-hidden="true">
         <span className="absolute inset-y-0 rounded-full bg-primary" style={{ left: `${left}%`, width: `${width}%` }} />
         {Array.from({ length: days - 1 }, (_, i) => (
           <span

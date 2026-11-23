@@ -15,6 +15,7 @@ import { userMessage } from "../api/client";
 import { usePermits, type PermitView } from "../api/queries";
 import { ErrorNotice } from "../app/Notice";
 import { paths } from "../app/paths";
+import { SOFT_CARD } from "../app/soft";
 import { copy, stateName } from "../copy";
 import { whenShort } from "./format";
 import { ENDED_STATES, lifecycle } from "./lifecycle";
@@ -98,11 +99,11 @@ export function PermitList({
                     key={p.id}
                     data-state={isSelected ? "selected" : undefined}
                     // The id link stretches over the whole row.
-                    className="relative data-[state=selected]:bg-accent data-[state=selected]:shadow-[inset_3px_0_0_var(--primary)]"
+                    className="relative hover:bg-tile data-[state=selected]:bg-accent data-[state=selected]:shadow-[inset_3px_0_0_var(--primary)]"
                   >
                     <TableCell className="py-3 pl-4 align-top whitespace-normal">
                       <div className="grid justify-items-start gap-1">
-                        <Badge asChild variant="outline" className="bg-background font-mono font-semibold">
+                        <Badge asChild variant="outline" className="rounded-[10px] border-transparent bg-pill px-2.5 py-1 font-mono font-bold text-primary">
                           <Link
                             to={{ pathname: paths.permit(site, p.id), search }}
                             aria-current={isSelected ? "page" : undefined}
@@ -111,7 +112,7 @@ export function PermitList({
                             {p.id}
                           </Link>
                         </Badge>
-                        <span className="text-sm leading-snug font-medium">{title(p)}</span>
+                        <span className="text-sm leading-snug font-bold">{title(p)}</span>
                         <span className="text-xs text-muted-foreground">{windowText(p)}</span>
                       </div>
                     </TableCell>
@@ -134,9 +135,9 @@ export function PermitList({
   );
 
   return (
-    <Card className={cn("min-w-0 gap-0 overflow-hidden rounded-xl py-0 shadow-xs", className)}>
+    <Card className={cn(SOFT_CARD, "min-w-0 gap-0 overflow-hidden py-0", className)}>
       <Tabs value={group} onValueChange={setGroup} className="gap-0">
-        <div className="border-b p-3">
+        <div className="border-b border-hairline p-3">
           <TabsList aria-label={copy.permits.show} className="w-full">
             {GROUPS.map((g) => (
               <TabsTrigger key={g} value={g}>

@@ -9,8 +9,10 @@ import { useParams } from "react-router";
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { cn } from "@/lib/utils";
 
 import { PageHeader } from "../app/PageHeader";
+import { SOFT_CARD } from "../app/soft";
 import { PHONE, useMediaQuery } from "../app/useMediaQuery";
 import { copy } from "../copy";
 import { CreatePermit } from "./CreatePermit";
@@ -19,9 +21,11 @@ import { PermitList } from "./PermitList";
 
 function PickAPermit() {
   return (
-    <Card className="items-center gap-2 rounded-xl border-dashed px-6 py-16 text-center shadow-none">
-      <MousePointerClickIcon aria-hidden="true" className="mb-1 size-6 text-muted-foreground" />
-      <h2 className="text-base font-semibold">{copy.permits.pickPermit}</h2>
+    <Card className="items-center gap-2 rounded-2xl border-0 bg-tile px-6 py-16 text-center shadow-none">
+      <span className="mb-1 grid size-11 place-items-center rounded-xl bg-icon-tile">
+        <MousePointerClickIcon aria-hidden="true" className="size-5 text-muted-foreground" />
+      </span>
+      <h2 className="text-lg font-extrabold tracking-[-0.02em]">{copy.permits.pickPermit}</h2>
       <p className="max-w-72 text-sm text-muted-foreground">{copy.permits.pickPermitHint}</p>
     </Card>
   );
@@ -51,7 +55,7 @@ export function PermitsWorkspace() {
           <Button
             variant={creating ? "outline" : "default"}
             aria-expanded={creating}
-            className={creating ? undefined : "shadow-md shadow-primary/25"}
+            className="font-bold"
             onClick={() => setCreating((c) => !c)}
           >
             {creating ? <XIcon aria-hidden="true" /> : <PlusIcon aria-hidden="true" />}
@@ -61,7 +65,7 @@ export function PermitsWorkspace() {
       />
 
       {creating && (
-        <Card className="gap-0 rounded-xl p-5 shadow-xs md:p-6">
+        <Card className={cn(SOFT_CARD, "gap-0 p-5 md:p-6")}>
           <CreatePermit site={site} />
         </Card>
       )}

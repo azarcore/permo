@@ -24,9 +24,9 @@ const MINUTE = 60_000;
 
 type Open = "work" | "time" | null;
 
-/** A blank of the sentence: an outline button at heading size. */
+/** A blank of the sentence: a blue-tinted pill button at heading size. */
 const PICK =
-  "ask__pick h-auto gap-1 rounded-lg px-2.5 py-0.5 align-baseline text-[length:inherit] leading-tight font-semibold tracking-tight text-primary shadow-xs whitespace-normal hover:text-primary [&_svg:not([class*='size-'])]:size-4 md:[&_svg:not([class*='size-'])]:size-5";
+  "ask__pick h-auto gap-1 rounded-xl border-transparent bg-pill px-2.5 py-0.5 align-baseline text-[length:inherit] leading-tight font-extrabold tracking-[-0.02em] text-primary shadow-none whitespace-normal hover:bg-accent hover:text-primary [&_svg:not([class*='size-'])]:size-4 md:[&_svg:not([class*='size-'])]:size-5";
 
 export function QuestionBar({
   workTypes,

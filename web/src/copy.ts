@@ -687,7 +687,8 @@ export const copy = {
   /** The Overview's "Today on site": one sentence per site-log event. */
   activity: {
     loading: "Loading the site log…",
-    none: "Nothing has happened on this site yet.",
+    /** Only the latest events are read, so "nothing" is never claimed. */
+    none: "No recent changes.",
     /** An event this client has no words for. */
     other: "Something changed on this site.",
     siteCreated: "The site was set up.",
@@ -721,6 +722,10 @@ export const copy = {
     rulePacks: "rule packs",
     roleGranted: (who: string, role: string, to: string) => `${who} gave ${to} the ${role} role`,
     roleRevoked: (who: string, role: string, from: string) => `${who} took the ${role} role from ${from}`,
+    /** A refused role change, like other refused actions: "… — refused". */
+    roleGrantRefused: (who: string, role: string, to: string) => `${who} tried to give ${to} the ${role} role — refused`,
+    roleRevokeRefused: (who: string, role: string, from: string) =>
+      `${who} tried to remove the ${role} role from ${from} — refused`,
     /** The site clock: "GAS-1 expired", else "The site clock updated GAS-1". */
     expired: (ids: string) => `${ids} expired`,
     clockUpdated: (ids: string) => `The site clock updated ${ids}`,

@@ -66,6 +66,10 @@
   --tile: #f7f8fc;
   /* Card outlines and row separators. */
   --hairline: #edeef5;
+  /* Id pills (permit and area ids): a blue tint, blue text. */
+  --pill: #eef4ff;
+  /* A drawn outline a step stronger than a hairline (mini-map slabs). */
+  --edge: #d9ddea;
   /* The 28 px tile behind each navigation icon. */
   --icon-tile: #eceef6;
   /* A raised white card on the page: the active navigation item. */
@@ -125,6 +129,8 @@
   --color-tile: var(--tile);
   --color-hairline: var(--hairline);
   --color-icon-tile: var(--icon-tile);
+  --color-pill: var(--pill);
+  --color-edge: var(--edge);
 
   --color-verdict-ok: var(--ok);
   --color-verdict-ok-bg: var(--ok-bg);

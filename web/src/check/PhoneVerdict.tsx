@@ -83,25 +83,25 @@ export function PhoneVerdict({
   return (
     // A section (the e2e finds section.phone-answer) with the Card's look.
     <section
-      className="phone-answer flex flex-col rounded-xl border bg-card px-5 py-5 text-card-foreground shadow-xs"
+      className="phone-answer flex flex-col rounded-2xl border border-hairline bg-card px-5 py-5 text-card-foreground"
       aria-labelledby={headingId}
     >
-      <p className="text-sm text-muted-foreground">{copy.phone.checking}</p>
+      <p className="text-sm font-semibold text-muted-foreground">{copy.phone.checking}</p>
       {levelName !== null && <p className="text-xs text-muted-foreground">{levelName}</p>}
-      <h2 id={headingId} className="text-xl leading-tight font-semibold tracking-tight [overflow-wrap:anywhere]">
+      <h2 id={headingId} className="text-2xl leading-tight font-extrabold tracking-[-0.02em] [overflow-wrap:anywhere]">
         {space.name}
       </h2>
       {/* Only the verdict is announced when it changes, not every refetch. */}
       <div
         className={cn(
           `phone-verdict phone-verdict--${shown}`,
-          "mt-4 mb-2 grid gap-2 rounded-xl px-4 py-6 [overflow-wrap:anywhere]",
+          "mt-4 mb-2 grid gap-2 rounded-2xl px-4 py-6 [overflow-wrap:anywhere]",
           BLOCK_CLASSES[shown],
         )}
         aria-live="polite"
         aria-atomic="true"
       >
-        <p className="phone-verdict__word text-[56px] leading-none font-extrabold tracking-tight">
+        <p className="phone-verdict__word text-[56px] leading-none font-extrabold tracking-[-0.02em]">
           {copy.phone.word[shown]}
         </p>
         <p className="text-lg">{sentence(shown, workTypeName)}</p>
@@ -112,7 +112,7 @@ export function PhoneVerdict({
       )}
       {decision.controls.length > 0 && shown !== "unknown" && (
         <>
-          <h3 className="mt-3 mb-1 text-[0.9375rem] font-semibold">{copy.phone.controls}</h3>
+          <h3 className="mt-3 mb-1 text-[0.9375rem] font-extrabold">{copy.phone.controls}</h3>
           <ul className="list-disc pl-5">
             {decision.controls.map((c, i) => (
               <li key={`${c.kind}-${i}`}>{c.kind.replace(/-/g, " ")}</li>
@@ -120,7 +120,7 @@ export function PhoneVerdict({
           </ul>
         </>
       )}
-      <details className="phone-answer__details group my-3 border-t pt-1">
+      <details className="phone-answer__details group my-3 border-t border-hairline pt-1">
         <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1.5 font-semibold text-primary [&::-webkit-details-marker]:hidden">
           <ChevronRightIcon aria-hidden="true" className="size-4 transition-transform group-open:rotate-90" />
           {copy.phone.why}
@@ -132,7 +132,7 @@ export function PhoneVerdict({
             {lines.map((l, i) => (
               <li key={`${l.text}-${i}`}>
                 {!l.reasons.some((r) => r.message === l.text) && <p className="font-semibold">{l.text}</p>}
-                <ul className="mt-1 grid gap-2 border-l-2 pl-3">
+                <ul className="mt-1 grid gap-2 border-l-2 border-hairline pl-3">
                   {l.reasons.map((r, j) => (
                     <li key={`${r.code}-${j}`}>
                       <p className="text-sm">{r.message}</p>
@@ -148,7 +148,7 @@ export function PhoneVerdict({
         )}
         {permitIds.length > 0 && (
           <>
-            <h3 className="mt-4 mb-1 text-[0.9375rem] font-semibold">{copy.phone.permits}</h3>
+            <h3 className="mt-4 mb-1 text-[0.9375rem] font-extrabold">{copy.phone.permits}</h3>
             <ul className="grid">
               {permitIds.map((id) => {
                 const p = phrases.permits.get(id);
@@ -156,7 +156,7 @@ export function PhoneVerdict({
                 return (
                   // A permit link is a control: at least 44 px tall.
                   <li key={id} className="flex min-h-11 items-center gap-2">
-                    <Badge asChild variant="outline" className="h-11 min-w-11 justify-center px-3 font-mono font-semibold">
+                    <Badge asChild variant="outline" className="h-11 min-w-11 justify-center rounded-xl border-transparent bg-pill px-3 font-mono font-bold text-primary">
                       <Link to={paths.permit(site, id)}>{id}</Link>
                     </Badge>
                     {work !== undefined && <span className="text-sm">{work}</span>}

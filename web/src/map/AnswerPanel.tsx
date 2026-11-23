@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 import type { Decision } from "../api/events";
 import { useMembers, type SpaceView } from "../api/queries";
 import { paths } from "../app/paths";
+import { IdPill, SOFT_CARD } from "../app/soft";
 import { copy, localName } from "../copy";
 import { actorLabel } from "../people/ActorName";
 import { phraseReasons, type PhraseContext } from "../outcome/phrases";
@@ -120,13 +121,13 @@ export function AnswerPanel({
     );
 
   const headingId = `answer-${space.id}`;
-  const heading = "text-xs font-semibold tracking-[0.08em] text-muted-foreground uppercase";
+  const heading = "text-xs font-bold tracking-[0.08em] text-muted-foreground uppercase";
   return (
-    <Card className={cn("gap-0 rounded-xl py-0 shadow-xs", className)}>
+    <Card className={cn(SOFT_CARD, "gap-0 py-0", className)}>
       <section className="answer grid gap-4 p-5" aria-labelledby={headingId}>
         <div className="grid gap-0.5">
-          {levelName !== null && <p className="text-xs font-medium text-muted-foreground">{levelName}</p>}
-          <h2 id={headingId} className="text-lg leading-snug font-semibold tracking-tight">
+          {levelName !== null && <p className="text-xs font-semibold text-muted-foreground">{levelName}</p>}
+          <h2 id={headingId} className="text-xl leading-snug font-extrabold tracking-[-0.02em]">
             {space.name}
           </h2>
         </div>
@@ -135,7 +136,7 @@ export function AnswerPanel({
         <p
           className={cn(
             `answer__verdict answer__verdict--${shown}`,
-            "m-0 flex items-center gap-3 rounded-lg border-0 border-l-[6px] px-4 py-3 text-xl leading-tight font-semibold text-foreground",
+            "m-0 flex items-center gap-3 rounded-xl border-0 border-l-[6px] px-4 py-3.5 text-xl leading-tight font-extrabold tracking-[-0.01em] text-foreground",
             VERDICT_LINE[shown],
           )}
           aria-live="polite"
@@ -174,7 +175,7 @@ export function AnswerPanel({
                         )}
                       </p>
                       <Disclosure label={copy.answer.details}>
-                        <ul className="mt-1 grid gap-2 border-l-2 pl-3">
+                        <ul className="mt-1 grid gap-2 border-l-2 border-hairline pl-3">
                           {l.reasons.map((r, j) => (
                             <li key={`${r.code}-${j}`} className="grid gap-0.5 text-sm">
                               <p>{r.message}</p>
@@ -198,14 +199,12 @@ export function AnswerPanel({
                       const work =
                         p === undefined ? undefined : (phrases.workTypes.get(p.work_type) ?? localName(p.work_type));
                       return (
-                        <li key={id} className="grid gap-1 rounded-lg border bg-card p-3">
+                        <li key={id} className="grid gap-1.5 rounded-2xl bg-tile p-3.5">
                           <Link
-                            className="flex items-center gap-2 text-sm font-medium underline-offset-4 hover:text-primary hover:underline"
+                            className="flex items-center gap-2 rounded-xl text-sm font-bold underline-offset-4 outline-none hover:text-primary hover:underline focus-visible:ring-[3px] focus-visible:ring-ring"
                             to={paths.permit(site, id)}
                           >
-                            <span className="rounded-md border bg-muted px-1.5 py-0.5 font-mono text-xs font-semibold">
-                              {id}
-                            </span>
+                            <IdPill id={id} />
                             {work !== undefined && <span> {work}</span>}
                           </Link>
                           {p !== undefined && (

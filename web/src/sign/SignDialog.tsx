@@ -176,7 +176,7 @@ export function SignDialog({
         onInteractOutside={(e) => e.preventDefault()}
       >
         <div className="grid gap-2">
-          <DialogTitle className="text-lg leading-tight">{copy.sign.title(action)}</DialogTitle>
+          <DialogTitle className="text-xl leading-tight font-extrabold tracking-[-0.02em]">{copy.sign.title(action)}</DialogTitle>
           <DialogDescription>{copy.sign.intro}</DialogDescription>
         </div>
 
@@ -340,7 +340,7 @@ function StatementStep({
     <>
       <div className="grid gap-1.5">
         <div
-          className="max-h-[40vh] overflow-y-auto rounded-lg border bg-muted/40 px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap outline-none focus-visible:ring-[3px] focus-visible:ring-ring"
+          className="max-h-[40vh] overflow-y-auto rounded-2xl bg-tile px-4 py-3.5 text-sm leading-relaxed whitespace-pre-wrap outline-none focus-visible:ring-[3px] focus-visible:ring-ring"
           role="region"
           aria-label={copy.sign.statementLabel}
           tabIndex={0}
@@ -349,9 +349,9 @@ function StatementStep({
         </div>
         <p className="text-xs text-muted-foreground">{copy.sign.statementMeta(shown.id, shown.version, shown.pack)}</p>
       </div>
-      <div className="flex items-center gap-3 rounded-lg border px-3 py-2.5">
+      <div className="flex items-center gap-3 rounded-xl border border-hairline px-3.5 py-3">
         <Checkbox id={ackId} checked={read} onCheckedChange={(v) => onRead(v === true)} className="size-5" />
-        <Label htmlFor={ackId} className="text-sm leading-snug font-medium">
+        <Label htmlFor={ackId} className="text-sm leading-snug font-semibold">
           {copy.sign.readAck}
         </Label>
       </div>

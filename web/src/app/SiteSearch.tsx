@@ -139,7 +139,7 @@ export function SiteSearch({
             id={optionId(i)}
             role="option"
             aria-selected={i === current}
-            className="mx-1 flex cursor-pointer items-center gap-3 rounded-md px-2 py-2 text-sm aria-selected:bg-accent aria-selected:text-accent-foreground"
+            className="mx-1 flex cursor-pointer items-center gap-3 rounded-xl px-2 py-2 text-sm aria-selected:bg-accent aria-selected:text-accent-foreground"
             // Keep the focus in the box, so the click lands.
             onMouseDown={(e) => e.preventDefault()}
             onMouseEnter={() => setActive(i)}

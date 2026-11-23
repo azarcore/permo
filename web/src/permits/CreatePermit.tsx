@@ -129,7 +129,7 @@ export function CreatePermit({ site }: { site: string }) {
   return (
     <form className="grid max-w-2xl gap-5" aria-labelledby={titleId} onSubmit={(e) => void submit(e)} noValidate>
       <div className="grid gap-1">
-        <h2 id={titleId} className="text-lg leading-tight font-semibold tracking-tight">
+        <h2 id={titleId} className="text-xl leading-tight font-extrabold tracking-[-0.02em]">
           {copy.create.title}
         </h2>
         <p className="text-sm text-muted-foreground">{copy.create.intro}</p>
@@ -209,7 +209,7 @@ export function CreatePermit({ site }: { site: string }) {
 
       {errors.length > 0 && (
         // Input problems: weight and a bar, not a safety colour.
-        <div className="flex gap-3 rounded-lg border-l-4 border-foreground bg-muted px-4 py-3 text-sm" role="alert">
+        <div className="flex gap-3 rounded-xl border-l-4 border-foreground bg-tile px-4 py-3 text-sm" role="alert">
           <span
             className="grid size-5 shrink-0 place-items-center rounded-full bg-foreground text-xs font-bold text-background"
             aria-hidden="true"
@@ -225,7 +225,7 @@ export function CreatePermit({ site }: { site: string }) {
       )}
 
       <div>
-        <Button type="submit" disabled={busy}>
+        <Button type="submit" size="lg" className="font-bold" disabled={busy}>
           {busy ? copy.create.submitting : copy.create.submit}
         </Button>
       </div>
@@ -239,7 +239,7 @@ export function CreatePermit({ site }: { site: string }) {
             <p>
               <Link
                 to={paths.permit(site, result.permit)}
-                className="text-sm font-medium text-primary underline-offset-4 hover:underline"
+                className="rounded-xl text-sm font-bold text-primary underline-offset-4 hover:underline"
               >
                 {copy.create.openPermit(result.permit)}
               </Link>

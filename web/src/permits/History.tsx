@@ -170,7 +170,7 @@ export function History({ site, permit }: { site: string; permit: string }) {
       )}
       {rows.length > 0 && (
         // A timeline, newest first: a dot per event on one line.
-        <ol className="ml-1.5 grid border-l pl-5">
+        <ol className="ml-1.5 grid border-l-2 border-hairline pl-5">
           {[...rows].reverse().map((row, i) => {
             const e = row.event;
             const own = "permit" in e && e.permit === permit;
@@ -181,11 +181,11 @@ export function History({ site, permit }: { site: string; permit: string }) {
                 <span
                   aria-hidden="true"
                   className={cn(
-                    "absolute top-3.5 -left-[calc(1.5625rem+0.5px)] size-2.5 rounded-full border-2",
+                    "absolute top-3.5 -left-[calc(1.5625rem+1px)] size-2.5 rounded-full border-2",
                     i === 0 ? "border-primary bg-primary" : "border-muted-foreground/60 bg-card",
                   )}
                 />
-                <p className="history__what text-sm font-medium">
+                <p className="history__what text-sm font-bold">
                   <What e={e} permit={permit} />
                 </p>
                 <p className="text-xs text-muted-foreground">

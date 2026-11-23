@@ -42,11 +42,11 @@ export function ViewSwitch({ value, onChange }: { value: MapView; onChange(v: Ma
       }}
       className="bg-background"
     >
-      <ToggleGroupItem value="plans" className="gap-1.5 px-3 data-[state=on]:text-primary">
+      <ToggleGroupItem value="plans" className="gap-1.5 px-3 font-semibold data-[state=on]:text-primary">
         <MapIcon aria-hidden="true" />
         {copy.map.viewPlans}
       </ToggleGroupItem>
-      <ToggleGroupItem value="3d" className="gap-1.5 px-3 data-[state=on]:text-primary">
+      <ToggleGroupItem value="3d" className="gap-1.5 px-3 font-semibold data-[state=on]:text-primary">
         <BoxIcon aria-hidden="true" />
         {copy.map.view3dName}
       </ToggleGroupItem>

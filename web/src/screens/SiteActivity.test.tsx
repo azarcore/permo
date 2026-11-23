@@ -119,7 +119,7 @@ describe("SiteActivity", () => {
     const { seen } = mockFetch(...routes(500, []));
     renderApp("/sites/s1");
     const card = await screen.findByRole("region", { name: copy.overview.today });
-    expect(await within(card).findByText(copy.activity.none)).toBeInTheDocument();
+    expect(await within(card).findByText("No recent changes.")).toBeInTheDocument();
     const from = seen.filter(isEvents).map((r) => Number(new URL(r.url, "http://x").searchParams.get("from")));
     expect(from[0]).toBe(450);
   });
@@ -168,6 +168,23 @@ describe("SiteActivity", () => {
       "Ana Reyes created E-1",
     ]);
     expect(card.textContent).not.toContain("teleport");
+  });
+
+  it("activity_refused_role_changes", async () => {
+    const events = [
+      row(1, { kind: "role_granted", by: OLGA, actor: ANA, role: "site-admin", now: "x", outcome: refused }),
+      row(2, { kind: "role_revoked", by: OLGA, actor: ANA, role: "site-admin", now: "x", outcome: refused }),
+      row(3, { kind: "role_revoked", by: ANA, actor: OLGA, role: "site-admin", now: "x", outcome: ok }),
+    ];
+    mockFetch(...routes(3, events));
+    renderApp("/sites/s1");
+    const card = await screen.findByRole("region", { name: copy.overview.today });
+    const items = await within(card).findAllByRole("listitem");
+    expect(items.map((li) => li.querySelector("p")?.textContent)).toEqual([
+      "Ana Reyes took the site admin role from Olga",
+      "Olga tried to remove the site admin role from Ana Reyes — refused",
+      "Olga tried to give Ana Reyes the site admin role — refused",
+    ]);
   });
 
   it("activity_failure_offers_retry", async () => {

@@ -194,7 +194,7 @@ export function OverrideAction({ permit }: { permit: PermitView }) {
           onInteractOutside={(e) => e.preventDefault()}
         >
           <div className="grid gap-2">
-            <DialogTitle className="flex items-center gap-2 text-lg tracking-wide text-emergency uppercase">
+            <DialogTitle className="flex items-center gap-2 text-lg font-extrabold tracking-wide text-emergency uppercase">
               <span
                 aria-hidden="true"
                 className="grid size-7 shrink-0 place-items-center rounded-full bg-emergency text-sm font-extrabold text-white"

@@ -32,6 +32,7 @@ import {
 import { isSafetyManager, useSite } from "../api/sites";
 import { PageHeader } from "../app/PageHeader";
 import { paths, type SpacePickState } from "../app/paths";
+import { SOFT_CARD } from "../app/soft";
 import { PHONE, useMediaQuery } from "../app/useMediaQuery";
 import { ENDED_STATES } from "../permits/lifecycle";
 import { copy } from "../copy";
@@ -86,7 +87,7 @@ class SceneBoundary extends Component<{ children: ReactNode }, { failed: boolean
 
 function Failed({ error, retry }: { error: unknown; retry: () => void }) {
   return (
-    <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border border-dashed bg-card p-4 text-sm shadow-xs">
+    <div role="alert" className="flex flex-wrap items-center gap-3 rounded-2xl border border-dashed bg-card p-4 text-sm">
       <p className="min-w-0 flex-1">{userMessage(error)}</p>
       <Button variant="outline" size="sm" onClick={retry}>
         <RotateCcwIcon aria-hidden="true" />
@@ -278,7 +279,7 @@ export function MapScreen() {
         value={level === ALL_LEVELS ? ALL_LEVELS_ITEM : level}
         onValueChange={(v) => setLevelPick(v === ALL_LEVELS_ITEM ? null : v)}
       >
-        <SelectTrigger aria-label={copy.map.level} className="w-44 bg-background">
+        <SelectTrigger aria-label={copy.map.level} className="w-44 rounded-xl bg-background">
           <LayersIcon aria-hidden="true" />
           <SelectValue />
         </SelectTrigger>
@@ -294,7 +295,7 @@ export function MapScreen() {
     );
 
   const viewCard = (
-    <Card className="min-w-0 gap-0 rounded-xl p-3 shadow-xs md:p-4">
+    <Card className={cn(SOFT_CARD, "min-w-0 gap-0 p-3 md:p-4")}>
       {view === "plans" ? (
         <PlanSheets
           spaces={spaces}
@@ -331,9 +332,11 @@ export function MapScreen() {
 
   const answer =
     selectedSpace === undefined ? (
-      <Card className="items-center gap-3 rounded-xl border-dashed px-6 py-10 text-center shadow-none">
-        <MousePointerClickIcon aria-hidden="true" className="size-6 text-muted-foreground" />
-        <p className="max-w-56 text-sm text-muted-foreground">{copy.map.selectHint}</p>
+      <Card className="items-center gap-3 rounded-2xl border-0 bg-tile px-6 py-10 text-center shadow-none">
+        <span className="grid size-11 place-items-center rounded-xl bg-icon-tile">
+          <MousePointerClickIcon aria-hidden="true" className="size-5 text-muted-foreground" />
+        </span>
+        <p className="max-w-56 text-sm font-semibold text-muted-foreground">{copy.map.selectHint}</p>
       </Card>
     ) : (
       <AnswerPanel
@@ -400,7 +403,7 @@ export function MapScreen() {
       {ready && (
         <>
           {workType === undefined && (
-            <p className="rounded-xl border bg-card p-4 text-sm shadow-xs">{copy.map.noWorkTypes}</p>
+            <p className="rounded-2xl bg-tile p-4 text-sm font-semibold">{copy.map.noWorkTypes}</p>
           )}
           {verdictMap.isError && <Failed error={verdictMap.error} retry={() => void verdictMap.refetch()} />}
           {workType === undefined && (

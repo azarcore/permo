@@ -94,7 +94,7 @@ function LevelTitle({
         variant="ghost"
         aria-pressed={selected}
         onClick={() => onSelect(id)}
-        className="-ml-2 h-auto justify-start px-2 py-1 text-left font-semibold whitespace-normal text-foreground underline decoration-border underline-offset-4 aria-pressed:bg-accent aria-pressed:text-accent-foreground aria-pressed:no-underline aria-pressed:ring-2 aria-pressed:ring-foreground"
+        className="-ml-2 h-auto justify-start rounded-xl px-2 py-1 text-left font-extrabold tracking-[-0.01em] whitespace-normal text-foreground underline decoration-border underline-offset-4 aria-pressed:bg-accent aria-pressed:text-accent-foreground aria-pressed:no-underline aria-pressed:ring-2 aria-pressed:ring-foreground"
       >
         {name}
       </Button>
@@ -236,6 +236,7 @@ export function PlanSheets({
             <svg
               role="group"
               aria-label={copy.plan.sheetLabel(name)}
+              className="rounded-xl border-hairline"
               viewBox={`${minX - MARGIN_M} ${-maxY - MARGIN_M} ${wM} ${hM}`}
               width={wM * scale}
               height={hM * scale}

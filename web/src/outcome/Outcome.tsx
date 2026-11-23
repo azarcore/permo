@@ -55,7 +55,7 @@ export function Outcome({
     <section
       className={cn(
         `outcome outcome--${refused ? "refused" : "done"}`,
-        "grid gap-2 rounded-lg border bg-card px-4 py-3",
+        "grid gap-2 rounded-2xl border border-hairline bg-card px-4 py-3.5",
         refused && "border-l-4 border-l-foreground",
       )}
       aria-labelledby={titleId}
@@ -64,7 +64,7 @@ export function Outcome({
         id={titleId}
         ref={titleRef}
         tabIndex={-1}
-        className="flex items-start gap-2 text-base leading-snug font-semibold outline-none"
+        className="flex items-start gap-2 text-base leading-snug font-extrabold tracking-[-0.01em] outline-none"
       >
         <span
           aria-hidden="true"

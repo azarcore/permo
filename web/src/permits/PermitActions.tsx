@@ -176,7 +176,8 @@ export function PermitActions({
                     key={name}
                     type="button"
                     variant={variant(i)}
-                    className="w-full"
+                    size="lg"
+                    className="w-full font-bold"
                     aria-expanded={name === "suspend" || name === "handover" ? asking?.kind === name : undefined}
                     disabled={stale}
                     onClick={() => start(name)}
@@ -189,7 +190,8 @@ export function PermitActions({
                     key={`confirm-${kind}`}
                     type="button"
                     variant={variant(permit.allowed_transitions.length + i)}
-                    className="w-full"
+                    size="lg"
+                    className="w-full font-bold"
                     disabled={stale}
                     onClick={() => void confirmControl(kind)}
                   >
@@ -203,7 +205,7 @@ export function PermitActions({
           )}
 
           {asking !== null && (
-            <form className="grid gap-3 rounded-lg border bg-muted/40 p-3" onSubmit={submitAsked} noValidate>
+            <form className="grid gap-3 rounded-2xl bg-tile p-4" onSubmit={submitAsked} noValidate>
               {asking.kind === "suspend" ? (
                 <div className="grid gap-2">
                   <Label htmlFor={fieldId}>{copy.permits.suspendReason}</Label>
@@ -249,7 +251,7 @@ export function PermitActions({
               )}
               <div className="flex flex-wrap gap-2">
                 {!(asking.kind === "handover" && handoverTargets.length === 0) && (
-                  <Button type="submit" disabled={stale}>
+                  <Button type="submit" className="font-bold" disabled={stale}>
                     {copy.permits.continueToSign}
                   </Button>
                 )}

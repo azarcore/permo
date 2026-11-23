@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { cn } from "@/lib/utils";
 
 import { api, apiPath, userMessage } from "../api/client";
 import { isEventOf, type Decision, type Recorded } from "../api/events";
@@ -29,6 +30,7 @@ import {
 } from "../api/queries";
 import { ErrorNotice, Notice } from "../app/Notice";
 import { PageHeader } from "../app/PageHeader";
+import { SOFT_CARD } from "../app/soft";
 import { copy, localName } from "../copy";
 import { useLive, type Live } from "../live/LiveProvider";
 import { groupByLevel, levelOf } from "../map/SpaceList";
@@ -81,11 +83,11 @@ function greyReason(result: CheckResult, live: Live): string | null {
 }
 
 /** Each step's heading (focused when the step opens). */
-const STEP_HEADING = "text-lg leading-tight font-semibold tracking-tight outline-none";
+const STEP_HEADING = "text-xl leading-tight font-extrabold tracking-[-0.02em] outline-none";
 
 /** A space or work type to pick: a full-width row, 48 px or taller. */
 const OPTION =
-  "flex min-h-12 w-full items-center justify-between gap-3 px-4 py-3 text-left text-[0.9375rem] font-medium outline-none hover:bg-muted/60 focus-visible:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:ring-inset";
+  "flex min-h-12 w-full items-center justify-between gap-3 px-4 py-3 text-left text-[0.9375rem] font-semibold outline-none hover:bg-tile focus-visible:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:ring-inset";
 
 /** A 201 that is not a recorded check (never expected from the server). */
 class UnexpectedAnswer extends Error {}
@@ -215,7 +217,7 @@ export function CheckHere() {
             <div className="grid gap-3">
               <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
                 <span className="text-muted-foreground">{copy.check.space}: </span>
-                <strong className="font-semibold">{space.name}</strong>{" "}
+                <strong className="font-extrabold">{space.name}</strong>{" "}
                 <Button type="button" variant="link" size="sm" className="h-11 min-w-11 px-2" onClick={() => pickSpace(null)}>
                   {copy.check.changeSpace}
                 </Button>
@@ -226,8 +228,8 @@ export function CheckHere() {
               {workTypes.length === 0 ? (
                 <Notice>{copy.check.noWorkTypes}</Notice>
               ) : (
-                <Card className="gap-0 overflow-hidden rounded-xl py-0 shadow-xs">
-                  <ul className="divide-y">
+                <Card className={cn(SOFT_CARD, "gap-0 overflow-hidden py-0")}>
+                  <ul className="divide-y divide-hairline">
                     {workTypes.map((w) => (
                       <li key={w.id}>
                         <button type="button" className={OPTION} onClick={() => run(space, w)}>
@@ -274,10 +276,10 @@ export function CheckHere() {
               )}
               {/* Full-width, 48 px buttons: phone targets. */}
               <div className="grid gap-2 sm:grid-cols-2">
-                <Button type="button" className="h-12" disabled={check.isPending} onClick={() => run(space, workType)}>
+                <Button type="button" className="h-12 font-bold" disabled={check.isPending} onClick={() => run(space, workType)}>
                   {copy.check.again}
                 </Button>
-                <Button type="button" variant="outline" className="h-12" onClick={otherWork}>
+                <Button type="button" variant="outline" className="h-12 font-bold" onClick={otherWork}>
                   {copy.check.otherWork}
                 </Button>
               </div>
@@ -372,12 +374,12 @@ function SpaceStep({
                   <div role="group" aria-labelledby={`check-level-${g.level ?? "other"}`} className="grid gap-2">
                     <h3
                       id={`check-level-${g.level ?? "other"}`}
-                      className="px-1 text-xs font-semibold tracking-[0.08em] text-muted-foreground uppercase"
+                      className="px-1 text-xs font-bold tracking-[0.08em] text-muted-foreground uppercase"
                     >
                       {g.title}
                     </h3>
-                    <Card className="gap-0 overflow-hidden rounded-xl py-0 shadow-xs">
-                      <ul className="divide-y">
+                    <Card className={cn(SOFT_CARD, "gap-0 overflow-hidden py-0")}>
+                      <ul className="divide-y divide-hairline">
                         {g.spaces.map((s) => (
                           <li key={s.id}>
                             <button type="button" className={OPTION} onClick={() => onPick(s.id)}>

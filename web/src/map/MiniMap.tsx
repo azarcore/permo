@@ -89,7 +89,7 @@ export function MiniMap({ site, className }: { site: string; className?: string 
         {[...drawing.levels].reverse().map((l) => (
           <g key={l.level.id}>
             <polygon points={l.slab} transform={`translate(0 ${SLAB_THICKNESS})`} className="fill-hairline" />
-            <polygon points={l.slab} className="fill-white stroke-[#D9DDEA]" strokeWidth={0.7} />
+            <polygon points={l.slab} className="fill-white stroke-edge" strokeWidth={0.7} />
             {l.rooms.map((r, i) => {
               const v = shownVerdict(verdicts.get(r.space.id), current);
               return (

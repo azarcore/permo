@@ -1,6 +1,6 @@
 // Notices in plain words. A problem is shown with weight, a bar and an ink
 // "!" — never a safety colour (red is for verdicts and the emergency
-// override only); information is a quiet grey box.
+// override only); information is a quiet grey tile.
 
 import type { ReactNode } from "react";
 
@@ -40,7 +40,7 @@ export function Notice({
 }) {
   if (tone === "info") {
     return (
-      <div role={role} className={cn("rounded-lg border bg-muted/60 px-4 py-3 text-sm", className)}>
+      <div role={role} className={cn("rounded-2xl bg-tile px-4 py-3.5 text-sm font-medium", className)}>
         {children}
       </div>
     );
@@ -48,10 +48,10 @@ export function Notice({
   return (
     <div
       role={role}
-      className={cn("flex gap-3 rounded-lg border border-l-4 border-l-foreground bg-card px-4 py-3 text-sm", className)}
+      className={cn("flex gap-3 rounded-2xl border border-hairline border-l-4 border-l-foreground bg-card px-4 py-3.5 text-sm", className)}
     >
       <ProblemIcon />
-      <div className="grid min-w-0 gap-1 font-medium">{children}</div>
+      <div className="grid min-w-0 gap-1 font-semibold">{children}</div>
     </div>
   );
 }
@@ -69,11 +69,11 @@ export function ErrorNotice({
   return (
     <Card
       role="alert"
-      className={cn("flex-row items-start gap-3 rounded-xl border-l-4 border-l-foreground px-5 py-4 shadow-xs", className)}
+      className={cn("flex-row items-start gap-3 rounded-2xl border-hairline border-l-4 border-l-foreground px-5 py-4 shadow-none", className)}
     >
       <ProblemIcon />
       <div className="grid min-w-0 gap-3">
-        <p className="text-sm font-medium">{message}</p>
+        <p className="text-sm font-semibold">{message}</p>
         <Button type="button" variant="outline" size="sm" className="w-fit" onClick={onRetry}>
           {copy.errors.retry}
         </Button>

@@ -19,6 +19,7 @@ import { userMessage } from "../api/client";
 import { keys } from "../api/keys";
 import { useAreas, useMembers, usePermits, useSiteName, type AreaView, type PermitView } from "../api/queries";
 import { ErrorNotice } from "../app/Notice";
+import { DARK_BUTTON, IdPill } from "../app/soft";
 import { paths } from "../app/paths";
 import { copy, stateName } from "../copy";
 import { useShownCurrent } from "../live/LiveProvider";
@@ -110,7 +111,7 @@ function PermitRow({ site, p, title, children }: { site: string; p: PermitView; 
         to={paths.permit(site, p.id)}
         className="group flex items-center gap-3 px-5 py-3 text-foreground no-underline outline-none hover:bg-tile focus-visible:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:ring-inset"
       >
-        <IdPill id={p.id} />
+        <IdPill id={p.id} className="py-1.5" />
         <span className="grid min-w-0 flex-1 gap-0.5">
           <span className="truncate text-sm font-bold">{title}</span>
           <span className="text-xs text-muted-foreground">{stateName(p.state)}</span>
@@ -119,14 +120,6 @@ function PermitRow({ site, p, title, children }: { site: string; p: PermitView; 
       </Link>
       {children}
     </li>
-  );
-}
-
-function IdPill({ id }: { id: string }) {
-  return (
-    <span className="shrink-0 rounded-[10px] bg-[#EEF4FF] px-2.5 py-1.5 font-mono text-xs font-bold text-primary">
-      {id}
-    </span>
   );
 }
 
@@ -139,7 +132,7 @@ function windowText(w: PermitView["window"]): string {
 function WaitingRow({ site, p, title, holder }: { site: string; p: PermitView; title: string; holder: string | null }) {
   return (
     <li className="flex items-center gap-3 border-t border-hairline px-5 py-3 first:border-t-0">
-      <IdPill id={p.id} />
+      <IdPill id={p.id} className="py-1.5" />
       <div className="grid min-w-0 flex-1 gap-0.5">
         <p className="truncate text-sm font-bold">{title}</p>
         <p className="text-xs text-muted-foreground">
@@ -150,7 +143,7 @@ function WaitingRow({ site, p, title, holder }: { site: string; p: PermitView; t
       <Link
         to={paths.permit(site, p.id)}
         aria-label={copy.overview.reviewPermit(p.id)}
-        className="inline-flex h-9 shrink-0 items-center rounded-[10px] bg-foreground px-3.5 text-xs font-bold text-background no-underline outline-none hover:bg-foreground/85 focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:ring-inset"
+        className={DARK_BUTTON}
       >
         {copy.overview.review}
       </Link>
@@ -212,7 +205,7 @@ export function Overview() {
           <p className="mt-1.5 text-[1.625rem] leading-[1.15] font-extrabold tracking-[-0.02em] text-balance md:text-[2rem]">
             {headline}
           </p>
-          <p className="mt-2.5 max-w-[44ch] text-[0.9375rem] font-medium text-[#4B5070]">{summary}</p>
+          <p className="mt-2.5 max-w-[44ch] text-[0.9375rem] font-medium text-muted-foreground">{summary}</p>
           <div className="mt-[1.125rem] flex flex-wrap gap-2.5">
             <Button asChild size="lg" className="px-4 font-bold">
               <Link to={paths.permits(site)}>{copy.overview.reviewPermits}</Link>
@@ -252,7 +245,7 @@ export function Overview() {
             action={
               <Link
                 to={paths.permits(site)}
-                className="inline-flex items-center gap-0.5 rounded-md text-xs font-bold text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring"
+                className="inline-flex items-center gap-0.5 rounded-xl text-xs font-bold text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring"
               >
                 {copy.overview.viewAll}
                 <ChevronRightIcon aria-hidden="true" className="size-3.5" />

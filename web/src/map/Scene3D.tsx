@@ -549,7 +549,7 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
   return (
     <div className="scene">
       <div className="scene__stage">
-        <div className="scene__canvas" aria-hidden="true">
+        <div className="scene__canvas rounded-2xl border-hairline bg-tile" aria-hidden="true">
           <Canvas frameloop="demand" flat dpr={[1, 2]} camera={{ fov: 40 }}>
             <color attach="background" args={[palette.paper]} />
             <ambientLight intensity={2.2} />
@@ -614,7 +614,7 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
         <Button
           variant="outline"
           size="sm"
-          className="absolute top-3 right-3 bg-background/90 backdrop-blur"
+          className="absolute top-3 right-3 border-hairline bg-background/90 font-bold backdrop-blur"
           onClick={() => setReset((n) => n + 1)}
         >
           <RotateCcwIcon aria-hidden="true" />

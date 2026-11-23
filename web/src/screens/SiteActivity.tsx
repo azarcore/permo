@@ -115,9 +115,15 @@ function describe(e: EventBody, name: (actor: string) => string): Line {
     case "area_reopened":
       return { text: sentence(who, copy.activity.reopenedArea, e.area, refused), actor };
     case "role_granted":
-      return { text: copy.activity.roleGranted(who, roleLabel(e.role), lower(name(e.actor))), actor };
+      return {
+        text: (refused ? copy.activity.roleGrantRefused : copy.activity.roleGranted)(who, roleLabel(e.role), lower(name(e.actor))),
+        actor,
+      };
     case "role_revoked":
-      return { text: copy.activity.roleRevoked(who, roleLabel(e.role), lower(name(e.actor))), actor };
+      return {
+        text: (refused ? copy.activity.roleRevokeRefused : copy.activity.roleRevoked)(who, roleLabel(e.role), lower(name(e.actor))),
+        actor,
+      };
     case "packs_activated":
       return { text: sentence(who, copy.activity.activatedPacks, copy.activity.rulePacks, refused), actor };
     case "site_created":

@@ -12,7 +12,6 @@ import { CheckIcon, ChevronLeftIcon, MinusIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link, useLocation } from "react-router";
 
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
@@ -32,6 +31,7 @@ import {
 import { useSite } from "../api/sites";
 import { ErrorNotice } from "../app/Notice";
 import { paths } from "../app/paths";
+import { IdPill, SOFT_CARD } from "../app/soft";
 import { copy, localName, roleLabel } from "../copy";
 import { useShownCurrent } from "../live/LiveProvider";
 import { VERDICT_GLYPH, VERDICT_ICON, VERDICT_LINE } from "../map/AnswerPanel";
@@ -111,12 +111,10 @@ function Permit({ site, id, phone }: { site: string; id: string; phone: boolean 
       )}
       {/* Narrow: tag, context, the rest. Wide: the context is its own column. */}
       <div className="grid items-start gap-4 @3xl:grid-cols-[minmax(0,1fr)_19rem] @3xl:grid-rows-[auto_1fr]">
-        <Card className="min-w-0 gap-4 rounded-xl p-5 shadow-xs @3xl:col-start-1 @3xl:row-start-1">
+        <Card className={cn(SOFT_CARD, "min-w-0 gap-4 p-5 md:p-6 @3xl:col-start-1 @3xl:row-start-1")}>
           <header className="grid justify-items-start gap-2">
-            <Badge variant="outline" className="font-mono text-xs font-semibold tracking-wide">
-              {id}
-            </Badge>
-            <Title id="permit-title" className="text-xl leading-tight font-semibold tracking-tight text-balance">
+            <IdPill id={id} />
+            <Title id="permit-title" className="text-2xl leading-tight font-extrabold tracking-[-0.02em] text-balance">
               {title}
             </Title>
             {p !== undefined && !members.isPending && (
@@ -128,7 +126,7 @@ function Permit({ site, id, phone }: { site: string; id: string; phone: boolean 
             <ErrorNotice message={userMessage(permit.error)} onRetry={() => void permit.refetch()} />
           )}
           {permit.isError && p !== undefined && (
-            <p className="rounded-lg border bg-muted px-3 py-2 text-sm">{copy.permits.outOfDate}</p>
+            <p className="rounded-xl bg-tile px-3.5 py-2.5 text-sm font-semibold">{copy.permits.outOfDate}</p>
           )}
           {p !== undefined && <StepBar state={p.state} approved={p.approved} ran={ran} />}
         </Card>
@@ -238,9 +236,9 @@ function StepBar({ state, approved, ran }: { state: string; approved: boolean; r
               </span>
               <span
                 className={cn(
-                  "text-xs leading-snug font-medium break-words sm:text-sm",
+                  "text-xs leading-snug font-semibold break-words sm:text-sm",
                   status === "current" ? "text-foreground" : "text-muted-foreground",
-                  status === "current" && "font-semibold",
+                  status === "current" && "font-extrabold",
                   skipped && "line-through decoration-1",
                   // A side state is a plain mark on its step, not a verdict colour.
                   marked && "underline decoration-dashed underline-offset-4",
@@ -340,7 +338,7 @@ function RightNow({ site, p, room }: { site: string; p: PermitView; room: SpaceV
       <p
         className={cn(
           `answer__verdict answer__verdict--${shown}`,
-          "flex items-center gap-3 rounded-lg border-0 border-l-[6px] px-3 py-2.5 text-lg leading-tight font-semibold text-foreground",
+          "flex items-center gap-3 rounded-xl border-0 border-l-[6px] px-3.5 py-3 text-lg leading-tight font-extrabold tracking-[-0.01em] text-foreground",
           VERDICT_LINE[shown],
         )}
         aria-live="polite"
@@ -411,12 +409,12 @@ function Controls({ p }: { p: PermitView }) {
       {p.controls.length === 0 ? (
         <p className="text-sm text-muted-foreground">{copy.permits.noControls}</p>
       ) : (
-        <ul className="grid gap-2">
+        <ul className="grid gap-2.5">
           {p.controls.map((c) => {
             const confirmed = c.confirmed_by !== undefined && c.confirmed_by !== null;
             return (
               <li key={c.kind} className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm">
-                <span className="font-mono text-xs font-semibold">{c.kind}</span>
+                <span className="rounded-lg bg-tile px-2 py-0.5 font-mono text-xs font-bold">{c.kind}</span>
                 {!confirmed ? (
                   <span className="text-muted-foreground">{copy.permits.notConfirmed}</span>
                 ) : (

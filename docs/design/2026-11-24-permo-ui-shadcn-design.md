@@ -71,6 +71,51 @@ The owner shared a reference screenshot: a SaaS work tool with a left sidebar, a
    - On a phone, a single column, as today.
 7. Everything else (check here, dialogs, sign in, site picker, areas, overrides report) uses the same shell, page header and Cards.
 
+## 2b. Visual direction "Soft product" (owner's choice, 2026-11-24)
+
+The owner found the merged result too generic ("looks like an example Bootstrap page"). They were shown three directions (`docs/web-ui/directions-mockup.html`) and chose **3, Soft product**. It applies to every screen. The layout from §2a stays, and so do the safety rules.
+
+1. **Type.**
+   - Plus Jakarta Sans, self-hosted through `@fontsource-variable/plus-jakarta-sans`, replaces Inter.
+   - Headings use weight 800 with tight tracking (−0.02em); body text uses 500 and 600.
+   - Ids keep a monospace face.
+2. **Colours and surfaces.**
+
+   | Element | Value |
+   |---|---|
+   | Page background | `#F6F7FB` |
+   | Main canvas | white, radius 24, soft shadow `0 1px 2px rgba(20,23,43,.05), 0 10px 40px rgba(20,23,43,.06)` |
+   | Tiles | `#F7F8FC` |
+   | Hairlines | `#EDEEF5` |
+   | Text | `#14172B` |
+   | Muted text | `#5B6078` |
+   | Accent | blue `#2563EB` (unchanged) |
+   | Primary buttons | blue, with shadow `0 6px 16px rgba(37,99,235,.3)` |
+   | Secondary buttons | white |
+
+   - Radii: 12 for controls, 18 for cards and tiles, 24 for the canvas.
+   - Verdict colours are unchanged and still used only for verdicts and the emergency override.
+3. **Shell.**
+   - The sidebar sits on the page background, with no border.
+   - Navigation items are rounded (12), each with a 28 px icon tile (radius 9, `#ECEEF6`).
+   - The active item becomes a white card with a soft shadow, and its icon tile turns blue with a white icon.
+   - The Permits count is a blue pill.
+   - At the bottom of the sidebar, a site card shows the site name and its "N levels · N spaces".
+   - The page content sits on the white canvas, inset 20 px from the top, right and bottom. The top bar (search, live status, avatar with name and role) lives inside the canvas.
+   - On a phone the canvas is full-bleed, with the radius dropped.
+4. **Overview.**
+   - **Hero band** with a soft gradient (`#EEF4FF → #F5F0FF → #FFF6EE`, 120°, radius 20):
+     - the date;
+     - a one-sentence headline built from server data, for example "Two permits are waiting for your approval." or "Nothing is waiting on you.";
+     - a one-sentence summary of the map for the site's default work type, for example "Right now, hot work is allowed in 1 of 5 spaces." It counts the server's green and conditional verdicts and says "The map is not current." when the data isn't current;
+     - the buttons "Review permits" (primary) and "Open the map".
+   - **Mini-map.** On the right of the hero, a card holding an isometric SVG of the levels, pulled apart. It is drawn from `planSheets` with rooms in verdict fills and permits in blue, follows the same greying rules as the map, and opens the map when clicked. It is not three.js; it is plain SVG in the main bundle.
+   - **Stat tiles:** four tiles, with "Waiting on you" filled blue.
+   - **Two cards:**
+     - "Waiting on you": rows with an id pill, title, requester and window, and a dark "Review" button that opens the permit. Signing still happens on the permit.
+     - "Today on site": the latest 6 site-log events in plain words, each with an avatar of the actor's initials. Avatar colours are drawn from a fixed non-safety palette (violet, sky, indigo, fuchsia, slate) by actor.
+5. **Every other screen** takes the same type, surfaces, radii, pills and buttons: the map, permits, check here, dialogs, sign in, the site picker, areas, the overrides report and Me.
+
 ## 3. Non-goals
 
 - No change to data, live updates, signing, permissions or any server code.

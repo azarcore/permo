@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Permo directions</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&family=Archivo:wdth,wght@62..125,400..800&family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0}
+body{font-family:system-ui,sans-serif}
+.switch{position:fixed;z-index:10;right:16px;bottom:16px;display:flex;gap:6px;background:#111;padding:6px;border-radius:999px;box-shadow:0 8px 30px rgba(0,0,0,.3)}
+.switch button{font:600 13px system-ui;border:0;border-radius:999px;padding:8px 14px;cursor:pointer;background:transparent;color:#bbb}
+.switch button[aria-pressed=true]{background:#fff;color:#111}
+.dir{display:none;min-height:100vh}
+.dir.on{display:flex}
+svg text{font-family:inherit}
+
+/* ================= 1. CONTROL ROOM (dark) ================= */
+.d1{background:#0B0E14;color:#E6E9EF;font-family:Geist,sans-serif}
+.d1 aside{width:232px;border-right:1px solid #1B2130;padding:18px 14px;display:flex;flex-direction:column;gap:22px;background:#0D1118}
+.d1 .brand{display:flex;gap:10px;align-items:center;font-weight:600}
+.d1 .brand small{display:block;color:#7C8597;font-weight:400;font-size:12px}
+.d1 nav a{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;color:#A3AAB8;font-size:14px;text-decoration:none}
+.d1 nav a.on{background:#151B27;color:#fff;box-shadow:inset 0 0 0 1px #222A3B}
+.d1 nav a .n{margin-left:auto;font-family:'Geist Mono';font-size:11px;color:#7C8597}
+.d1 nav .dot{width:16px;height:16px;border-radius:5px;border:1.5px solid currentColor;opacity:.7}
+.d1 .sec{font-size:11px;letter-spacing:.08em;color:#5C6578;text-transform:uppercase;padding:0 10px 6px}
+.d1 main{flex:1;padding:22px 28px;display:flex;flex-direction:column;gap:20px;min-width:0}
+.d1 .top{display:flex;align-items:center;gap:14px;color:#7C8597;font-size:13px}
+.d1 .top .search{margin-left:auto;width:300px;border:1px solid #1E2534;background:#0F141D;border-radius:8px;padding:8px 12px;color:#5C6578}
+.d1 .live{display:flex;align-items:center;gap:6px;font-family:'Geist Mono';font-size:12px;color:#9AE6B4}
+.d1 .live i{width:7px;height:7px;border-radius:50%;background:#3DD68C;box-shadow:0 0 0 4px rgba(61,214,140,.15)}
+.d1 h1{font-size:26px;font-weight:600;letter-spacing:-.02em}
+.d1 .sub{color:#7C8597;font-size:14px;margin-top:4px}
+.d1 .grid{display:grid;grid-template-columns:1.55fr 1fr;gap:16px}
+.d1 .panel{background:#10151F;border:1px solid #1B2232;border-radius:14px;padding:18px}
+.d1 .panel h3{font-size:13px;font-weight:500;color:#9AA3B5;display:flex;align-items:center;gap:8px}
+.d1 .panel h3 .chip{margin-left:auto;font-family:'Geist Mono';font-size:11px;color:#7C8597;border:1px solid #232B3D;border-radius:6px;padding:3px 8px}
+.d1 .q{font-size:20px;font-weight:600;margin:10px 0 4px;letter-spacing:-.01em}
+.d1 .q b{color:#7AA7FF;font-weight:600}
+.d1 .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:#1B2232;border:1px solid #1B2232;border-radius:14px;overflow:hidden}
+.d1 .stat{background:#10151F;padding:16px 18px}
+.d1 .stat .k{font-size:12px;color:#7C8597}
+.d1 .stat .v{font-family:'Geist Mono';font-size:34px;font-weight:500;margin-top:6px;letter-spacing:-.04em}
+.d1 .stat .t{font-size:12px;color:#5C6578;margin-top:2px}
+.d1 .stat.hot .v{color:#7AA7FF}
+.d1 .row{display:flex;gap:12px;align-items:center;padding:12px 0;border-top:1px solid #1A2130}
+.d1 .row:first-of-type{border-top:0}
+.d1 .id{font-family:'Geist Mono';font-size:12px;background:#151B27;border:1px solid #232B3D;border-radius:6px;padding:3px 7px;color:#C9D3E6}
+.d1 .row .tt{font-size:14px}
+.d1 .row .mt{font-size:12px;color:#7C8597;margin-top:2px}
+.d1 .row .act{margin-left:auto;font-size:12px;font-weight:600;background:#2563EB;color:#fff;border-radius:7px;padding:6px 10px}
+.d1 .feed .row .mt{font-family:'Geist Mono'}
+.d1 .legend{display:flex;gap:14px;font-size:12px;color:#7C8597;margin-top:8px}
+.d1 .legend span{display:flex;gap:6px;align-items:center}
+.d1 .legend i{width:10px;height:10px;border-radius:3px}
+/* iso colours */
+.d1 .slab{fill:#131A26;stroke:#2A3449;stroke-width:.6}
+.d1 .r-no{fill:rgba(229,72,77,.28);stroke:#E5484D;stroke-width:.8}
+.d1 .r-ok{fill:rgba(61,214,140,.25);stroke:#3DD68C;stroke-width:.8}
+.d1 .pm{fill:#7AA7FF;opacity:.9}
+.d1 .lvl{fill:#7C8597;font-size:11px}
+
+/* ================= 2. SITE SHEET (light technical) ================= */
+.d2{background:#EEF1F4;color:#0E1726;font-family:Archivo,sans-serif;background-image:linear-gradient(#E3E7EC 1px,transparent 1px),linear-gradient(90deg,#E3E7EC 1px,transparent 1px);background-size:24px 24px}
+.d2 aside{width:84px;background:#0E1726;color:#fff;display:flex;flex-direction:column;align-items:center;padding:18px 0;gap:18px}
+.d2 aside a{width:44px;height:44px;border-radius:10px;display:grid;place-items:center;color:#8A97AB;font-size:10px;text-decoration:none;font-weight:600;letter-spacing:.04em}
+.d2 aside a.on{background:#1F6FEB;color:#fff}
+.d2 aside .ico{width:18px;height:18px;border:2px solid currentColor;border-radius:4px}
+.d2 main{flex:1;padding:26px 34px;display:flex;flex-direction:column;gap:22px;min-width:0}
+.d2 .top{display:flex;align-items:baseline;gap:16px;border-bottom:2px solid #0E1726;padding-bottom:14px}
+.d2 .top .site{font-stretch:75%;font-weight:700;font-size:13px;letter-spacing:.12em;color:#1F6FEB}
+.d2 h1{font-size:44px;font-weight:800;font-stretch:80%;letter-spacing:-.01em;line-height:1}
+.d2 .top .meta{margin-left:auto;font-family:'IBM Plex Mono';font-size:12px;color:#4A5568;text-align:right;line-height:1.5}
+.d2 .band{display:grid;grid-template-columns:repeat(4,1fr);border:2px solid #0E1726;background:#fff}
+.d2 .band>div{padding:14px 18px;border-left:2px solid #0E1726}
+.d2 .band>div:first-child{border-left:0}
+.d2 .band .k{font-family:'IBM Plex Mono';font-size:11px;letter-spacing:.06em;color:#4A5568}
+.d2 .band .v{font-size:58px;font-weight:800;font-stretch:70%;line-height:1;margin-top:6px}
+.d2 .band .v.hot{color:#1F6FEB}
+.d2 .grid{display:grid;grid-template-columns:1.4fr 1fr;gap:22px}
+.d2 .sheet{background:#fff;border:2px solid #0E1726;position:relative}
+.d2 .sheet .hd{display:flex;align-items:center;gap:10px;border-bottom:2px solid #0E1726;padding:10px 14px}
+.d2 .sheet .hd b{font-size:15px;font-weight:800;font-stretch:85%;letter-spacing:.02em;text-transform:none}
+.d2 .sheet .hd span{margin-left:auto;font-family:'IBM Plex Mono';font-size:11px;color:#4A5568}
+.d2 .sheet .body{padding:14px}
+.d2 .q{font-size:22px;font-weight:700;font-stretch:85%}
+.d2 .q u{text-decoration-color:#1F6FEB;text-decoration-thickness:3px;text-underline-offset:4px;color:#1F6FEB}
+.d2 .item{display:grid;grid-template-columns:auto 1fr auto;gap:12px;align-items:center;padding:12px 0;border-top:1px dashed #9AA6B6}
+.d2 .item:first-child{border-top:0}
+.d2 .tag{font-family:'IBM Plex Mono';font-weight:600;font-size:12px;border:2px solid #0E1726;padding:2px 6px;background:#F4F6F8}
+.d2 .item .tt{font-weight:700;font-stretch:90%;font-size:15px}
+.d2 .item .mt{font-family:'IBM Plex Mono';font-size:11px;color:#4A5568;margin-top:2px}
+.d2 .btn{background:#0E1726;color:#fff;font-weight:700;font-size:12px;padding:8px 12px;letter-spacing:.03em}
+.d2 .stamp{position:absolute;right:14px;bottom:12px;font-family:'IBM Plex Mono';font-size:10px;color:#4A5568;border:1px solid #9AA6B6;padding:4px 6px}
+.d2 .slab{fill:#F4F6F8;stroke:#0E1726;stroke-width:.9}
+.d2 .r-no{fill:url(#hatch2);stroke:#B0281F;stroke-width:1}
+.d2 .r-ok{fill:#DDF3E6;stroke:#1E7A4C;stroke-width:1}
+.d2 .pm{fill:#0E1726}
+.d2 .lvl{fill:#0E1726;font-size:12px;font-weight:700}
+
+/* ================= 3. SOFT PRODUCT (light, friendly) ================= */
+.d3{background:#F6F7FB;color:#14172B;font-family:'Plus Jakarta Sans',sans-serif}
+.d3 aside{width:240px;padding:20px 16px;display:flex;flex-direction:column;gap:6px}
+.d3 .brand{display:flex;gap:10px;align-items:center;font-weight:800;font-size:17px;padding:4px 8px 18px}
+.d3 nav a{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:12px;color:#5B6078;font-weight:600;font-size:14px;text-decoration:none}
+.d3 nav a.on{background:#fff;color:#14172B;box-shadow:0 1px 2px rgba(20,23,43,.06),0 4px 14px rgba(20,23,43,.06)}
+.d3 nav a .ic{width:28px;height:28px;border-radius:9px;display:grid;place-items:center;background:#ECEEF6;font-size:13px}
+.d3 nav a.on .ic{background:#2563EB;color:#fff}
+.d3 nav a .n{margin-left:auto;background:#2563EB;color:#fff;border-radius:999px;font-size:11px;padding:1px 8px}
+.d3 .site{margin-top:auto;background:#fff;border-radius:14px;padding:12px;font-size:13px;box-shadow:0 1px 2px rgba(20,23,43,.05)}
+.d3 .site b{display:block}
+.d3 .site span{color:#5B6078}
+.d3 main{flex:1;padding:20px 28px 28px 8px;min-width:0}
+.d3 .canvas{background:#fff;border-radius:24px;min-height:calc(100vh - 40px);box-shadow:0 1px 2px rgba(20,23,43,.05),0 10px 40px rgba(20,23,43,.06);padding:26px 30px;display:flex;flex-direction:column;gap:22px}
+.d3 .top{display:flex;align-items:center;gap:12px}
+.d3 .top .search{flex:0 0 320px;background:#F3F4F9;border-radius:12px;padding:10px 14px;color:#8A8FA8;font-size:14px}
+.d3 .top .av{margin-left:auto;display:flex;align-items:center;gap:10px;font-size:13px;font-weight:600}
+.d3 .top .av i{width:34px;height:34px;border-radius:50%;background:linear-gradient(135deg,#93C5FD,#2563EB);display:inline-block}
+.d3 .hero{border-radius:20px;padding:24px 26px;background:linear-gradient(120deg,#EEF4FF 0%,#F5F0FF 55%,#FFF6EE 100%);display:grid;grid-template-columns:1fr 360px;gap:20px;align-items:center}
+.d3 .hello{font-size:14px;color:#5B6078;font-weight:600}
+.d3 h1{font-size:32px;font-weight:800;letter-spacing:-.02em;margin-top:6px;line-height:1.15}
+.d3 .hero p{color:#4B5070;margin-top:10px;font-size:15px;max-width:44ch}
+.d3 .cta{display:flex;gap:10px;margin-top:18px}
+.d3 .cta a{font-weight:700;font-size:14px;border-radius:12px;padding:11px 16px;text-decoration:none}
+.d3 .cta .p{background:#2563EB;color:#fff;box-shadow:0 6px 16px rgba(37,99,235,.3)}
+.d3 .cta .s{background:#fff;color:#14172B}
+.d3 .mapcard{background:rgba(255,255,255,.7);border-radius:18px;padding:12px;backdrop-filter:blur(6px)}
+.d3 .mapcard .cap{font-size:12px;font-weight:700;color:#5B6078;display:flex;justify-content:space-between;padding:2px 4px 6px}
+.d3 .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+.d3 .stat{border-radius:18px;padding:16px 18px;background:#F7F8FC}
+.d3 .stat .k{font-size:13px;font-weight:600;color:#5B6078}
+.d3 .stat .v{font-size:34px;font-weight:800;margin-top:4px;letter-spacing:-.02em}
+.d3 .stat.hot{background:#2563EB;color:#fff}
+.d3 .stat.hot .k{color:#DBEAFE}
+.d3 .grid{display:grid;grid-template-columns:1.3fr 1fr;gap:16px}
+.d3 .card{border:1px solid #EDEEF5;border-radius:18px;padding:18px}
+.d3 .card h3{font-size:15px;font-weight:800;display:flex;align-items:center}
+.d3 .card h3 small{margin-left:auto;font-size:12px;color:#2563EB;font-weight:700}
+.d3 .row{display:flex;gap:12px;align-items:center;padding:12px 0}
+.d3 .row+.row{border-top:1px solid #F0F1F7}
+.d3 .pill{font-size:12px;font-weight:700;border-radius:10px;padding:6px 9px;background:#EEF4FF;color:#2563EB}
+.d3 .row .tt{font-weight:700;font-size:14px}
+.d3 .row .mt{font-size:12px;color:#8A8FA8;margin-top:2px}
+.d3 .row .go{margin-left:auto;font-size:12px;font-weight:700;color:#fff;background:#14172B;border-radius:10px;padding:7px 11px}
+.d3 .avatar{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:800;color:#fff}
+.d3 .slab{fill:#fff;stroke:#D9DDEA;stroke-width:.7}
+.d3 .r-no{fill:#FDE2E1;stroke:#E5484D;stroke-width:.8}
+.d3 .r-ok{fill:#D9F5E5;stroke:#1E7A4C;stroke-width:.8}
+.d3 .pm{fill:#2563EB}
+.d3 .lvl{fill:#5B6078;font-size:11px;font-weight:700}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <pattern id="hatch2" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" fill="#FBE5E2"/><line x1="0" y1="0" x2="0" y2="5" stroke="#B0281F" stroke-width="1.2" opacity=".6"/></pattern>
+    <!-- plan of one level in metres: footprint 60x30 -->
+    <g id="L1"><rect class="slab" x="0" y="0" width="60" height="30"/><rect class="r-no" x="0" y="0" width="10" height="10"/></g>
+    <g id="L2"><rect class="slab" x="0" y="0" width="60" height="30"/><rect class="r-no" x="0" y="0" width="10" height="10"/><rect class="r-no" x="20" y="0" width="20" height="15"/><rect class="pm" x="2" y="2" width="6" height="6"/></g>
+    <g id="L3"><rect class="slab" x="0" y="0" width="60" height="30"/><circle class="r-ok" cx="50" cy="25" r="3"/></g>
+  </defs>
+</svg>
+
+<template id="iso">
+  <svg viewBox="0 0 330 300" width="100%">
+    <g transform="translate(150,204) matrix(1.9 0.95 -1.9 0.95 0 0)"><rect class="slab" x="0" y="0" width="60" height="30"/><rect class="r-no" x="0" y="0" width="10" height="10"/></g>
+    <g transform="translate(150,112) matrix(1.9 0.95 -1.9 0.95 0 0)"><rect class="slab" x="0" y="0" width="60" height="30"/><rect class="r-no" x="0" y="0" width="10" height="10"/><rect class="r-no" x="20" y="0" width="20" height="15"/><rect class="pm" x="2.5" y="2.5" width="5" height="5"/></g>
+    <g transform="translate(150,20) matrix(1.9 0.95 -1.9 0.95 0 0)"><rect class="slab" x="0" y="0" width="60" height="30"/><circle class="r-ok" cx="50" cy="25" r="3"/></g>
+    <text class="lvl" x="2" y="62">Level 3</text>
+    <text class="lvl" x="2" y="154">Level 2</text>
+    <text class="lvl" x="2" y="246">Level 1</text>
+  </svg>
+</template>
+
+<div class="switch" role="toolbar">
+  <button aria-pressed="true" data-d="1">1 · Control room</button>
+  <button aria-pressed="false" data-d="2">2 · Site sheet</button>
+  <button aria-pressed="false" data-d="3">3 · Soft product</button>
+</div>
+
+<!-- 1 -->
+<div class="dir d1 on" id="d1">
+  <aside>
+    <div class="brand"><svg width="30" height="30" viewBox="0 0 64 64"><path d="M22 6H50a6 6 0 0 1 6 6v40a6 6 0 0 1-6 6H14a6 6 0 0 1-6-6V20Z" fill="#2563EB"/><circle cx="19" cy="19" r="3" fill="#fff"/><path d="M28 46V22h8a7 7 0 0 1 0 14h-8" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg><div>Permo<small>Demo building</small></div></div>
+    <nav>
+      <div class="sec">Workspace</div>
+      <a class="on" href="#"><i class="dot"></i>Overview</a>
+      <a href="#"><i class="dot"></i>Map</a>
+      <a href="#"><i class="dot"></i>Permits<span class="n">3</span></a>
+      <a href="#"><i class="dot"></i>Check here</a>
+      <a href="#"><i class="dot"></i>Overrides</a>
+      <a href="#"><i class="dot"></i>Areas</a>
+    </nav>
+  </aside>
+  <main>
+    <div class="top">demo / Overview <span class="search">⌘K  Find a permit or room</span><span class="live"><i></i>LIVE · seq 1 204</span></div>
+    <div><h1>Good morning, Bob</h1><p class="sub">2 permits wait on you. Gas-line work is under way on level 2.</p></div>
+    <div class="stats">
+      <div class="stat"><div class="k">Open permits</div><div class="v">3</div><div class="t">1 active · 2 requested</div></div>
+      <div class="stat hot"><div class="k">Waiting on you</div><div class="v">2</div><div class="t">approvals as area authority</div></div>
+      <div class="stat"><div class="k">Active overrides</div><div class="v">0</div><div class="t">none in effect</div></div>
+      <div class="stat"><div class="k">Closed areas</div><div class="v">0</div><div class="t">none right now</div></div>
+    </div>
+    <div class="grid">
+      <section class="panel">
+        <h3>Building right now <span class="chip">Hot work · now</span></h3>
+        <div class="q">Can I do <b>hot work</b> right now? <span style="color:#7C8597;font-weight:400">Only on the roof.</span></div>
+        <div class="iso1"></div>
+        <div class="legend"><span><i style="background:rgba(61,214,140,.5)"></i>Allowed</span><span><i style="background:rgba(229,72,77,.5)"></i>Not allowed</span><span><i style="background:#7AA7FF"></i>Work under a permit</span></div>
+      </section>
+      <div style="display:flex;flex-direction:column;gap:16px">
+        <section class="panel">
+          <h3>Waiting on you</h3>
+          <div class="row"><span class="id">SHOT-1</span><div><div class="tt">Hot work, level 2 office</div><div class="mt">Alice · today 10:00–14:00</div></div><span class="act">Approve</span></div>
+          <div class="row"><span class="id">ELEC-1</span><div><div class="tt">Electrical work, level 1</div><div class="mt">Alice · tomorrow 08:00</div></div><span class="act">Approve</span></div>
+        </section>
+        <section class="panel feed">
+          <h3>Site log</h3>
+          <div class="row"><span class="id">GAS-1</span><div><div class="tt">Ivan issued the permit</div><div class="mt">08:48</div></div></div>
+          <div class="row"><span class="id">GAS-1</span><div><div class="tt">Gary confirmed the gas test</div><div class="mt">08:44</div></div></div>
+          <div class="row"><span class="id">SHOT-1</span><div><div class="tt">Alice requested the permit</div><div class="mt">08:30</div></div></div>
+        </section>
+      </div>
+    </div>
+  </main>
+</div>
+
+<!-- 2 -->
+<div class="dir d2" id="d2">
+  <aside>
+    <svg width="40" height="40" viewBox="0 0 64 64"><path d="M22 6H50a6 6 0 0 1 6 6v40a6 6 0 0 1-6 6H14a6 6 0 0 1-6-6V20Z" fill="#1F6FEB"/><circle cx="19" cy="19" r="3" fill="#fff"/><path d="M28 46V22h8a7 7 0 0 1 0 14h-8" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <a class="on" href="#"><i class="ico"></i></a><a href="#"><i class="ico"></i></a><a href="#"><i class="ico"></i></a><a href="#"><i class="ico"></i></a><a href="#"><i class="ico"></i></a>
+  </aside>
+  <main>
+    <div class="top"><div><div class="site">DEMO BUILDING</div><h1>Site overview</h1></div><div class="meta">SHEET 01 / OVERVIEW<br>23 NOV 2026 · 10:42 · LIVE</div></div>
+    <div class="band">
+      <div><div class="k">OPEN PERMITS</div><div class="v">03</div></div>
+      <div><div class="k">WAITING ON YOU</div><div class="v hot">02</div></div>
+      <div><div class="k">ACTIVE OVERRIDES</div><div class="v">00</div></div>
+      <div><div class="k">CLOSED AREAS</div><div class="v">00</div></div>
+    </div>
+    <div class="grid">
+      <section class="sheet">
+        <div class="hd"><b>Section through the building</b><span>WORK TYPE: HOT WORK · NOW</span></div>
+        <div class="body"><div class="q">Hot work is allowed on <u>1 of 5</u> spaces.</div><div class="iso2"></div></div>
+        <div class="stamp">DRAWN BY THE PERMO SERVER</div>
+      </section>
+      <section class="sheet">
+        <div class="hd"><b>Waiting on you</b><span>AREA AUTHORITY</span></div>
+        <div class="body">
+          <div class="item"><span class="tag">SHOT-1</span><div><div class="tt">Hot work, level 2 office</div><div class="mt">ALICE · 10:00–14:00</div></div><span class="btn">APPROVE</span></div>
+          <div class="item"><span class="tag">ELEC-1</span><div><div class="tt">Electrical work, level 1</div><div class="mt">ALICE · TOMORROW 08:00</div></div><span class="btn">APPROVE</span></div>
+          <div class="item"><span class="tag">GAS-1</span><div><div class="tt">Gas-line work, level 2 plant room</div><div class="mt">ACTIVE · ENDS 19:48</div></div><span></span></div>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<!-- 3 -->
+<div class="dir d3" id="d3">
+  <aside>
+    <div class="brand"><svg width="32" height="32" viewBox="0 0 64 64"><path d="M22 6H50a6 6 0 0 1 6 6v40a6 6 0 0 1-6 6H14a6 6 0 0 1-6-6V20Z" fill="#2563EB"/><circle cx="19" cy="19" r="3" fill="#fff"/><path d="M28 46V22h8a7 7 0 0 1 0 14h-8" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>Permo</div>
+    <nav>
+      <a class="on" href="#"><span class="ic">◧</span>Overview</a>
+      <a href="#"><span class="ic">▦</span>Map</a>
+      <a href="#"><span class="ic">▤</span>Permits<span class="n">3</span></a>
+      <a href="#"><span class="ic">◎</span>Check here</a>
+      <a href="#"><span class="ic">⚑</span>Overrides</a>
+      <a href="#"><span class="ic">▥</span>Areas</a>
+    </nav>
+    <div class="site"><b>Demo building</b><span>3 levels · 6 spaces</span></div>
+  </aside>
+  <main>
+    <div class="canvas">
+      <div class="top"><span class="search">Search permits and rooms…</span><span class="av"><i></i>Bob · Area authority</span></div>
+      <div class="hero">
+        <div>
+          <div class="hello">Monday, 23 November</div>
+          <h1>Two permits are waiting for your approval.</h1>
+          <p>Gas-line work is under way in the level 2 plant room, so hot work is only allowed on the roof right now.</p>
+          <div class="cta"><a class="p" href="#">Review permits</a><a class="s" href="#">Open the map</a></div>
+        </div>
+        <div class="mapcard"><div class="cap"><span>Hot work · right now</span><span style="color:#2563EB">Live</span></div><div class="iso3"></div></div>
+      </div>
+      <div class="stats">
+        <div class="stat"><div class="k">Open permits</div><div class="v">3</div></div>
+        <div class="stat hot"><div class="k">Waiting on you</div><div class="v">2</div></div>
+        <div class="stat"><div class="k">Active overrides</div><div class="v">0</div></div>
+        <div class="stat"><div class="k">Closed areas</div><div class="v">0</div></div>
+      </div>
+      <div class="grid">
+        <section class="card">
+          <h3>Waiting on you <small>All permits →</small></h3>
+          <div class="row"><span class="pill">SHOT-1</span><div><div class="tt">Hot work, level 2 office</div><div class="mt">Requested by Alice · today 10:00–14:00</div></div><span class="go">Approve</span></div>
+          <div class="row"><span class="pill">ELEC-1</span><div><div class="tt">Electrical work, level 1</div><div class="mt">Requested by Alice · tomorrow 08:00</div></div><span class="go">Approve</span></div>
+        </section>
+        <section class="card">
+          <h3>Today on site</h3>
+          <div class="row"><span class="avatar" style="background:#8B5CF6">IV</span><div><div class="tt">Ivan issued GAS-1</div><div class="mt">08:48 · gas-line work</div></div></div>
+          <div class="row"><span class="avatar" style="background:#0EA5E9">GA</span><div><div class="tt">Gary confirmed the gas test</div><div class="mt">08:44 · GAS-1</div></div></div>
+        </section>
+      </div>
+    </div>
+  </main>
+</div>
+
+<script>
+const tpl=document.getElementById('iso');
+for (const c of ['.iso1','.iso2','.iso3']) document.querySelector(c).appendChild(tpl.content.cloneNode(true));
+document.querySelectorAll('.switch button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('.switch button').forEach(x=>x.setAttribute('aria-pressed',x===b));
+  document.querySelectorAll('.dir').forEach(d=>d.classList.toggle('on',d.id==='d'+b.dataset.d));
+});
+</script>
+</body>
+</html>

@@ -13,7 +13,7 @@ const permit = (id: string, state: string) => ({
   window: { start: "2026-11-23T08:00:00Z", end: null },
 });
 
-function routes(permits: unknown[], extra: Route[] = []): Route[] {
+function routes(permits: unknown[], extra: Route[] = [], roles = ["requester", "site-admin"]): Route[] {
   return [
     on("GET", "/api/whoami", () => json(200, { actor: "ana", account: "acct" })),
     on("GET", "/api/sites", () =>
@@ -23,7 +23,7 @@ function routes(permits: unknown[], extra: Route[] = []): Route[] {
       ]),
     ),
     on("GET", "/api/sites/s1", () =>
-      json(200, { site: "s1", seq: 3, packs: [], roles_of_caller: ["requester", "site-admin"] }),
+      json(200, { site: "s1", seq: 3, packs: [], roles_of_caller: roles }),
     ),
     on("GET", "/api/sites/s1/permits", () => json(200, permits)),
     on("GET", "/api/sites/s1/members", () =>
@@ -129,5 +129,22 @@ describe("shell", () => {
     fireEvent.click(screen.getByRole("button", { name: copy.shell.signOut }));
     await waitFor(() => expect(seen.some((r) => r.url === "/api/auth/sign-out")).toBe(true));
     await waitFor(() => expect(sessionStorage.getItem(TOKEN_KEY)).toBeNull());
+  });
+
+  it("me_shows_manager_links_for_safety_managers", async () => {
+    phone(true);
+    mockFetch(...routes([], [], ["area-authority"]));
+    renderApp("/sites/s1/me");
+    expect(await screen.findByRole("link", { name: copy.me.overrides })).toHaveAttribute("href", "/sites/s1/overrides");
+    expect(screen.getByRole("link", { name: copy.me.areas })).toHaveAttribute("href", "/sites/s1/areas");
+  });
+
+  it("me_hides_manager_links_for_requesters", async () => {
+    phone(true);
+    mockFetch(...routes([], [], ["requester"]));
+    renderApp("/sites/s1/me");
+    await screen.findByText("requester");
+    expect(screen.queryByRole("link", { name: copy.me.overrides })).toBeNull();
+    expect(screen.queryByRole("link", { name: copy.me.areas })).toBeNull();
   });
 });

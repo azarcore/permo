@@ -5,7 +5,7 @@ import { Link, useParams } from "react-router";
 
 import { useAuth } from "../api/auth";
 import { useMembers } from "../api/queries";
-import { useSite, useSites } from "../api/sites";
+import { isSafetyManager, useSite, useSites } from "../api/sites";
 import { paths } from "../app/paths";
 import { copy, roleLabel } from "../copy";
 
@@ -41,6 +41,16 @@ export function Me() {
         </dd>
       </dl>
       <div className="me__actions">
+        {isSafetyManager(roles) && (
+          <>
+            <Link className="button" to={paths.overrides(site)}>
+              {copy.me.overrides}
+            </Link>
+            <Link className="button" to={paths.areas(site)}>
+              {copy.me.areas}
+            </Link>
+          </>
+        )}
         {(sites.data?.length ?? 0) > 1 && (
           <Link className="button" to={paths.sites}>
             {copy.shell.allSites}

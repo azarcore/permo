@@ -641,6 +641,8 @@ export const copy = {
     site: "Site",
     roles: "Your roles",
     noRoles: "No roles on this site.",
+    overrides: "Overrides",
+    areas: "Areas",
   },
 
   reasons: {

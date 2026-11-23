@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils";
 import { userMessage } from "../api/client";
 import { useModel, usePermits, useSiteName } from "../api/queries";
 import { isSafetyManager, useSite, useSites } from "../api/sites";
+import { roomSpaces } from "../map/plan";
 import { ENDED_STATES } from "../permits/lifecycle";
 import { copy } from "../copy";
 import { NotLiveBanner } from "../live/LiveIndicator";
@@ -50,7 +51,8 @@ function SiteFrame({ site }: { site: string }) {
       ? null
       : {
           levels: model.data.spaces.filter((s) => s.level).length,
-          spaces: model.data.spaces.filter((s) => !s.level).length,
+          // The same rooms the plans draw and the map summary counts.
+          spaces: roomSpaces(model.data.spaces).length,
         };
   // Nothing while loading (or after a failed first load): never a guessed 0.
   const openPermits =

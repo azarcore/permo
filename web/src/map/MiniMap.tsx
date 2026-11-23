@@ -6,7 +6,7 @@
 // current, is grey and dotted, never green. Plain SVG (no three.js); the
 // whole card opens the map.
 
-import { useMemo } from "react";
+import { useId, useMemo } from "react";
 import { Link } from "react-router";
 
 import { cn } from "@/lib/utils";
@@ -19,7 +19,7 @@ import { useShownCurrent } from "../live/LiveProvider";
 import { ENDED_STATES } from "../permits/lifecycle";
 import { shownVerdict, type VerdictShown } from "../verdict/Verdict";
 import { isoLevels, SLAB_THICKNESS } from "./iso";
-import { bounds3, parentIds, projectShape, zOnSheet } from "./plan";
+import { bounds3, projectShape, roomSpaces, zOnSheet } from "./plan";
 import { readQuestion } from "./question";
 
 /**
@@ -41,11 +41,8 @@ export function useMapNow(site: string) {
     [data],
   );
   const spaces = useMemo(() => model.data?.spaces ?? [], [model.data]);
-  // Rooms: not levels, not spaces that hold others.
-  const roomIds = useMemo(() => {
-    const parents = parentIds(spaces);
-    return spaces.filter((s) => !s.level && !parents.has(s.id)).map((s) => s.id);
-  }, [spaces]);
+  // Rooms as the plans draw them: on a level, not levels, not containers.
+  const roomIds = useMemo(() => roomSpaces(spaces).map((s) => s.id), [spaces]);
   return { spaces, workType, verdicts, roomIds, current: fresh && data !== undefined };
 }
 
@@ -61,6 +58,7 @@ export function MiniMap({ site, className }: { site: string; className?: string 
   const { spaces, workType, verdicts, current } = useMapNow(site);
   const permits = usePermits(site);
   const drawing = useMemo(() => isoLevels(spaces), [spaces]);
+  const captionId = useId();
   const open = useMemo(
     () =>
       (permits.data ?? [])
@@ -78,8 +76,10 @@ export function MiniMap({ site, className }: { site: string; className?: string 
         className,
       )}
     >
-      <span className="flex items-center justify-between gap-2 px-1 pb-1.5 text-xs font-bold text-muted-foreground">
+      {/* The link's description: "Not current" reaches a screen reader too. */}
+      <span id={captionId} className="flex items-center justify-between gap-2 px-1 pb-1.5 text-xs font-bold text-muted-foreground">
         <span className="truncate">{workType === undefined ? copy.map.title : copy.overview.miniMapCaption(workType.name)}</span>
+        {/* A space between the two parts of the description (none shown in the flex row). */}{" "}
         <span className={cn("shrink-0", current && "text-primary")}>
           {current ? copy.overview.miniMapLive : copy.verdict.unknown}
         </span>
@@ -87,6 +87,7 @@ export function MiniMap({ site, className }: { site: string; className?: string 
       <Link
         to={paths.map(site)}
         aria-label={copy.overview.miniMap}
+        aria-describedby={captionId}
         className="block no-underline outline-none after:absolute after:inset-0 after:rounded-2xl focus-visible:after:ring-[3px] focus-visible:after:ring-ring"
       >
         <svg viewBox={drawing.viewBox} className="mx-auto block h-auto max-h-[26rem] w-full" aria-hidden="true" focusable="false">

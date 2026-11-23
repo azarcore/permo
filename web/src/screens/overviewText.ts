@@ -21,8 +21,9 @@ function midSentence(name: string): string {
 
 /**
  * "Right now, hot work is allowed in k of n spaces.": k counts the server's
- * green and conditional verdicts among `roomIds`. Not current, or no
- * verdicts yet: "The map is not current."
+ * green and conditional verdicts among `roomIds`. Not current, no
+ * verdicts yet, or no rooms (the model not loaded): "The map is not
+ * current.", never "0 of 0".
  */
 export function mapSummary(
   workTypeName: string,
@@ -30,7 +31,7 @@ export function mapSummary(
   roomIds: readonly string[],
   current: boolean,
 ): string {
-  if (!current || verdicts.size === 0) return copy.overview.mapNotCurrent;
+  if (!current || verdicts.size === 0 || roomIds.length === 0) return copy.overview.mapNotCurrent;
   const allowed = roomIds.filter((id) => {
     const v: string | undefined = verdicts.get(id);
     return v === "green" || v === "conditional";

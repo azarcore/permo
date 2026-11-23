@@ -19,6 +19,8 @@ describe("overview text", () => {
     expect(mapSummary("Hot work", verdicts, ["a"], false)).toBe("The map is not current.");
     // No verdicts yet (still loading): not current either.
     expect(mapSummary("Hot work", new Map(), ["a"], true)).toBe("The map is not current.");
+    // No rooms (the model not loaded): never "0 of 0".
+    expect(mapSummary("Hot work", verdicts, [], true)).toBe("The map is not current.");
   });
 
   it("map_summary_counts_green_and_conditional", () => {

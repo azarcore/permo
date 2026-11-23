@@ -8,6 +8,7 @@ import {
   overlaps,
   planSheets,
   projectShape,
+  roomSpaces,
   roomsOverlapping,
   scaleBarMetres,
   zOnSheet,
@@ -146,5 +147,13 @@ describe("zOnSheet", () => {
     expect(zOnSheet(8, 12, 4, 8)).toBe(false);
     expect(zOnSheet(4, 8, 6, 6)).toBe(true);
     expect(zOnSheet(4, 8, 8, 8)).toBe(true);
+  });
+});
+
+describe("roomSpaces", () => {
+  it("room_spaces_are_on_a_level_not_levels_not_containers", () => {
+    // The yard is on no level; the office holds the desk area: neither is a room.
+    expect(roomSpaces(spaces).map((s) => s.id)).toEqual(["L1-plant", "L2-plant", "L2-desk", "L3-roof", "L3-riser"]);
+    expect(roomSpaces([])).toEqual([]);
   });
 });

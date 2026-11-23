@@ -169,6 +169,20 @@ export function parentIds(spaces: readonly SpaceView[]): Set<string> {
   return new Set(spaces.flatMap((s) => (s.parent == null ? [] : [s.parent])));
 }
 
+/**
+ * The site's rooms, as the plans and the mini-map draw them: spaces that
+ * are not levels, not containers (the parent of another space), and on a
+ * level. The levels in model order. The one "space" set every count uses
+ * (the sidebar's site card, the Overview's map summary).
+ */
+export function roomSpaces(spaces: readonly SpaceView[]): SpaceView[] {
+  const parents = parentIds(spaces);
+  return groupByLevel(spaces)
+    .filter((g) => g.level !== null)
+    .flatMap((g) => g.spaces)
+    .filter((s) => !s.level && !parents.has(s.id));
+}
+
 /** Whether a volume overlaps the floor-to-ceiling range of more than one level. */
 export function spansLevels(shape: Shape, sheets: readonly PlanSheet[]): boolean {
   const b = bounds3(shape);

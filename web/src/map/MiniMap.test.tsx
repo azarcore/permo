@@ -28,7 +28,15 @@ const permit = {
 
 const decision = (verdict: string) => ({ verdict, reasons: [], controls: [] });
 
-function routes(verdicts: Record<string, string>): Route[] {
+const SPACES = [
+  { id: "L1", name: "Level 1", parent: null, level: true, tags: [], shape: box(0, 0, 0, 20, 20, 4) },
+  { id: "L1-shop", name: "Level 1 shop", parent: "L1", level: false, tags: [], shape: box(0, 0, 0, 10, 10, 4) },
+  { id: "L2", name: "Level 2", parent: null, level: true, tags: [], shape: box(0, 0, 4, 20, 20, 8) },
+  { id: "L2-plant", name: "Level 2 plant room", parent: "L2", level: false, tags: [], shape: box(0, 0, 4, 10, 10, 8) },
+  { id: "L2-office", name: "Level 2 office", parent: "L2", level: false, tags: [], shape: box(10, 0, 4, 20, 10, 8) },
+];
+
+function routes(verdicts: Record<string, string>, spaces: unknown[] = SPACES): Route[] {
   return [
     on("GET", "/api/whoami", () => json(200, { actor: "ana", account: "acct" })),
     on("GET", "/api/sites", () => json(200, [{ site: "s1", roles_of_caller: ["requester"] }])),
@@ -41,13 +49,7 @@ function routes(verdicts: Record<string, string>): Route[] {
         site: "s1",
         name: "B",
         seq: 3,
-        spaces: [
-          { id: "L1", name: "Level 1", parent: null, level: true, tags: [], shape: box(0, 0, 0, 20, 20, 4) },
-          { id: "L1-shop", name: "Level 1 shop", parent: "L1", level: false, tags: [], shape: box(0, 0, 0, 10, 10, 4) },
-          { id: "L2", name: "Level 2", parent: null, level: true, tags: [], shape: box(0, 0, 4, 20, 20, 8) },
-          { id: "L2-plant", name: "Level 2 plant room", parent: "L2", level: false, tags: [], shape: box(0, 0, 4, 10, 10, 8) },
-          { id: "L2-office", name: "Level 2 office", parent: "L2", level: false, tags: [], shape: box(10, 0, 4, 20, 10, 8) },
-        ],
+        spaces,
       }),
     ),
     on("GET", "/api/sites/s1/catalog", () =>
@@ -162,6 +164,72 @@ describe("MiniMap", () => {
     const asked = seen.filter(isVerdictMap).map((r) => new URL(r.url, "http://x").searchParams.get("work_type"));
     expect(asked).toEqual(["core/electrical"]);
     sessionStorage.removeItem("permo.mapQuestion.s1");
+  });
+
+  it("map_summary_waits_for_the_model_never_0_of_0", async () => {
+    // The verdicts are in and current, but the model has not loaded: no rooms to count.
+    mockFetch(
+      (req) => (req.url === "/api/sites/s1/model" ? new Promise<Response>(() => undefined) : undefined),
+      ...routes({ "L1-shop": "green", "L2-plant": "green" }),
+    );
+    renderApp("/sites/s1");
+    const map = await screen.findByRole("link", { name: copy.overview.miniMap });
+    // The caption says "Live" once the verdict map is in and current.
+    await waitFor(() => expect(map).toHaveAccessibleDescription(new RegExp(`${copy.overview.miniMapLive}$`)));
+    expect(screen.getByText(copy.overview.mapNotCurrent)).toBeInTheDocument();
+    expect(screen.queryByText(/is allowed in/)).toBeNull();
+    expect(screen.queryByText(/of 0/)).toBeNull();
+  });
+
+  it("map_summary_counts_only_rooms_on_a_level", async () => {
+    // A yard on no level, and a container on a level: neither is a room the map draws.
+    const spaces = [
+      ...SPACES,
+      { id: "yard", name: "Yard", parent: null, level: false, tags: [], shape: box(30, 0, 0, 40, 10, 4) },
+      { id: "L1-wing", name: "Level 1 wing", parent: "L1", level: false, tags: [], shape: box(10, 0, 0, 20, 20, 4) },
+      { id: "L1-store", name: "Level 1 store", parent: "L1-wing", level: false, tags: [], shape: box(10, 0, 0, 15, 10, 4) },
+    ];
+    mockFetch(...routes({ "L1-shop": "green", yard: "green", "L1-wing": "green", "L1-store": "conditional" }, spaces));
+    renderApp("/sites/s1");
+    expect(await screen.findByText("Right now, hot work is allowed in 2 of 4 spaces.")).toBeInTheDocument();
+  });
+
+  it("sidebar_and_summary_count_the_same_spaces", async () => {
+    // The demo building's shape: a building container holding three levels, four rooms.
+    const s = (id: string, parent: string | null, level: boolean, z0: number) => ({
+      id,
+      name: id,
+      parent,
+      level,
+      tags: [],
+      shape: box(0, 0, z0, level || parent === null ? 20 : 10, 20, z0 + 4),
+    });
+    const spaces = [
+      s("building", null, false, 0),
+      s("L1", "building", true, 0),
+      s("L2", "building", true, 4),
+      s("L3", "building", true, 8),
+      s("L2-plant-room", "L2", false, 4),
+      s("L2-office", "L2", false, 4),
+      s("L1-plant-room", "L1", false, 0),
+      s("L3-roof-access", "L3", false, 8),
+    ];
+    mockFetch(...routes({ "L2-office": "green", building: "green" }, spaces));
+    renderApp("/sites/s1");
+    expect(await screen.findByText("Right now, hot work is allowed in 1 of 4 spaces.")).toBeInTheDocument();
+    const aside = screen.getByRole("navigation", { name: copy.shell.nav }).parentElement as HTMLElement;
+    expect(within(aside).getByText("3 levels · 4 spaces")).toBeInTheDocument();
+  });
+
+  it("minimap_link_is_described_by_its_caption", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mockFetch(...routes({ "L1-shop": "green" }));
+    renderApp("/sites/s1");
+    const map = await screen.findByRole("link", { name: copy.overview.miniMap });
+    await waitFor(() => expect(map).toHaveAccessibleDescription(`Hot work · right now ${copy.overview.miniMapLive}`));
+    // Not current: the link says so too, not only the drawing.
+    await act(() => vi.advanceTimersByTimeAsync(21_000));
+    expect(map).toHaveAccessibleDescription(`Hot work · right now ${copy.verdict.unknown}`);
   });
 
   it("minimap_opens_the_map", async () => {

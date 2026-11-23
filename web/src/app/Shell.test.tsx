@@ -235,6 +235,46 @@ describe("shell", () => {
     expect(within(aside()).queryByText("s1")).toBeNull();
   });
 
+  it("sidebar_site_card_shows_levels_and_spaces", async () => {
+    phone(false);
+    const aside = () => screen.getByRole("navigation", { name: copy.shell.nav }).parentElement as HTMLElement;
+    // While the model loads: the id, and no guessed count.
+    mockFetch(
+      (req) => (req.url === "/api/sites/s1/model" ? new Promise<Response>(() => undefined) : undefined),
+      ...routes([]),
+    );
+    const first = renderApp("/sites/s1/me");
+    await screen.findByRole("navigation", { name: copy.shell.nav });
+    expect(within(aside()).getByText("s1")).toBeInTheDocument();
+    expect(within(aside()).queryByText(/levels? ·/)).toBeNull();
+    first.unmount();
+
+    const level = (id: string) => ({ id, name: id, parent: null, level: true, tags: [], shape: box(0, 0, 0, 1, 1, 1) });
+    const room = (id: string) => ({ id, name: id, parent: "L1", level: false, tags: [], shape: box(0, 0, 0, 1, 1, 1) });
+    mockFetch(
+      on("GET", "/api/sites/s1/model", () =>
+        json(200, { site: "s1", name: "Demo building", seq: 3, spaces: [level("L1"), level("L2"), room("a"), room("b"), room("c")] }),
+      ),
+      ...routes([]),
+    );
+    const second = renderApp("/sites/s1/me");
+    expect(await within(aside()).findByText("2 levels · 3 spaces")).toBeInTheDocument();
+    expect(within(aside()).getByText("Demo building")).toBeInTheDocument();
+    // The main content sits in the white canvas.
+    expect(screen.getByRole("main").closest("[data-canvas]")).not.toBeNull();
+    second.unmount();
+
+    // One of each: singular.
+    mockFetch(
+      on("GET", "/api/sites/s1/model", () =>
+        json(200, { site: "s1", name: "Shed", seq: 3, spaces: [level("L1"), room("a")] }),
+      ),
+      ...routes([]),
+    );
+    renderApp("/sites/s1/me");
+    expect(await within(aside()).findByText("1 level · 1 space")).toBeInTheDocument();
+  });
+
   it("phone_top_bar_buttons_are_44px", async () => {
     phone(true);
     mockFetch(...routes([]));

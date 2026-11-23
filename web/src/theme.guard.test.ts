@@ -197,6 +197,33 @@ describe("safety colour guard (source)", () => {
       expect(css, `--color-${name}`).toMatch(new RegExp(`--color-${name}:\\s*[^;]+;`));
   });
 
+  it("index_css_defines_soft_tokens", () => {
+    // Spec §2b, "Soft product": surfaces, radii and the canvas shadow.
+    const body = rootBody(read("index.css"));
+    const SOFT: Record<string, string> = {
+      "canvas-shadow": "0 1px 2px rgba(20,23,43,.05), 0 10px 40px rgba(20,23,43,.06)",
+      tile: "#f7f8fc",
+      hairline: "#edeef5",
+      "icon-tile": "#eceef6",
+      canvas: "#f6f7fb",
+      foreground: "#14172b",
+      "muted-foreground": "#5b6078",
+      primary: "#2563eb",
+    };
+    for (const [name, value] of Object.entries(SOFT)) {
+      const m = new RegExp(`--${name}:\\s*([^;]+);`).exec(body);
+      expect(m, `--${name} missing from index.css :root`).not.toBeNull();
+      expect((m?.[1] ?? "").trim().toLowerCase(), `--${name}`).toBe(value);
+    }
+    // Tailwind radii: rounded-xl 12, rounded-2xl 18, rounded-3xl 24.
+    const css = uncomment(read("index.css"));
+    for (const [name, px] of [["xl", 12], ["2xl", 18], ["3xl", 24]] as const)
+      expect(css, `--radius-${name}`).toMatch(new RegExp(`--radius-${name}:\\s*${px}px;`));
+    // Plus Jakarta Sans, self-hosted.
+    expect(css).toMatch(/--font-sans:\s*"Plus Jakarta Sans Variable"/);
+    expect(read("main.tsx")).toContain('import "@fontsource-variable/plus-jakarta-sans";');
+  });
+
   it("base_focus_visible_rule_exists", () => {
     // Nothing is ever left without a visible focus (a control's own focus
     // utility wins over it).

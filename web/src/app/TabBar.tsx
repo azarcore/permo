@@ -9,14 +9,19 @@ import { Badge } from "@/components/ui/badge";
 import { copy } from "../copy";
 import { paths } from "./paths";
 
-/** One tab: icon over label, at least 56 px tall; the current one is ink. */
+/** One tab: icon tile over label, at least 56 px tall; the current one is ink on a blue tile. */
 function Tab({ to, icon: Icon, children }: { to: string; icon: LucideIcon; children: ReactNode }) {
   return (
     <NavLink
       to={to}
-      className="flex min-h-14 flex-1 flex-col items-center justify-center gap-0.5 border-t-2 border-transparent text-xs font-medium text-muted-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring aria-[current=page]:border-primary aria-[current=page]:text-foreground"
+      className="group flex min-h-14 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl text-xs font-semibold text-muted-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring aria-[current=page]:text-foreground"
     >
-      <Icon aria-hidden="true" className="size-5" />
+      <span
+        aria-hidden="true"
+        className="grid h-7 w-10 place-items-center rounded-[9px] group-aria-[current=page]:bg-primary group-aria-[current=page]:text-primary-foreground"
+      >
+        <Icon className="size-5" />
+      </span>
       <span className="flex items-center gap-1">{children}</span>
     </NavLink>
   );
@@ -25,7 +30,7 @@ function Tab({ to, icon: Icon, children }: { to: string; icon: LucideIcon; child
 export function TabBar({ site, openPermits = null }: { site: string; openPermits?: number | null }) {
   return (
     <nav
-      className="fixed inset-x-0 bottom-0 z-40 flex border-t bg-background pb-[env(safe-area-inset-bottom)]"
+      className="fixed inset-x-0 bottom-0 z-40 flex gap-1 border-t bg-card px-2 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))]"
       aria-label={copy.shell.tabs}
     >
       <Tab to={paths.map(site)} icon={MapIcon}>

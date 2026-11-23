@@ -1,5 +1,6 @@
-// Every screen's header: a small eyebrow, the title, a one-line subtitle,
-// and the screen's actions on the right (wrapping under on a phone).
+// Every screen's header: a small eyebrow, the title (weight 800, tight
+// tracking, spec §2b), a one-line subtitle, and the screen's actions on the
+// right (wrapping under on a phone).
 
 import type { ReactNode } from "react";
 
@@ -25,9 +26,12 @@ export function PageHeader({
     <header className={cn("flex flex-wrap items-end justify-between gap-x-6 gap-y-4", className)}>
       <div className="grid min-w-0 gap-1.5">
         {eyebrow !== undefined && (
-          <p className="text-xs font-semibold tracking-[0.08em] text-primary uppercase">{eyebrow}</p>
+          <p className="text-sm font-semibold text-muted-foreground">{eyebrow}</p>
         )}
-        <h1 id={titleId} className="text-2xl leading-tight font-semibold tracking-tight text-balance md:text-[1.75rem]">
+        <h1
+          id={titleId}
+          className="text-2xl leading-tight font-extrabold tracking-[-0.02em] text-balance md:text-[1.75rem]"
+        >
           {title}
         </h1>
         {subtitle !== undefined && <p className="text-sm text-muted-foreground">{subtitle}</p>}

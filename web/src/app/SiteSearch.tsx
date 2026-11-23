@@ -182,10 +182,10 @@ export function SiteSearch({
         onFocus={() => setOpen(true)}
         onBlur={() => setOpen(false)}
         onKeyDown={onKeyDown}
-        className="h-9 bg-canvas pl-9 shadow-none"
+        className="h-10 rounded-xl border-transparent bg-secondary pl-9 shadow-none"
       />
       {shown && (
-        <div className="absolute top-full right-0 left-0 z-50 mt-1.5 min-w-72 overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-lg">
+        <div className="absolute top-full right-0 left-0 z-50 mt-1.5 min-w-72 overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-lg">
           {results.length === 0 ? (
             <p role="status" className="px-3 py-3 text-sm text-muted-foreground">
               {loading ? copy.shell.searchLoading : copy.shell.searchNone}

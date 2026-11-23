@@ -2,7 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { App } from "./app/App";
-import "@fontsource-variable/inter";
+import "@fontsource-variable/plus-jakarta-sans";
 // Tailwind, shadcn/ui and verdict tokens; it imports theme.css (legacy layer).
 import "./index.css";
 

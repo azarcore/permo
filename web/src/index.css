@@ -1,6 +1,8 @@
 /*
  * Permo's stylesheet: Tailwind CSS v4, shadcn/ui's theme ("new-york",
- * neutral base colour, light only) and the verdict tokens.
+ * neutral base colour, light only) restyled to the "Soft product" direction
+ * (spec §2b: Plus Jakarta Sans, a white canvas on a soft grey page, rounded
+ * surfaces) and the verdict tokens.
  *
  * Safety colours (--ok, --ctl, --no and their -bg pairs, plus --emergency)
  * are for verdicts and the emergency override only; the brand and action
@@ -13,7 +15,8 @@
  * and the 3D view. It is imported into the "legacy" layer, after Tailwind's
  * base (preflight) and before its components and utilities, so utilities
  * still win.
- * No external URLs (strict CSP): fonts are bundled by @fontsource.
+ * No external URLs (strict CSP): fonts are bundled by @fontsource
+ * (Plus Jakarta Sans, imported in main.tsx).
  */
 
 @layer theme, base, legacy, components, utilities;
@@ -29,32 +32,46 @@
 :root {
   color-scheme: light;
 
-  /* shadcn/ui, new-york, neutral. */
+  /* shadcn/ui, new-york, restyled "Soft product" (spec §2b). */
   --radius: 0.625rem;
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
+  --background: #ffffff;
+  --foreground: #14172b;
+  --card: #ffffff;
+  --card-foreground: #14172b;
+  --popover: #ffffff;
+  --popover-foreground: #14172b;
   /* Blue: buttons, the active navigation item, links and focus. */
   --primary: #2563eb;
   --primary-foreground: #ffffff;
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.5 0 0);
+  --secondary: #f3f4f9;
+  --secondary-foreground: #14172b;
+  --muted: #f3f4f9;
+  /* 5.9:1 on white, 5.5:1 on the page (#f6f7fb): body text contrast. */
+  --muted-foreground: #5b6078;
   /* A soft blue: the active navigation item and ghost hovers. */
   --accent: #eff6ff;
   --accent-foreground: #1d4ed8;
   /* shadcn's red would be a fourth "danger" colour; nothing but a verdict
      or the emergency override may be red, so destructive is the ink. */
-  --destructive: oklch(0.145 0 0);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
+  --destructive: #14172b;
+  --border: var(--hairline);
+  /* Form controls: a step darker than the hairlines so a field is seen. */
+  --input: #dfe2ec;
   --ring: #2563eb;
-  /* The light grey page behind the white cards. */
-  --canvas: #f8fafc;
+  /* The soft grey page behind the sidebar and the white canvas. */
+  --canvas: #f6f7fb;
+  /* The white canvas (the main content) lifts off the page. */
+  --canvas-shadow: 0 1px 2px rgba(20,23,43,.05), 0 10px 40px rgba(20,23,43,.06);
+  /* Stat and list tiles inside the canvas. */
+  --tile: #f7f8fc;
+  /* Card outlines and row separators. */
+  --hairline: #edeef5;
+  /* The 28 px tile behind each navigation icon. */
+  --icon-tile: #eceef6;
+  /* A raised white card on the page: the active navigation item. */
+  --raised-shadow: 0 1px 2px rgba(20,23,43,.06), 0 4px 14px rgba(20,23,43,.06);
+  /* Under a primary (blue) button. */
+  --primary-shadow: 0 6px 16px rgba(37,99,235,.3);
 
   /* Verdicts: values unchanged from the 2026-11-23 design. */
   --ok: #1e7a4c;
@@ -70,14 +87,21 @@
 }
 
 @theme inline {
-  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+  --font-sans: "Plus Jakarta Sans Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial,
     sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
+  /* Spec §2b: 12 for controls, 18 for cards and tiles, 24 for the canvas. */
+  --radius-xl: 12px;
+  --radius-2xl: 18px;
+  --radius-3xl: 24px;
+
+  --shadow-canvas: var(--canvas-shadow);
+  --shadow-raised: var(--raised-shadow);
+  --shadow-primary: var(--primary-shadow);
 
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -98,6 +122,9 @@
   --color-input: var(--input);
   --color-ring: var(--ring);
   --color-canvas: var(--canvas);
+  --color-tile: var(--tile);
+  --color-hairline: var(--hairline);
+  --color-icon-tile: var(--icon-tile);
 
   --color-verdict-ok: var(--ok);
   --color-verdict-ok-bg: var(--ok-bg);
@@ -118,7 +145,15 @@
   body {
     @apply bg-background text-foreground font-sans;
     line-height: 1.5;
+    font-weight: 500;
     font-variant-numeric: tabular-nums;
+  }
+  /* Headings: weight 800, tight tracking (a utility on a heading wins). */
+  h1,
+  h2,
+  h3 {
+    font-weight: 800;
+    letter-spacing: -0.02em;
   }
   /* Nothing is ever left without a visible focus: a control that sets its
      own focus style (a utility) wins over this base rule. */

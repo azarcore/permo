@@ -179,6 +179,9 @@ export const copy = {
     menu: "Menu",
     close: "Close",
     siteLabel: "Site",
+    /** The sidebar's site card: "3 levels · 6 spaces". */
+    siteStats: (levels: number, spaces: number) =>
+      `${levels} ${levels === 1 ? "level" : "levels"} · ${spaces} ${spaces === 1 ? "space" : "spaces"}`,
     nav: "Site sections",
     map: "Map",
     permits: "Permits",

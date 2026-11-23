@@ -2,7 +2,12 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-const css = readFileSync(resolve(__dirname, "theme.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+// Both stylesheets: index.css (Tailwind, shadcn/ui tokens, verdict tokens)
+// and theme.css (the screens not yet converted, plan sheets, 3D).
+const STYLESHEETS = ["index.css", "theme.css"];
+const css = STYLESHEETS.map((f) => readFileSync(resolve(__dirname, f), "utf8"))
+  .join("\n")
+  .replace(/\/\*[\s\S]*?\*\//g, "");
 
 const TOKENS: Record<string, string> = {
   paper: "#F2F4F5",
@@ -11,8 +16,9 @@ const TOKENS: Record<string, string> = {
   "ink-2": "#4A5563",
   line: "#C9D1D8",
   draw: "#7E8C99",
-  act: "#3340A8",
-  "act-ink": "#FFFFFF",
+  // Indigo is gone: the action colour is shadcn/ui's near-black primary.
+  act: "var(--primary)",
+  "act-ink": "var(--primary-foreground)",
   ok: "#1E7A4C",
   "ok-bg": "#E3F2EA",
   ctl: "#A35F00",
@@ -33,7 +39,11 @@ interface Rule {
   body: string;
 }
 
-/** Flat list of rules, descending into @media/@supports blocks. */
+/**
+ * Flat list of rules, descending into @media/@supports/@layer blocks.
+ * Statements (`@import …;`) before a rule are not part of its selector;
+ * `@theme` blocks hold declarations, not rules, and are skipped.
+ */
 function rules(text: string): Rule[] {
   const out: Rule[] = [];
   let i = 0;
@@ -41,7 +51,7 @@ function rules(text: string): Rule[] {
     while (i < end) {
       const open = text.indexOf("{", i);
       if (open < 0 || open >= end) return;
-      const head = text.slice(i, open).trim();
+      const head = (text.slice(i, open).split(";").pop() ?? "").trim();
       let depth = 1;
       let j = open + 1;
       while (depth > 0 && j < text.length) {
@@ -49,7 +59,7 @@ function rules(text: string): Rule[] {
         else if (text[j] === "}") depth--;
         j++;
       }
-      if (head.startsWith("@media") || head.startsWith("@supports")) {
+      if (head.startsWith("@media") || head.startsWith("@supports") || head.startsWith("@layer")) {
         i = open + 1;
         walk(j - 1);
         i = j;

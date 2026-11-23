@@ -1,6 +1,8 @@
 // The live status in the header, and the banner every site screen shows
 // while what it displays may not be current.
 
+import { cn } from "@/lib/utils";
+
 import { copy } from "../copy";
 import { useLive, type Live } from "./LiveProvider";
 
@@ -11,21 +13,26 @@ function offLabel({ status }: Live): string {
   return copy.live.notLive;
 }
 
+// `live--on` / `live--off` stay as hooks (the e2e waits for `.live--on`).
+// Live is shown in the action colour: green is reserved for verdicts.
+const pill = "inline-flex items-center gap-2 rounded-full border px-2.5 py-1 text-xs font-medium whitespace-nowrap";
+const dot = "size-2 rounded-full";
+
 export function LiveIndicator() {
   const live = useLive();
   if (live.current) {
     return (
-      <span className="live live--on" title={copy.live.liveHint}>
-        <span className="live__dot" aria-hidden="true" />
+      <span className={cn("live live--on", pill, "text-foreground")} title={copy.live.liveHint}>
+        <span className={cn(dot, "bg-primary")} aria-hidden="true" />
         {copy.live.live}
       </span>
     );
   }
   return (
-    <span className="live live--off" title={copy.live.notLiveHint}>
-      <span className="live__dot" aria-hidden="true" />
+    <span className={cn("live live--off", pill, "border-dashed text-muted-foreground")} title={copy.live.notLiveHint}>
+      <span className={cn(dot, "border-2 border-muted-foreground")} aria-hidden="true" />
       {offLabel(live)}
-      <span className="visually-hidden">. {copy.live.notLiveHint}</span>
+      <span className="sr-only">. {copy.live.notLiveHint}</span>
     </span>
   );
 }

@@ -1,7 +1,15 @@
 // The frame around every site screen: site name, section nav, live status
 // and the account menu.
 
+import { ChevronDownIcon, UserIcon } from "lucide-react";
+import type { ReactNode } from "react";
 import { Link, NavLink, Outlet, useParams } from "react-router";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Separator } from "@/components/ui/separator";
+import { cn } from "@/lib/utils";
 
 import { useAuth } from "../api/auth";
 import { userMessage } from "../api/client";
@@ -17,23 +25,46 @@ import { paths } from "./paths";
 import { TabBar } from "./TabBar";
 import { PHONE, useMediaQuery } from "./useMediaQuery";
 
+/** A section link in the top bar: a ghost button, filled while current. */
+function NavItem({ to, children }: { to: string; children: ReactNode }) {
+  return (
+    <Button
+      asChild
+      variant="ghost"
+      className="text-muted-foreground aria-[current=page]:bg-accent aria-[current=page]:text-foreground"
+    >
+      <NavLink to={to}>{children}</NavLink>
+    </Button>
+  );
+}
 
 function AccountMenu({ site }: { site: string }) {
   const { actor, signOut } = useAuth();
   const members = useMembers(site);
   return (
-    <details className="account">
-      <summary className="button button--quiet">{copy.shell.account}</summary>
-      <div className="account__panel">
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button variant="ghost">
+          <UserIcon aria-hidden="true" />
+          {copy.shell.account}
+          <ChevronDownIcon aria-hidden="true" className="text-muted-foreground" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="grid w-64 gap-3">
         {/* The name, never the id; nothing while the member list loads. */}
         {actor !== null && !members.isPending && (
-          <p className="muted small">{copy.shell.signedInAs(actorLabel(members.data, actor))}</p>
+          <>
+            <p className="text-sm break-words text-muted-foreground">
+              {copy.shell.signedInAs(actorLabel(members.data, actor))}
+            </p>
+            <Separator />
+          </>
         )}
-        <button type="button" className="button" onClick={() => void signOut()}>
+        <Button variant="outline" onClick={() => void signOut()}>
           {copy.shell.signOut}
-        </button>
-      </div>
-    </details>
+        </Button>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -60,41 +91,58 @@ function SiteFrame({ site }: { site: string }) {
     permits.data === undefined ? null : permits.data.filter((p) => !ENDED_STATES.has(p.state)).length;
 
   return (
-    <div className={phone ? "shell shell--phone" : "shell"}>
-      <a className="skip-link" href="#main">
+    <div className="min-h-svh bg-background">
+      {/* Off screen (not 1 px) until focused: the phone check skips it. */}
+      <a
+        className="absolute -top-12 left-2 z-50 rounded-md border bg-background px-3 py-2 text-sm font-medium shadow-sm focus:top-2"
+        href="#main"
+      >
         {copy.shell.skipToContent}
       </a>
-      <header className="shell__header">
-        <div className="shell__brand">
-          <span className="brand">{copy.appName}</span>
-          <span className="shell__site">
-            <span className="visually-hidden">{copy.shell.siteLabel}: </span>
-            {site}
-          </span>
-          {manySites && !phone && (
-            <Link className="small" to={paths.sites}>
-              {copy.shell.allSites}
-            </Link>
+      <header className="sticky top-0 z-40 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80">
+        <div className="mx-auto flex h-14 max-w-7xl items-center gap-4 px-4">
+          <div className="flex min-w-0 items-baseline gap-3">
+            <span className="text-sm font-semibold tracking-tight">{copy.appName}</span>
+            <span className="truncate text-sm font-medium text-muted-foreground">
+              <span className="sr-only">{copy.shell.siteLabel}: </span>
+              {site}
+            </span>
+            {manySites && !phone && (
+              <Link
+                className="text-sm whitespace-nowrap text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+                to={paths.sites}
+              >
+                {copy.shell.allSites}
+              </Link>
+            )}
+          </div>
+          {!phone && (
+            <nav className="flex flex-1 items-center gap-1" aria-label={copy.shell.nav}>
+              <NavItem to={paths.map(site)}>{copy.shell.map}</NavItem>
+              <NavItem to={paths.permits(site)}>
+                {copy.shell.permits}
+                {openPermits !== null && " "}
+                {openPermits !== null && <Badge className="tabular-nums">{openPermits}</Badge>}
+              </NavItem>
+              <NavItem to={paths.check(site)}>{copy.shell.check}</NavItem>
+              {showOverrides && <NavItem to={paths.overrides(site)}>{copy.shell.overrides}</NavItem>}
+            </nav>
           )}
-        </div>
-        {!phone && (
-          <nav className="shell__nav" aria-label={copy.shell.nav}>
-            <NavLink to={paths.map(site)}>{copy.shell.map}</NavLink>
-            <NavLink to={paths.permits(site)}>
-              {copy.shell.permits}
-              {openPermits !== null && " "}
-              {openPermits !== null && <span className="count">{openPermits}</span>}
-            </NavLink>
-            <NavLink to={paths.check(site)}>{copy.shell.check}</NavLink>
-            {showOverrides && <NavLink to={paths.overrides(site)}>{copy.shell.overrides}</NavLink>}
-          </nav>
-        )}
-        <div className="shell__tools">
-          <LiveIndicator />
-          {!phone && <AccountMenu site={site} />}
+          <div className="ml-auto flex items-center gap-2">
+            <LiveIndicator />
+            {!phone && <AccountMenu site={site} />}
+          </div>
         </div>
       </header>
-      <main id="main" className="shell__main" tabIndex={-1}>
+      <main
+        id="main"
+        tabIndex={-1}
+        className={cn(
+          "mx-auto max-w-7xl px-4 py-6 focus:outline-none",
+          // Room for the fixed tab bar.
+          phone && "pb-[calc(3.5rem+1.5rem+env(safe-area-inset-bottom))]",
+        )}
+      >
         <NotLiveBanner />
         {siteQuery.isPending && <p className="muted">{copy.shell.loadingSite}</p>}
         {siteQuery.isError && siteQuery.data === undefined && (

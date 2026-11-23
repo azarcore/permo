@@ -135,6 +135,8 @@ describe("shell", () => {
     phone(false);
     mockFetch(...routes([]));
     renderApp("/sites/s1/me");
+    // The account menu is a popover: its content exists once opened.
+    fireEvent.click(await screen.findByRole("button", { name: copy.shell.account }));
     expect(await screen.findByText("Signed in as Ana Reyes")).toBeInTheDocument();
     expect(screen.queryByText(/Signed in as ana$/)).toBeNull();
   });
@@ -147,6 +149,8 @@ describe("shell", () => {
     );
     renderApp("/sites/s1/me");
     await screen.findByRole("navigation", { name: copy.shell.nav });
+    fireEvent.click(screen.getByRole("button", { name: copy.shell.account }));
+    expect(await screen.findByRole("button", { name: copy.shell.signOut })).toBeInTheDocument();
     expect(screen.queryByText(/Signed in as/)).toBeNull();
     expect(screen.queryByText("ana")).toBeNull();
   });

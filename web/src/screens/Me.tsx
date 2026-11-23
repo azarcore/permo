@@ -3,6 +3,10 @@
 
 import { Link, useParams } from "react-router";
 
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+
 import { useAuth } from "../api/auth";
 import { useMembers } from "../api/queries";
 import { isSafetyManager, useSite, useSites } from "../api/sites";
@@ -20,47 +24,67 @@ export function Me() {
   const shownName = actor === null || members.isPending ? "" : actorLabel(members.data, actor);
   const roles = siteQuery.data?.roles_of_caller ?? [];
 
+  // At least 48 px tall: every phone control is a 44 px target or more.
+  const action = "h-12 w-full";
+
   return (
-    <section className="screen me" aria-labelledby="me-title">
-      <h1 id="me-title">{copy.me.title}</h1>
-      <dl className="me__facts">
-        <dt>{copy.me.name}</dt>
-        <dd className="me__name">{shownName}</dd>
-        <dt>{copy.me.site}</dt>
-        <dd className="me__site">{site}</dd>
-        <dt>{copy.me.roles}</dt>
-        <dd>
-          {roles.length === 0 ? (
-            <span className="muted">{copy.me.noRoles}</span>
-          ) : (
-            <ul className="me__roles">
-              {roles.map((r) => (
-                <li key={r}>{roleLabel(r)}</li>
-              ))}
-            </ul>
+    <section className="mx-auto grid max-w-md gap-4" aria-labelledby="me-title">
+      <h1 id="me-title" className="text-2xl font-semibold tracking-tight">
+        {copy.me.title}
+      </h1>
+      <Card>
+        <CardContent>
+          {/* me__name / me__site are test hooks, not styles. */}
+          <dl className="grid gap-4">
+            <div className="grid gap-1">
+              <dt className="text-sm text-muted-foreground">{copy.me.name}</dt>
+              <dd className="me__name text-lg font-medium break-words">{shownName}</dd>
+            </div>
+            <div className="grid gap-1">
+              <dt className="text-sm text-muted-foreground">{copy.me.site}</dt>
+              <dd className="me__site text-lg font-medium break-words">{site}</dd>
+            </div>
+            <div className="grid gap-1">
+              <dt className="text-sm text-muted-foreground">{copy.me.roles}</dt>
+              <dd>
+                {roles.length === 0 ? (
+                  <span className="text-muted-foreground">{copy.me.noRoles}</span>
+                ) : (
+                  <ul className="flex flex-wrap gap-2">
+                    {roles.map((r) => (
+                      <li key={r}>
+                        <Badge variant="secondary">{roleLabel(r)}</Badge>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </dd>
+            </div>
+          </dl>
+        </CardContent>
+      </Card>
+      <Card>
+        <CardContent className="grid gap-2">
+          {isSafetyManager(roles) && (
+            <>
+              <Button asChild variant="outline" className={action}>
+                <Link to={paths.overrides(site)}>{copy.me.overrides}</Link>
+              </Button>
+              <Button asChild variant="outline" className={action}>
+                <Link to={paths.areas(site)}>{copy.me.areas}</Link>
+              </Button>
+            </>
           )}
-        </dd>
-      </dl>
-      <div className="me__actions">
-        {isSafetyManager(roles) && (
-          <>
-            <Link className="button" to={paths.overrides(site)}>
-              {copy.me.overrides}
-            </Link>
-            <Link className="button" to={paths.areas(site)}>
-              {copy.me.areas}
-            </Link>
-          </>
-        )}
-        {(sites.data?.length ?? 0) > 1 && (
-          <Link className="button" to={paths.sites}>
-            {copy.shell.allSites}
-          </Link>
-        )}
-        <button type="button" className="button" onClick={() => void signOut()}>
-          {copy.shell.signOut}
-        </button>
-      </div>
+          {(sites.data?.length ?? 0) > 1 && (
+            <Button asChild variant="outline" className={action}>
+              <Link to={paths.sites}>{copy.shell.allSites}</Link>
+            </Button>
+          )}
+          <Button className={action} onClick={() => void signOut()}>
+            {copy.shell.signOut}
+          </Button>
+        </CardContent>
+      </Card>
     </section>
   );
 }

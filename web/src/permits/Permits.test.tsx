@@ -89,6 +89,8 @@ function permitView(extra: Record<string, unknown> = {}) {
 let current: ReturnType<typeof permitView>;
 /** The site's head seq (`GET /api/sites/s1`). */
 let siteSeq = 3;
+/** The verdict map the fake server answers with (`GET /verdict-map`). */
+let verdictMapRows: { space: string; decision: unknown }[] = [];
 
 function siteRoutes(): Route[] {
   return [
@@ -101,6 +103,8 @@ function siteRoutes(): Route[] {
     on("GET", "/api/sites/s1/catalog", () => json(200, catalog)),
     on("GET", "/api/sites/s1/members", () => json(200, members)),
     on("GET", "/api/sites/s1/statements", () => json(200, statements)),
+    (req) =>
+      req.url.startsWith("/api/sites/s1/verdict-map?") ? json(200, verdictMapRows) : undefined,
     on("GET", "/api/sites/s1/permits", () => json(200, [current])),
     on("GET", "/api/sites/s1/permits/HOT-1", () => json(200, current)),
     (req) => (req.url.startsWith("/api/sites/s1/events?") ? json(200, []) : undefined),
@@ -142,7 +146,7 @@ const permitGets = (seen: SeenRequest[]) =>
 
 async function openDetail() {
   renderApp("/sites/s1/permits/HOT-1");
-  return screen.findByRole("heading", { level: 1, name: /HOT-1/ });
+  return screen.findByRole("heading", { level: 1, name: /hot work/i });
 }
 
 afterEach(() => {
@@ -159,6 +163,7 @@ const greenDecision = {
 
 beforeEach(() => {
   siteSeq = 3;
+  verdictMapRows = [];
   sessionStorage.setItem(TOKEN_KEY, "tok");
   current = permitView();
 });
@@ -220,9 +225,117 @@ describe("permits", () => {
   it("no_actions_when_server_allows_none", async () => {
     mockFetch(...siteRoutes());
     await openDetail();
-    const actions = await screen.findByRole("region", { name: "Actions" });
-    expect(within(actions).queryAllByRole("button")).toHaveLength(0);
-    expect(within(actions).getByText(/No actions are open to you/)).toBeInTheDocument();
+    const waiting = await screen.findByRole("region", { name: "Waiting on" });
+    expect(within(waiting).queryAllByRole("button")).toHaveLength(0);
+    expect(within(waiting).getByText("Nothing for you to do on this permit")).toBeInTheDocument();
+  });
+
+  it("tag_header_and_step_bar", async () => {
+    current = permitView({ state: "requested" });
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/permits/HOT-1");
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Hot work in the level 2 plant room" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("HOT-1")).toBeInTheDocument();
+    expect(await screen.findByText("Requested by Alice")).toBeInTheDocument();
+    const steps = within(screen.getByRole("list", { name: "Progress" })).getAllByRole("listitem");
+    expect(steps.map((li) => li.getAttribute("data-step-state"))).toEqual(["done", "current", "todo", "todo"]);
+    const approved = within(steps[1] as HTMLElement).getByText("Approved").closest("li");
+    expect(approved).toHaveAttribute("aria-current", "step");
+    expect(steps[0]).not.toHaveAttribute("aria-current");
+    expect(within(steps[0] as HTMLElement).getByText("Requested")).toBeInTheDocument();
+  });
+
+  it("step_bar_shows_the_side_mark_on_its_step", async () => {
+    current = permitView({ state: "approved_blocked" });
+    mockFetch(...siteRoutes());
+    await openDetail();
+    const steps = within(await screen.findByRole("list", { name: "Progress" })).getAllByRole("listitem");
+    expect(within(steps[1] as HTMLElement).getByText("Approved: blocked")).toBeInTheDocument();
+    expect(steps.map((li) => li.getAttribute("data-step-state"))).toEqual(["done", "done", "current", "todo"]);
+  });
+
+  it("where_overlaps_and_exact_volume", async () => {
+    current = permitView({ volume: box(1, 2, 4, 5, 6, 6) });
+    mockFetch(...siteRoutes());
+    await openDetail();
+    expect(await screen.findByText(/Overlaps Level 2 plant room/)).toBeInTheDocument();
+    const exact = screen.getByText("Exact volume").closest("details");
+    expect(exact).not.toBeNull();
+    expect(exact).not.toHaveAttribute("open");
+    expect(within(exact as HTMLElement).getByText(/\(1, 2, 4\).*\(5, 6, 6\)/)).toBeInTheDocument();
+  });
+
+  it("where_outside_any_mapped_room", async () => {
+    current = permitView({ volume: box(500, 500, 0, 510, 510, 2) });
+    mockFetch(...siteRoutes());
+    await openDetail();
+    expect(await screen.findByText("Outside any mapped room")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Hot work, permit HOT-1" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Right now in this room" })).toBeNull();
+  });
+
+  it("waiting_on_shows_actions_only_for_you", async () => {
+    current = permitView({ allowed_transitions: ["approve", "reject"] });
+    mockFetch(...siteRoutes());
+    await openDetail();
+    const waiting = await screen.findByRole("region", { name: "Waiting on" });
+    expect(await within(waiting).findByText("You, as requester")).toBeInTheDocument();
+    const buttons = within(waiting).getAllByRole("button");
+    expect(buttons.map((b) => b.textContent)).toEqual(["Approve", "Reject"]);
+    expect(buttons[0]).toHaveClass("button--primary", "button--block");
+    expect(buttons[1]).not.toHaveClass("button--primary");
+  });
+
+  it("waiting_on_nothing_has_no_buttons", async () => {
+    mockFetch(...siteRoutes());
+    await openDetail();
+    const waiting = await screen.findByRole("region", { name: "Waiting on" });
+    expect(within(waiting).getByText("Nothing for you to do on this permit")).toBeInTheDocument();
+    expect(within(waiting).queryAllByRole("button")).toHaveLength(0);
+  });
+
+  it("unknown_state_shows_raw_name", async () => {
+    current = permitView({ state: "future_state" });
+    mockFetch(...siteRoutes());
+    await openDetail();
+    const steps = within(await screen.findByRole("list", { name: "Progress" })).getAllByRole("listitem");
+    expect(steps.map((li) => li.getAttribute("data-step-state"))).toEqual(["todo", "todo", "todo", "todo"]);
+    expect(screen.getByText("future_state")).toBeInTheDocument();
+    const waiting = screen.getByRole("region", { name: "Waiting on" });
+    expect(within(waiting).getByText("Nothing for you to do on this permit")).toBeInTheDocument();
+  });
+
+  it("room_answer_follows_the_verdict_map", async () => {
+    verdictMapRows = [{ space: "L2-plant", decision: { ...greenDecision, verdict: "red" } }];
+    mockFetch(...siteRoutes());
+    await openDetail();
+    const box_ = await screen.findByRole("region", { name: "Right now in this room" });
+    expect(within(box_).getByText("Level 2 plant room")).toBeInTheDocument();
+    expect(await within(box_).findByText("No, not right now")).toBeInTheDocument();
+  });
+
+  it("room_answer_grey_when_not_current", async () => {
+    // No decision for the room (a partial map): grey, never blank or green.
+    verdictMapRows = [];
+    mockFetch(...siteRoutes());
+    await openDetail();
+    const box_ = await screen.findByRole("region", { name: "Right now in this room" });
+    expect(within(box_).getByText("Not current")).toBeInTheDocument();
+    expect(within(box_).queryByText("Yes")).toBeNull();
+  });
+
+  it("room_answer_grey_when_the_map_fails", async () => {
+    verdictMapRows = [{ space: "L2-plant", decision: greenDecision }];
+    mockFetch(
+      (req) => (req.url.startsWith("/api/sites/s1/verdict-map?") ? json(503, { error: "busy", message: "busy" }) : undefined),
+      ...siteRoutes(),
+    );
+    await openDetail();
+    const box_ = await screen.findByRole("region", { name: "Right now in this room" });
+    expect(within(box_).getByText("Not current")).toBeInTheDocument();
+    expect(within(box_).queryByText("Yes")).toBeNull();
   });
 
   it("suspend_requires_reason", async () => {
@@ -337,8 +450,7 @@ describe("permits", () => {
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
 
     await waitFor(() => expect(permitGets(seen).length).toBeGreaterThan(before));
-    const facts = await screen.findByRole("region", { name: "Details" });
-    expect(await within(facts).findByText(stateName("rejected"))).toBeInTheDocument();
+    expect(await screen.findByText("Closed: rejected")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
   });
 
@@ -670,7 +782,7 @@ describe("permits", () => {
     expect(screen.getByRole("dialog")).toBe(dialog);
     expect(within(dialog).getByRole("checkbox", { name: "I have read this statement" })).toBeChecked();
     // The screen behind the modal dialog is still mounted.
-    expect(screen.getByRole("heading", { level: 1, name: /HOT-1/, hidden: true })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: /hot work/i, hidden: true })).toBeInTheDocument();
 
     // Retry from the banner (behind the modal, so after closing it): the
     // banner goes once the site loads.

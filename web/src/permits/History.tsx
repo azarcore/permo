@@ -20,7 +20,7 @@ import { copy } from "../copy";
 import { explain } from "../outcome/explain";
 import { outcomeOf } from "../outcome/Outcome";
 import { ActorName } from "../people/ActorName";
-import { when } from "./format";
+import { whenShort } from "./format";
 
 /** One row of `GET /events`. */
 interface EventRow {
@@ -166,7 +166,7 @@ export function History({ site, permit }: { site: string; permit: string }) {
                   <What e={e} permit={permit} />
                 </p>
                 <p className="muted small">
-                  <time dateTime={row.recorded_at}>{when(row.recorded_at)}</time>
+                  <time dateTime={row.recorded_at}>{whenShort(row.recorded_at)}</time>
                   {by !== undefined && own && (
                     <>
                       {" "}

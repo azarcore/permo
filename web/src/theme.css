@@ -1085,12 +1085,28 @@ a {
 }
 .history {
   margin: 0;
-  padding: 0;
+  padding: 0 0 0 var(--space-4);
   list-style: none;
+  border-left: 2px solid var(--line);
 }
 .history__item {
-  padding: var(--space-2) 0;
-  border-bottom: 1px solid var(--border);
+  position: relative;
+  padding: var(--space-2) 0 var(--space-2) var(--space-2);
+}
+.history__item::before {
+  content: "";
+  position: absolute;
+  left: calc(-1 * var(--space-4) - 6px);
+  top: 0.9rem;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--sheet);
+  border: 2px solid var(--draw);
+}
+.history__item:first-child::before {
+  background: var(--act);
+  border-color: var(--act);
 }
 .history__item p {
   margin: 0;
@@ -1693,4 +1709,147 @@ button.plan__level[aria-pressed="true"] {
 }
 .answer__permits p {
   margin: var(--space-1) 0 var(--space-2);
+}
+
+/* Permit as a tag: id block and title, step bar, two columns. */
+.tag {
+  margin: 0 0 var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-left: 6px solid var(--act);
+  border-radius: var(--r-m);
+}
+.tag__id {
+  margin: 0;
+  font-stretch: 75%;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  color: var(--ink-2);
+}
+.tag__title {
+  margin: var(--space-1) 0;
+  font-size: 1.5rem;
+}
+.tag__by {
+  margin: 0;
+}
+.steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-1);
+  margin: 0 0 var(--space-4);
+  padding: 0;
+  list-style: none;
+}
+.steps__step {
+  padding: var(--space-2) var(--space-3);
+  background: var(--unk-bg);
+  border-top: 4px solid var(--line);
+  border-radius: var(--r-s);
+  color: var(--ink-2);
+  font-stretch: 75%;
+  font-weight: 600;
+}
+.steps__step--done {
+  background: var(--sheet);
+  border-top-color: var(--act);
+  color: var(--ink);
+}
+.steps__step--current {
+  background: var(--sheet);
+  border: 2px solid var(--act);
+  color: var(--act);
+}
+/* A side state is a plain mark on its step, not a verdict colour. */
+.steps__step--marked {
+  border-top-style: dashed;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.permit__layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+.permit__side {
+  order: -1;
+}
+.permit__main > :first-child {
+  margin-top: 0;
+}
+.facts__line {
+  margin: 0 0 var(--space-1);
+}
+.facts__exact summary {
+  cursor: pointer;
+  min-height: var(--tap);
+  line-height: var(--tap);
+  color: var(--act);
+}
+.permit__waiting-line {
+  margin: 0 0 var(--space-3);
+  font-weight: 600;
+}
+.permit__room-name {
+  margin: 0 0 var(--space-2);
+}
+.button--block {
+  display: block;
+  width: 100%;
+  margin-bottom: var(--space-2);
+}
+.permit-actions__buttons:has(.button--block) {
+  display: block;
+}
+.daybar {
+  position: relative;
+  margin-top: var(--space-2);
+  padding-bottom: 1.25rem;
+  max-width: 28rem;
+}
+.daybar__track {
+  position: relative;
+  height: 0.75rem;
+  background: var(--unk-bg);
+  border: 1px solid var(--line);
+  border-radius: var(--r-s);
+}
+.daybar__span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--act);
+  border-radius: 2px;
+}
+.daybar__midnight {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--draw);
+}
+.daybar__ticks {
+  position: relative;
+  height: 1rem;
+  margin-top: 2px;
+  font-size: 0.8125rem;
+  font-stretch: 75%;
+  font-variant-numeric: tabular-nums;
+}
+.daybar__tick {
+  position: absolute;
+  top: 0;
+}
+.daybar__tick--end {
+  transform: translateX(-100%);
+}
+@media (min-width: 768px) {
+  .permit__layout {
+    grid-template-columns: minmax(0, 1fr) 20rem;
+    align-items: start;
+  }
+  .permit__side {
+    order: 0;
+  }
 }

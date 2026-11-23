@@ -145,19 +145,24 @@ export function PermitActions({
   const errorId = `${formId}-error`;
   const none = permit.allowed_transitions.length === 0 && permit.can_confirm.length === 0;
 
+  // Nothing open and nothing to show: the "Waiting on" panel says so.
+  if (none && asking === null && last === null) return <>{dialog}</>;
+
+  // The first button is the primary action, as a block button.
+  const firstClass = (i: number) => (i === 0 ? "button button--primary button--block" : "button");
   return (
-    <section className="permit__section permit-actions" aria-labelledby={headingId}>
-      <h2 id={headingId}>{copy.permits.actions}</h2>
-      {none ? (
-        <p className="muted">{copy.permits.noActions}</p>
-      ) : (
+    <section className="permit-actions" aria-labelledby={headingId}>
+      <h2 id={headingId} className="visually-hidden">
+        {copy.permits.actions}
+      </h2>
+      {!none && (
         <>
           <div className="permit-actions__buttons">
-            {permit.allowed_transitions.map((name) => (
+            {permit.allowed_transitions.map((name, i) => (
               <button
                 key={name}
                 type="button"
-                className="button"
+                className={firstClass(i)}
                 aria-expanded={name === "suspend" || name === "handover" ? asking?.kind === name : undefined}
                 disabled={stale}
                 onClick={() => start(name)}
@@ -165,11 +170,11 @@ export function PermitActions({
                 {transitionButton(name)}
               </button>
             ))}
-            {permit.can_confirm.map((kind) => (
+            {permit.can_confirm.map((kind, i) => (
               <button
                 key={`confirm-${kind}`}
                 type="button"
-                className="button"
+                className={firstClass(permit.allowed_transitions.length + i)}
                 disabled={stale}
                 onClick={() => void confirmControl(kind)}>
                 {copy.permits.confirmControl(kind)}

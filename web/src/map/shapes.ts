@@ -114,16 +114,21 @@ export type FillPattern = "plain" | "stripes" | "hatch" | "dots";
 
 export interface VerdictStyle {
   pattern: FillPattern;
-  edges: "solid" | "dashed";
+  /** "dotted" marks "not current", as the plans' dotted outline. */
+  edges: "solid" | "dotted";
+  /** CSS custom properties (theme tokens) for the fill and the pattern and edges. */
+  fill: string;
+  line: string;
 }
 
 /**
  * How each shown verdict is drawn besides its colour, so no two look alike
  * to a colour-blind user; above all "not current" never looks like green.
+ * The colours are the plans' tokens, read from CSS at run time.
  */
 export const VERDICT_STYLES: Readonly<Record<VerdictShown, VerdictStyle>> = {
-  green: { pattern: "plain", edges: "solid" },
-  conditional: { pattern: "stripes", edges: "solid" },
-  red: { pattern: "hatch", edges: "solid" },
-  unknown: { pattern: "dots", edges: "dashed" },
+  green: { pattern: "plain", edges: "solid", fill: "--ok-bg", line: "--ok" },
+  conditional: { pattern: "stripes", edges: "solid", fill: "--ctl-bg", line: "--ctl" },
+  red: { pattern: "hatch", edges: "solid", fill: "--no-bg", line: "--no" },
+  unknown: { pattern: "dots", edges: "dotted", fill: "--unk-bg", line: "--unk" },
 };

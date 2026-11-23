@@ -77,4 +77,11 @@ describe("shapeToGeometry", () => {
     expect(VERDICT_STYLES.unknown.pattern).not.toBe(VERDICT_STYLES.green.pattern);
     expect(VERDICT_STYLES.unknown.edges).not.toBe(VERDICT_STYLES.green.edges);
   });
+
+  it("verdict_styles_use_the_new_tokens", () => {
+    expect(VERDICT_STYLES.green).toMatchObject({ fill: "--ok-bg", line: "--ok" });
+    expect(VERDICT_STYLES.conditional).toMatchObject({ fill: "--ctl-bg", line: "--ctl" });
+    expect(VERDICT_STYLES.red).toMatchObject({ fill: "--no-bg", line: "--no" });
+    expect(VERDICT_STYLES.unknown).toMatchObject({ fill: "--unk-bg", line: "--unk", edges: "dotted" });
+  });
 });

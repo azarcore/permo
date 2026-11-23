@@ -234,11 +234,12 @@ export const copy = {
     view3dHint: "Drag to turn, scroll or pinch to zoom, tap a space to select it.",
     showPermits: "Permit volumes",
     showAreas: "Closed areas",
-    legendPermit: "Permit volume (outline)",
+    resetView: "Reset view",
+    legendPermit: "Work under a permit (dark block)",
     legendArea: "Closed area (dashed outline)",
     patternConditional: "striped",
     patternRed: "cross-hatched",
-    patternUnknown: "dotted, dashed edges",
+    patternUnknown: "dotted",
   },
 
   plan: {

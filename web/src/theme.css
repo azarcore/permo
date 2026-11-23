@@ -638,13 +638,48 @@ a {
 .map__side {
   min-width: 0;
 }
+.scene__stage {
+  position: relative;
+}
 .scene__canvas {
   height: min(65vh, 36rem);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
   overflow: hidden;
-  background: var(--surface-2);
+  background: var(--paper);
   touch-action: none;
+}
+.scene__labels {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.scene__label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  padding-right: 0.5rem;
+  font-stretch: 75%;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  white-space: nowrap;
+  color: var(--ink);
+}
+.scene__level {
+  font-weight: 700;
+}
+.scene__datum {
+  color: var(--ink-2);
+  font-size: 0.8125rem;
+}
+.scene__reset {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
 }
 .scene__loading,
 .scene__fallback {
@@ -680,29 +715,30 @@ a {
   background: color-mix(in srgb, var(--swatch) 35%, transparent);
 }
 .verdict-swatch.swatch--green {
-  --swatch: var(--verdict-green);
+  --swatch: var(--ok);
+  background: var(--ok-bg);
 }
 .verdict-swatch.swatch--conditional {
-  --swatch: var(--verdict-amber);
-  background: repeating-linear-gradient(-45deg, var(--swatch) 0 3px, transparent 3px 7px);
+  --swatch: var(--ctl);
+  background: repeating-linear-gradient(-45deg, var(--swatch) 0 2px, var(--ctl-bg) 2px 6px);
 }
 .verdict-swatch.swatch--red {
-  --swatch: var(--verdict-red);
+  --swatch: var(--no);
   background:
-    repeating-linear-gradient(-45deg, var(--swatch) 0 2px, transparent 2px 6px),
-    repeating-linear-gradient(45deg, var(--swatch) 0 2px, transparent 2px 6px);
+    repeating-linear-gradient(-45deg, var(--swatch) 0 1px, transparent 1px 5px),
+    repeating-linear-gradient(45deg, var(--swatch) 0 1px, var(--no-bg) 1px 5px);
 }
 .verdict-swatch.swatch--unknown {
-  --swatch: var(--verdict-unknown);
-  border-style: dashed;
-  background: radial-gradient(circle, var(--swatch) 1.5px, transparent 2px) 0 0 / 5px 5px;
+  --swatch: var(--unk);
+  border-style: dotted;
+  background: radial-gradient(circle, var(--swatch) 1.5px, var(--unk-bg) 2px) 0 0 / 5px 5px;
 }
 .swatch--permit {
-  --swatch: var(--accent);
-  background: transparent;
+  --swatch: var(--ink);
+  background: var(--ink);
 }
 .swatch--area {
-  --swatch: var(--text);
+  --swatch: var(--ink-2);
   border-style: dashed;
   background: transparent;
 }

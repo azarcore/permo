@@ -149,15 +149,6 @@ export function MapScreen() {
       levels.find((l) => l.id === selectedLevel)?.id ?? levels[0]?.id ?? ALL_LEVELS
     );
   }, [levelPick, levels, phone, selectedLevel]);
-  const visible = useMemo(
-    () =>
-      new Set(
-        spaces
-          .filter((s) => level === ALL_LEVELS || levelOf(s, byId) === level)
-          .map((s) => s.id),
-      ),
-    [spaces, byId, level],
-  );
   const groups = useMemo(
     () =>
       groupByLevel(spaces).filter((g) => level === ALL_LEVELS || g.level === level),
@@ -285,7 +276,7 @@ export function MapScreen() {
                   <Suspense fallback={<p className="muted scene__loading">{copy.map.view3dLoading}</p>}>
                     <Scene3D
                       spaces={spaces}
-                      visible={visible}
+                      level={level === ALL_LEVELS ? null : level}
                       verdicts={verdicts}
                       current={current}
                       selected={selected}

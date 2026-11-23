@@ -1,5 +1,8 @@
 // The days a permit's window covers, midnight to midnight, with the window
-// filled in and its start and end as ticks.
+// filled in and its start and end as ticks. (`daybar` and `daybar__tick`
+// are test hooks.)
+
+import { cn } from "@/lib/utils";
 
 const DAY = 86_400_000;
 /** Ticks closer than this share of the bar (about two labels wide) share one label. */
@@ -32,28 +35,32 @@ export function DayBar({ start, end }: { start: string; end: string }) {
   const right = ((e.getTime() - from) / total) * 100;
 
   return (
-    <div className="daybar" data-days={days}>
-      <div className="daybar__track" aria-hidden="true">
-        <span className="daybar__span" style={{ left: `${left}%`, width: `${width}%` }} />
+    <div className="daybar relative mt-2 max-w-md pb-5" data-days={days}>
+      <div className="relative h-2.5 rounded-full border bg-muted" aria-hidden="true">
+        <span className="absolute inset-y-0 rounded-full bg-primary" style={{ left: `${left}%`, width: `${width}%` }} />
         {Array.from({ length: days - 1 }, (_, i) => (
-          <span key={i} className="daybar__midnight" style={{ left: `${((i + 1) / days) * 100}%` }} />
+          <span
+            key={i}
+            className="absolute -inset-y-1 w-px bg-muted-foreground/50"
+            style={{ left: `${((i + 1) / days) * 100}%` }}
+          />
         ))}
       </div>
-      <div className="daybar__ticks">
+      <div className="relative mt-1 h-4 text-xs text-muted-foreground tabular-nums">
         {right - left < CLOSE_PCT ? (
           // Too close for two labels: one label for both, kept inside the bar.
           <span
-            className={`daybar__tick${left > FLIP_PCT ? " daybar__tick--end" : ""}`}
+            className={cn("daybar__tick absolute top-0", left > FLIP_PCT && "-translate-x-full")}
             style={{ left: `${left > FLIP_PCT ? right : left}%` }}
           >
             {hm(s)}–{hm(e)}
           </span>
         ) : (
           <>
-            <span className="daybar__tick" style={{ left: `${left}%` }}>
+            <span className="daybar__tick absolute top-0" style={{ left: `${left}%` }}>
               {hm(s)}
             </span>
-            <span className="daybar__tick daybar__tick--end" style={{ left: `${right}%` }}>
+            <span className="daybar__tick absolute top-0 -translate-x-full" style={{ left: `${right}%` }}>
               {hm(e)}
             </span>
           </>

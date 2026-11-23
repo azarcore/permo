@@ -471,7 +471,7 @@ test("axe_main_screens", async ({ page, browser }) => {
   await showView(page, "Plans");
 
   await page.getByRole("link", { name: "Permits" }).click();
-  await expect(page.getByRole("list", { name: "Permits" })).toBeVisible();
+  await expect(page.getByRole("table", { name: "Permits" })).toBeVisible();
   await scan("permits");
 
   await page.getByRole("link", { name: "HOT-1" }).click();

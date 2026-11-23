@@ -6,8 +6,7 @@ import { AreasScreen } from "../areas/AreasScreen";
 import { CheckHere } from "../check/CheckHere";
 import { MapScreen } from "../map/MapScreen";
 import { OverridesReport } from "../override/OverridesReport";
-import { PermitDetail } from "../permits/PermitDetail";
-import { PermitList } from "../permits/PermitList";
+import { PermitsWorkspace } from "../permits/PermitsWorkspace";
 import { Me } from "../screens/Me";
 import { Overview } from "../screens/Overview";
 import { SignIn } from "../screens/SignIn";
@@ -48,8 +47,9 @@ export function AppRoutes() {
       >
         <Route index element={<Overview />} />
         <Route path="map" element={<MapScreen />} />
-        <Route path="permits" element={<PermitList />} />
-        <Route path="permits/:permit" element={<PermitDetail />} />
+        {/* One workspace: the queue, and the selected permit beside it. */}
+        <Route path="permits" element={<PermitsWorkspace />} />
+        <Route path="permits/:permit" element={<PermitsWorkspace />} />
         <Route path="check" element={<CheckHere />} />
         <Route path="overrides" element={<OverridesReport />} />
         <Route path="me" element={<Me />} />

@@ -21,7 +21,8 @@ let current: ReturnType<typeof permitView>;
 
 async function openDetail() {
   renderApp("/sites/s1/permits/HOT-1");
-  await screen.findByRole("heading", { level: 1, name: /HOT-1/ });
+  // The permit title (an h2 beside the queue).
+  await screen.findByRole("heading", { level: 2, name: /HOT-1/ });
 }
 
 beforeEach(() => {

@@ -51,7 +51,7 @@ async function screens(browser: Browser, size: Size) {
   }
 
   await page.goto(`/sites/${SITE}/permits`);
-  await expect(page.getByRole("list", { name: "Permits" })).toBeVisible();
+  await expect(page.getByRole("table", { name: "Permits" })).toBeVisible();
   await shot(page, "permits", size);
 
   await page.goto(`/sites/${SITE}/permits/SHOT-1`);

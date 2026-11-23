@@ -144,9 +144,28 @@ const posts = (seen: SeenRequest[], url: string) =>
 const permitGets = (seen: SeenRequest[]) =>
   seen.filter((r) => r.method === "GET" && r.url === "/api/sites/s1/permits/HOT-1");
 
+/** The permit's title, an h2 beside the queue. */
+function openDetailHeading() {
+  return screen.findByRole("heading", { level: 2, name: /hot work/i });
+}
+
+/** A phone-sized window (under 768 px). */
+function phone() {
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn((query: string) => ({
+      matches: query === "(max-width: 767px)",
+      media: query,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    })),
+  );
+}
+
 async function openDetail() {
   renderApp("/sites/s1/permits/HOT-1");
-  return screen.findByRole("heading", { level: 1, name: /hot work/i });
+  // Beside the queue the permit's title is an h2 under the "Permits" h1.
+  return openDetailHeading();
 }
 
 afterEach(() => {
@@ -200,15 +219,89 @@ describe("permits", () => {
     current = permitView({ state: "approved_blocked" });
     mockFetch(...siteRoutes());
     renderApp("/sites/s1/permits");
-    const row = (await screen.findByRole("link", { name: "HOT-1" })).closest("li");
+    const row = (await screen.findByRole("link", { name: "HOT-1" })).closest("tr");
     expect(row).not.toBeNull();
     const cells = within(row as HTMLElement);
     expect(await cells.findByText(/^Hot work in the level 2 plant room/i)).toBeInTheDocument();
     expect(cells.getByText(stateName("approved_blocked"))).toBeInTheDocument();
     // An open permit is not listed under "Closed".
-    await userEvent.setup().click(screen.getByRole("radio", { name: "Closed" }));
+    await userEvent.setup().click(screen.getByRole("tab", { name: "Closed" }));
     expect(screen.queryByRole("link", { name: "HOT-1" })).toBeNull();
     expect(screen.getByText("No permits here.")).toBeInTheDocument();
+  });
+
+  it("permits_workspace_shows_queue_detail_and_context", async () => {
+    current = permitView({ allowed_transitions: ["approve"] });
+    verdictMapRows = [{ space: "L2-plant", decision: greenDecision }];
+    mockFetch(...siteRoutes());
+    await openDetail();
+    // One page: "Permits" as the h1, the queue, the permit and its context.
+    expect(screen.getByRole("heading", { level: 1, name: copy.permits.title })).toBeInTheDocument();
+    const queue = screen.getByRole("table", { name: copy.permits.listLabel });
+    expect(within(queue).getByRole("link", { name: "HOT-1" })).toBeInTheDocument();
+    expect(screen.getByRole("list", { name: "Progress" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Details" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "History" })).toBeInTheDocument();
+    const waiting = screen.getByRole("region", { name: "Waiting on" });
+    expect(within(waiting).getByRole("button", { name: "Approve" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Right now in this room" })).toBeInTheDocument();
+    expect(screen.queryByText(copy.permits.pickPermit)).toBeNull();
+    // Beside the queue, no back link; the breadcrumb names the permit.
+    expect(screen.queryByRole("link", { name: copy.permits.back })).toBeNull();
+    const crumbs = screen.getByRole("navigation", { name: copy.shell.breadcrumb });
+    expect(within(crumbs).getByText("HOT-1")).toHaveAttribute("aria-current", "page");
+  });
+
+  it("pick_a_permit_when_none_selected", async () => {
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/permits");
+    expect(await screen.findByRole("heading", { name: copy.permits.pickPermit })).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "HOT-1" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Waiting on" })).toBeNull();
+    expect(screen.queryByRole("list", { name: "Progress" })).toBeNull();
+  });
+
+  it("selected_row_is_highlighted_and_current", async () => {
+    const other = { ...permitView(), id: "HOT-2" };
+    mockFetch(on("GET", "/api/sites/s1/permits", () => json(200, [current, other])), ...siteRoutes());
+    const user = userEvent.setup();
+    renderApp("/sites/s1/permits");
+    const queue = await screen.findByRole("table", { name: copy.permits.listLabel });
+    const first = await within(queue).findByRole("link", { name: "HOT-1" });
+    const second = within(queue).getByRole("link", { name: "HOT-2" });
+    expect(first).not.toHaveAttribute("aria-current");
+    expect(first.closest("tr")).not.toHaveAttribute("data-state");
+
+    await user.click(first);
+    await openDetailHeading();
+    expect(first).toHaveAttribute("aria-current", "page");
+    expect(first.closest("tr")).toHaveAttribute("data-state", "selected");
+    expect(second).not.toHaveAttribute("aria-current");
+    expect(second.closest("tr")).not.toHaveAttribute("data-state");
+  });
+
+  it("phone_permit_opens_as_its_own_page", async () => {
+    phone();
+    mockFetch(...siteRoutes());
+    const user = userEvent.setup();
+    renderApp("/sites/s1/permits");
+    // The list alone.
+    const link = await screen.findByRole("link", { name: "HOT-1" });
+    expect(screen.getByRole("heading", { level: 1, name: copy.permits.title })).toBeInTheDocument();
+    expect(screen.queryByText(copy.permits.pickPermit)).toBeNull();
+
+    // The permit as its own page: its title is the h1, no queue, a way back.
+    await user.click(link);
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Hot work in the level 2 plant room" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("table", { name: copy.permits.listLabel })).toBeNull();
+    expect(screen.queryByRole("heading", { level: 1, name: copy.permits.title })).toBeNull();
+    expect(await screen.findByRole("region", { name: "Waiting on" })).toBeInTheDocument();
+    const back = screen.getByRole("link", { name: copy.permits.back });
+    expect(back).toHaveAttribute("href", "/sites/s1/permits");
+    await user.click(back);
+    expect(await screen.findByRole("table", { name: copy.permits.listLabel })).toBeInTheDocument();
   });
 
   it("actions_come_only_from_allowed_transitions", async () => {
@@ -237,7 +330,7 @@ describe("permits", () => {
       ...siteRoutes(),
     );
     renderApp("/sites/s1/permits/HOT-1");
-    await screen.findByRole("heading", { level: 1, name: "Hot work in the level 2 plant room" });
+    await screen.findByRole("heading", { level: 2, name: "Hot work in the level 2 plant room" });
     expect(screen.queryByText(/Held by/)).toBeNull();
   });
 
@@ -246,10 +339,11 @@ describe("permits", () => {
     mockFetch(...siteRoutes());
     renderApp("/sites/s1/permits/HOT-1");
     expect(
-      await screen.findByRole("heading", { level: 1, name: "Hot work in the level 2 plant room" }),
+      await screen.findByRole("heading", { level: 2, name: "Hot work in the level 2 plant room" }),
     ).toBeInTheDocument();
-    // The permit's own tag (the breadcrumb names it too).
-    expect(within(screen.getByRole("main")).getByText("HOT-1")).toBeInTheDocument();
+    // The permit's own tag (the breadcrumb and the queue name it too).
+    const tag = screen.getByRole("heading", { level: 2, name: "Hot work in the level 2 plant room" }).closest("header");
+    expect(within(tag as HTMLElement).getByText("HOT-1")).toBeInTheDocument();
     expect(await screen.findByText("Held by Alice")).toBeInTheDocument();
     const steps = within(screen.getByRole("list", { name: "Progress" })).getAllByRole("listitem");
     expect(steps.map((li) => li.getAttribute("data-step-state"))).toEqual(["current", "todo", "todo", "todo"]);
@@ -370,7 +464,7 @@ describe("permits", () => {
     mockFetch(...siteRoutes());
     await openDetail();
     expect(await screen.findByText("Outside any mapped room")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 1, name: "Hot work, permit HOT-1" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "Hot work, permit HOT-1" })).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Right now in this room" })).toBeNull();
   });
 
@@ -382,8 +476,9 @@ describe("permits", () => {
     expect(await within(waiting).findByText("You, as requester")).toBeInTheDocument();
     const buttons = within(waiting).getAllByRole("button");
     expect(buttons.map((b) => b.textContent)).toEqual(["Approve", "Reject"]);
-    expect(buttons[0]).toHaveClass("button--primary", "button--block");
-    expect(buttons[1]).not.toHaveClass("button--primary");
+    // The primary action first, the others outlined.
+    expect(buttons[0]).toHaveAttribute("data-variant", "default");
+    expect(buttons[1]).not.toHaveAttribute("data-variant", "default");
   });
 
   it("waiting_on_nothing_has_no_buttons", async () => {
@@ -834,7 +929,9 @@ describe("permits", () => {
 
     // To the list: the permit stays cached, unobserved, and an event
     // invalidates it there.
-    fireEvent.click(screen.getByRole("link", { name: copy.permits.back }));
+    // (Beside the queue there is no back link: the breadcrumb leads to the list.)
+    const crumbs = screen.getByRole("navigation", { name: copy.shell.breadcrumb });
+    fireEvent.click(within(crumbs).getByRole("link", { name: copy.permits.title }));
     const link = await screen.findByRole("link", { name: "HOT-1" });
     stream.push(frame(42, "permit_transitioned"));
     await act(() => vi.advanceTimersByTimeAsync(2_000));
@@ -880,7 +977,7 @@ describe("permits", () => {
     expect(screen.getByRole("dialog")).toBe(dialog);
     expect(within(dialog).getByRole("checkbox", { name: "I have read this statement" })).toBeChecked();
     // The screen behind the modal dialog is still mounted.
-    expect(screen.getByRole("heading", { level: 1, name: /hot work/i, hidden: true })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: /hot work/i, hidden: true })).toBeInTheDocument();
 
     // Retry from the banner (behind the modal, so after closing it): the
     // banner goes once the site loads.

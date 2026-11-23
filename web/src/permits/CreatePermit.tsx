@@ -8,6 +8,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useId, useState, type FormEvent } from "react";
 import { Link } from "react-router";
 
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
+
 import { useAuth } from "../api/auth";
 import { api, apiPath, userMessage } from "../api/client";
 import type { EventBody, Recorded, Shape } from "../api/events";
@@ -19,7 +24,7 @@ import { copy, localName } from "../copy";
 import { Outcome, isRefusal } from "../outcome/Outcome";
 import { actorLabel } from "../people/ActorName";
 import { fromLocalInput, toLocalInput } from "./format";
-import { VolumePicker } from "./VolumePicker";
+import { FORM_SECTION, VolumePicker } from "./VolumePicker";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -118,68 +123,75 @@ export function CreatePermit({ site }: { site: string }) {
 
   const titleId = `${id}-title`;
   if (catalog.isSuccess && types.length === 0) {
-    return <p className="notice">{copy.create.noPermitTypes}</p>;
+    return <p className="text-sm">{copy.create.noPermitTypes}</p>;
   }
 
   return (
-    <form className="form create-permit" aria-labelledby={titleId} onSubmit={(e) => void submit(e)} noValidate>
-      <h2 id={titleId}>{copy.create.title}</h2>
-      <p className="muted small">{copy.create.intro}</p>
+    <form className="grid max-w-2xl gap-5" aria-labelledby={titleId} onSubmit={(e) => void submit(e)} noValidate>
+      <div className="grid gap-1">
+        <h2 id={titleId} className="text-lg leading-tight font-semibold tracking-tight">
+          {copy.create.title}
+        </h2>
+        <p className="text-sm text-muted-foreground">{copy.create.intro}</p>
+      </div>
 
-      <h3 className="form__section">{copy.create.sectionWork}</h3>
-      <label className="field">
-        <span>{copy.create.permitType}</span>
-        <select value={permitType?.id ?? ""} onChange={(e) => setTypeId(e.target.value)}>
-          {types.map((t) => (
-            <option key={t.id} value={t.id}>
-              {localName(t.id)} ({t.id})
-            </option>
-          ))}
-        </select>
-      </label>
+      <h3 className={FORM_SECTION}>{copy.create.sectionWork}</h3>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-2 sm:col-span-2">
+          <Label htmlFor={`${id}-type`}>{copy.create.permitType}</Label>
+          <NativeSelect id={`${id}-type`} value={permitType?.id ?? ""} onChange={(e) => setTypeId(e.target.value)}>
+            {types.map((t) => (
+              <option key={t.id} value={t.id}>
+                {localName(t.id)} ({t.id})
+              </option>
+            ))}
+          </NativeSelect>
+        </div>
 
-      <label className="field">
-        <span>{copy.create.permitId}</span>
-        <input
-          value={idShown}
-          autoComplete="off"
-          aria-describedby={`${id}-id-hint`}
-          onChange={(e) => setPermitId(e.target.value)}
-        />
-      </label>
-      <p id={`${id}-id-hint`} className="muted small field__hint">
-        {copy.create.permitIdHint}
-      </p>
+        <div className="grid content-start gap-2">
+          <Label htmlFor={`${id}-id`}>{copy.create.permitId}</Label>
+          <Input
+            id={`${id}-id`}
+            className="font-mono"
+            value={idShown}
+            autoComplete="off"
+            aria-describedby={`${id}-id-hint`}
+            onChange={(e) => setPermitId(e.target.value)}
+          />
+          <p id={`${id}-id-hint`} className="text-xs text-muted-foreground">
+            {copy.create.permitIdHint}
+          </p>
+        </div>
 
-      <label className="field">
-        <span>{copy.create.holder}</span>
-        <select value={holderShown} onChange={(e) => setHolder(e.target.value)}>
-          {holderShown === "" && <option value="">{copy.permits.chooseMember}</option>}
-          {(members.data ?? []).map((m) => (
-            <option key={m.actor} value={m.actor}>
-              {actorLabel(members.data, m.actor)}
-              {m.actor === actor ? ` ${copy.create.self}` : ""}
-            </option>
-          ))}
-          {actor !== null && members.data !== undefined && !members.data.some((m) => m.actor === actor) && (
-            <option value={actor}>
-              {copy.create.you}
-            </option>
-          )}
-        </select>
-      </label>
+        <div className="grid content-start gap-2">
+          <Label htmlFor={`${id}-holder`}>{copy.create.holder}</Label>
+          <NativeSelect id={`${id}-holder`} value={holderShown} onChange={(e) => setHolder(e.target.value)}>
+            {holderShown === "" && <option value="">{copy.permits.chooseMember}</option>}
+            {(members.data ?? []).map((m) => (
+              <option key={m.actor} value={m.actor}>
+                {actorLabel(members.data, m.actor)}
+                {m.actor === actor ? ` ${copy.create.self}` : ""}
+              </option>
+            ))}
+            {actor !== null && members.data !== undefined && !members.data.some((m) => m.actor === actor) && (
+              <option value={actor}>{copy.create.you}</option>
+            )}
+          </NativeSelect>
+        </div>
+      </div>
 
       <VolumePicker site={site} onChange={setVolume} />
 
-      <h3 className="form__section">{copy.create.sectionWhen}</h3>
-      <div className="create-permit__window">
-        <label className="field">
-          <span>{copy.create.start}</span>
-          <input type="datetime-local" value={start} onChange={(e) => setStart(e.target.value)} />
-        </label>
-        <label className="field">
-          <span>{copy.create.end}</span>
-          <input
+      <h3 className={FORM_SECTION}>{copy.create.sectionWhen}</h3>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid content-start gap-2">
+          <Label htmlFor={`${id}-start`}>{copy.create.start}</Label>
+          <Input id={`${id}-start`} type="datetime-local" value={start} onChange={(e) => setStart(e.target.value)} />
+        </div>
+        <div className="grid content-start gap-2">
+          <Label htmlFor={`${id}-end`}>{copy.create.end}</Label>
+          <Input
+            id={`${id}-end`}
             type="datetime-local"
             value={endShown}
             min={start}
@@ -187,20 +199,24 @@ export function CreatePermit({ site }: { site: string }) {
             aria-describedby={`${id}-end-hint`}
             onChange={(e) => setEnd(e.target.value)}
           />
-        </label>
+          {maxHours !== undefined && (
+            <p id={`${id}-end-hint`} className="text-xs text-muted-foreground">
+              {copy.create.maxDuration(maxHours)}
+            </p>
+          )}
+        </div>
       </div>
-      {maxHours !== undefined && (
-        <p id={`${id}-end-hint`} className="muted small field__hint">
-          {copy.create.maxDuration(maxHours)}
-        </p>
-      )}
 
       {errors.length > 0 && (
-        <div className="notice notice--error" role="alert">
-          <span className="notice__icon" aria-hidden="true">
+        // Input problems: weight and a bar, not a safety colour.
+        <div className="flex gap-3 rounded-lg border-l-4 border-foreground bg-muted px-4 py-3 text-sm" role="alert">
+          <span
+            className="grid size-5 shrink-0 place-items-center rounded-full bg-foreground text-xs font-bold text-background"
+            aria-hidden="true"
+          >
             !
           </span>
-          <ul className="create-permit__errors">
+          <ul className="grid list-disc gap-1 pl-4 font-medium">
             {errors.map((m) => (
               <li key={m}>{m}</li>
             ))}
@@ -209,19 +225,24 @@ export function CreatePermit({ site }: { site: string }) {
       )}
 
       <div>
-        <button type="submit" className="button button--primary" disabled={busy}>
+        <Button type="submit" disabled={busy}>
           {busy ? copy.create.submitting : copy.create.submit}
-        </button>
+        </Button>
       </div>
 
       {failure !== null && <ErrorNotice message={failure} onRetry={() => void submit()} />}
 
       {result !== null && (
-        <div aria-live="polite">
+        <div className="grid gap-2" aria-live="polite">
           <Outcome event={result.event} />
           {!isRefusal(result.event) && (
             <p>
-              <Link to={paths.permit(site, result.permit)}>{copy.create.openPermit(result.permit)}</Link>
+              <Link
+                to={paths.permit(site, result.permit)}
+                className="text-sm font-medium text-primary underline-offset-4 hover:underline"
+              >
+                {copy.create.openPermit(result.permit)}
+              </Link>
             </p>
           )}
         </div>

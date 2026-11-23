@@ -4,6 +4,12 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { cn } from "@/lib/utils";
+
 import type { Shape } from "../api/events";
 import { useModel, type SpaceView } from "../api/queries";
 import { copy } from "../copy";
@@ -12,6 +18,10 @@ type Mode = "space" | "box";
 const AXES = ["x", "y", "z"] as const;
 type Axis = (typeof AXES)[number];
 type BoxFields = Record<`${"min" | "max"}${Axis}`, string>;
+
+/** A form section title (also the volume legend): small caps over a hairline. */
+export const FORM_SECTION =
+  "border-b pb-1.5 text-xs font-semibold tracking-[0.08em] text-muted-foreground uppercase";
 
 const EMPTY_BOX: BoxFields = { minx: "", miny: "", minz: "", maxx: "", maxy: "", maxz: "" };
 
@@ -93,39 +103,37 @@ export function VolumePicker({
   const boxInvalid = mode === "box" && boxTouched && boxOf(box) === null;
 
   return (
-    <fieldset className="volume-picker">
-      <legend>{copy.volume.legend}</legend>
-      <div className="volume-picker__modes">
-        <label className="radio">
-          <input
-            type="radio"
-            name={`${id}-mode`}
-            checked={mode === "space"}
-            onChange={() => {
-              setMode("space");
-              emit("space", space, box);
-            }}
-          />
-          {copy.volume.fromSpace}
-        </label>
-        <label className="radio">
-          <input
-            type="radio"
-            name={`${id}-mode`}
-            checked={mode === "box"}
-            onChange={() => {
-              setMode("box");
-              emit("box", space, box);
-            }}
-          />
-          {copy.volume.numericBox}
-        </label>
-      </div>
+    <fieldset className="grid min-w-0 gap-4">
+      <legend className={cn(FORM_SECTION, "mb-4 w-full")}>{copy.volume.legend}</legend>
+      <RadioGroup
+        name={`${id}-mode`}
+        value={mode}
+        className="flex flex-wrap gap-x-6 gap-y-2"
+        onValueChange={(value) => {
+          const next: Mode = value === "box" ? "box" : "space";
+          setMode(next);
+          emit(next, space, box);
+        }}
+      >
+        <div className="flex items-center gap-2">
+          <RadioGroupItem id={`${id}-space-mode`} value="space" />
+          <Label htmlFor={`${id}-space-mode`} className="font-normal">
+            {copy.volume.fromSpace}
+          </Label>
+        </div>
+        <div className="flex items-center gap-2">
+          <RadioGroupItem id={`${id}-box-mode`} value="box" />
+          <Label htmlFor={`${id}-box-mode`} className="font-normal">
+            {copy.volume.numericBox}
+          </Label>
+        </div>
+      </RadioGroup>
 
       {mode === "space" && (
-        <label className="field">
-          <span>{copy.volume.space}</span>
-          <select
+        <div className="grid gap-2">
+          <Label htmlFor={`${id}-space`}>{copy.volume.space}</Label>
+          <NativeSelect
+            id={`${id}-space`}
             value={space}
             onChange={(e) => {
               setSpace(e.target.value);
@@ -138,23 +146,27 @@ export function VolumePicker({
                 {s.name}
               </option>
             ))}
-          </select>
-        </label>
+          </NativeSelect>
+        </div>
       )}
 
       {mode === "box" && (
         <>
-          <div className="volume-picker__box">
+          <div className="grid grid-cols-3 gap-3">
             {(["min", "max"] as const).flatMap((end) =>
               AXES.map((axis) => {
                 const key = `${end}${axis}` as const;
                 return (
-                  <label key={key} className="field">
-                    <span>{end === "min" ? copy.volume.min(axis) : copy.volume.max(axis)}</span>
-                    <input
+                  <div key={key} className="grid gap-2">
+                    <Label htmlFor={`${id}-${key}`}>
+                      {end === "min" ? copy.volume.min(axis) : copy.volume.max(axis)}
+                    </Label>
+                    <Input
+                      id={`${id}-${key}`}
                       type="number"
                       inputMode="decimal"
                       step="any"
+                      className="tabular-nums"
                       value={box[key]}
                       aria-invalid={boxInvalid || undefined}
                       aria-describedby={`${id}-box-hint`}
@@ -164,12 +176,20 @@ export function VolumePicker({
                         emit("box", space, next);
                       }}
                     />
-                  </label>
+                  </div>
                 );
               }),
             )}
           </div>
-          <p id={`${id}-box-hint`} className={boxInvalid ? "small field__error" : "muted small"}>
+          <p
+            id={`${id}-box-hint`}
+            className={
+              boxInvalid
+                ? // An input problem: weight and a bar, not a safety colour.
+                  "border-l-4 border-foreground pl-2 text-sm font-semibold"
+                : "text-xs text-muted-foreground"
+            }
+          >
             {boxInvalid ? copy.volume.boxInvalid : copy.volume.boxHint}
           </p>
         </>

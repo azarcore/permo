@@ -1,20 +1,24 @@
-// The site's permits, live (the stream invalidates the list), as rows: id
-// block, title, state with its side mark, and window; the open ones first.
-// Filtered by open / closed. The form for a new permit opens here.
+// The permit queue: the site's permits, live (the stream invalidates the
+// list), as table rows (id, title, window, state), the open ones first.
+// Open / Closed / All tabs (kept in `?show=`). The selected permit's row is
+// highlighted and marked as the current page.
 
-import { useState } from "react";
-import { Link, useParams, useSearchParams } from "react-router";
+import { Link, useLocation, useSearchParams } from "react-router";
+
+import { Badge } from "@/components/ui/badge";
+import { Card } from "@/components/ui/card";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { cn } from "@/lib/utils";
 
 import { userMessage } from "../api/client";
-import { useCatalog, useModel, usePermits } from "../api/queries";
+import { usePermits, type PermitView } from "../api/queries";
 import { ErrorNotice } from "../app/ErrorNotice";
 import { paths } from "../app/paths";
-import { roomsOverlapping } from "../map/plan";
-import { copy, localName, stateName } from "../copy";
-import { CreatePermit } from "./CreatePermit";
+import { copy, stateName } from "../copy";
 import { whenShort } from "./format";
-import { ENDED_STATES, lifecycle, permitTitle } from "./lifecycle";
-
+import { ENDED_STATES, lifecycle } from "./lifecycle";
+import { usePermitTitle } from "./usePermitTitle";
 
 type Group = "open" | "closed" | "all";
 const GROUPS: readonly Group[] = ["open", "closed", "all"];
@@ -23,16 +27,28 @@ function groupOf(value: string | null): Group {
   return GROUPS.find((g) => g === value) ?? "open";
 }
 
-export function PermitList() {
-  const { site = "" } = useParams();
-  const [params, setParams] = useSearchParams();
-  const permits = usePermits(site);
-  const [creating, setCreating] = useState(false);
-  const group = groupOf(params.get("show"));
+function windowText(p: PermitView): string {
+  const end = p.window.end;
+  return end == null
+    ? copy.permits.windowFrom(whenShort(p.window.start))
+    : copy.permits.windowText(whenShort(p.window.start), whenShort(end));
+}
 
-  const catalog = useCatalog(site);
-  const model = useModel(site);
-  const spaces = model.data?.spaces ?? [];
+export function PermitList({
+  site,
+  selected,
+  className,
+}: {
+  site: string;
+  /** The permit open beside the list, if any. */
+  selected?: string;
+  className?: string;
+}) {
+  const [params, setParams] = useSearchParams();
+  const { search } = useLocation();
+  const permits = usePermits(site);
+  const title = usePermitTitle(site);
+  const group = groupOf(params.get("show"));
 
   const shown = (permits.data ?? [])
     .filter((p) => (group === "all" ? true : (group === "closed") === ENDED_STATES.has(p.state)))
@@ -41,88 +57,101 @@ export function PermitList() {
     .sort((a, b) => Number(ENDED_STATES.has(a.p.state)) - Number(ENDED_STATES.has(b.p.state)) || a.i - b.i)
     .map(({ p }) => p);
 
-  return (
-    <section className="screen permits" aria-labelledby="permits-title">
-      <header className="permits__header">
-        <div>
-          <h1 id="permits-title">{copy.permits.title}</h1>
-          <p className="muted">{copy.permits.intro}</p>
-        </div>
-        <button
-          type="button"
-          className="button button--primary"
-          aria-expanded={creating}
-          onClick={() => setCreating((c) => !c)}
-        >
-          {creating ? copy.permits.hideNew : copy.permits.newPermit}
-        </button>
-      </header>
+  const setGroup = (value: string) =>
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (value === "open") next.delete("show");
+        else next.set("show", value);
+        return next;
+      },
+      { replace: true },
+    );
 
-      {creating && (
-        <div className="permit__section">
-          <CreatePermit site={site} />
-        </div>
-      )}
-
-      <fieldset className="permits__filter">
-        <legend>{copy.permits.show}</legend>
-        {GROUPS.map((g) => (
-          <label key={g} className="radio">
-            <input
-              type="radio"
-              name="permit-group"
-              checked={group === g}
-              onChange={() =>
-                setParams(
-                  (prev) => {
-                    const next = new URLSearchParams(prev);
-                    if (g === "open") next.delete("show");
-                    else next.set("show", g);
-                    return next;
-                  },
-                  { replace: true },
-                )
-              }
-            />
-            {copy.permits[g]}
-          </label>
-        ))}
-      </fieldset>
-
-      {permits.isPending && <p className="muted">{copy.permits.loading}</p>}
+  const body = (
+    <>
+      {permits.isPending && <p className="px-4 py-8 text-center text-sm text-muted-foreground">{copy.permits.loading}</p>}
       {permits.isError && (
-        <ErrorNotice message={userMessage(permits.error)} onRetry={() => void permits.refetch()} />
+        <div className="p-3">
+          <ErrorNotice message={userMessage(permits.error)} onRetry={() => void permits.refetch()} />
+        </div>
       )}
       {permits.data !== undefined &&
         (shown.length === 0 ? (
-          <p className="muted">{copy.permits.none}</p>
+          <p className="px-4 py-8 text-center text-sm text-muted-foreground">{copy.permits.none}</p>
         ) : (
-          <ul className="plist" aria-label={copy.permits.listLabel}>
-            {shown.map((p) => {
-              const { mark } = lifecycle(p.state);
-              const workTypeName =
-                catalog.data?.work_types.find((w) => w.id === p.work_type)?.name ?? localName(p.work_type);
-              const title = permitTitle(workTypeName, roomsOverlapping(p.volume, spaces), p.id);
-              const end = p.window.end;
-              return (
-                <li key={p.id} className="plist__row">
-                  <Link className="plist__id mono" to={paths.permit(site, p.id)}>
-                    {p.id}
-                  </Link>
-                  <span className="plist__title">{title}</span>
-                  <span className={`plist__state${mark === null ? "" : " plist__state--marked"}`}>
-                    {stateName(p.state)}
-                  </span>
-                  <span className="plist__window muted small">
-                    {end == null
-                      ? copy.permits.windowFrom(whenShort(p.window.start))
-                      : copy.permits.windowText(whenShort(p.window.start), whenShort(end))}
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
+          <Table aria-label={copy.permits.listLabel}>
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead className="h-9 pl-4 text-xs text-muted-foreground">{copy.permits.colId}</TableHead>
+                <TableHead className="h-9 pr-4 text-right text-xs text-muted-foreground">
+                  {copy.permits.colState}
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {shown.map((p) => {
+                const { mark } = lifecycle(p.state);
+                const isSelected = p.id === selected;
+                return (
+                  <TableRow
+                    key={p.id}
+                    data-state={isSelected ? "selected" : undefined}
+                    // The id link stretches over the whole row.
+                    className="relative data-[state=selected]:bg-accent data-[state=selected]:shadow-[inset_3px_0_0_var(--primary)]"
+                  >
+                    <TableCell className="py-3 pl-4 align-top whitespace-normal">
+                      <div className="grid justify-items-start gap-1">
+                        <Badge asChild variant="outline" className="bg-background font-mono font-semibold">
+                          <Link
+                            to={{ pathname: paths.permit(site, p.id), search }}
+                            aria-current={isSelected ? "page" : undefined}
+                            className="after:absolute after:inset-0"
+                          >
+                            {p.id}
+                          </Link>
+                        </Badge>
+                        <span className="text-sm leading-snug font-medium">{title(p)}</span>
+                        <span className="text-xs text-muted-foreground">{windowText(p)}</span>
+                      </div>
+                    </TableCell>
+                    <TableCell className="py-3 pr-4 text-right align-top whitespace-normal">
+                      <Badge
+                        variant={mark === null ? "secondary" : "outline"}
+                        // A side state (blocked, suspended, ...) is a dashed mark, not a colour.
+                        className={cn("whitespace-normal", mark !== null && "border-dashed border-muted-foreground/60")}
+                      >
+                        {stateName(p.state)}
+                      </Badge>
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
         ))}
-    </section>
+    </>
+  );
+
+  return (
+    <Card className={cn("min-w-0 gap-0 overflow-hidden rounded-xl py-0 shadow-xs", className)}>
+      <Tabs value={group} onValueChange={setGroup} className="gap-0">
+        <div className="border-b p-3">
+          <TabsList aria-label={copy.permits.show} className="w-full">
+            {GROUPS.map((g) => (
+              <TabsTrigger key={g} value={g}>
+                {copy.permits[g]}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </div>
+        {/* Only the active tab's panel is rendered. */}
+        {GROUPS.map((g) => (
+          <TabsContent key={g} value={g}>
+            {body}
+          </TabsContent>
+        ))}
+      </Tabs>
+    </Card>
   );
 }

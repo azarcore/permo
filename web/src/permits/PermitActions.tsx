@@ -8,6 +8,11 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useId, useState, type FormEvent } from "react";
 
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Textarea } from "@/components/ui/textarea";
+
 import { api, apiPath } from "../api/client";
 import type { EventBody, Recorded, Transition } from "../api/events";
 import { keys } from "../api/keys";
@@ -17,6 +22,7 @@ import type { ExplainContext } from "../outcome/explain";
 import { Outcome } from "../outcome/Outcome";
 import { actorLabel } from "../people/ActorName";
 import { useSignedAction, type Signature } from "../sign/useSignedAction";
+import { usePermitHeading } from "./section";
 
 /** A transition that needs more input before it can be signed. */
 type Asking = { kind: "suspend" } | { kind: "handover" };
@@ -143,6 +149,7 @@ export function PermitActions({
 
   const headingId = `${formId}-title`;
   const errorId = `${formId}-error`;
+  const fieldId = `${formId}-field`;
   const none = permit.allowed_transitions.length === 0 && permit.can_confirm.length === 0;
 
   // Nothing open and nothing to show: the "Waiting on" panel says so. The
@@ -150,68 +157,77 @@ export function PermitActions({
   // update that removes the last action does not reset an open signing.
   const empty = none && asking === null && last === null;
 
-  // The first button is the primary action, as a block button.
-  const firstClass = (i: number) => (i === 0 ? "button button--primary button--block" : "button");
+  const H = usePermitHeading(2);
+  const H2 = usePermitHeading(3);
+  // The first button is the primary action; every action is full width.
+  const variant = (i: number) => (i === 0 ? "default" : "outline");
   return (
     <>
       {!empty && (
-        <section className="permit-actions" aria-labelledby={headingId}>
-          <h2 id={headingId} className="visually-hidden">
+        <section className="grid gap-3" aria-labelledby={headingId}>
+          <H id={headingId} className="sr-only">
             {copy.permits.actions}
-          </h2>
+          </H>
           {!none && (
             <>
-              <div className="permit-actions__buttons">
+              <div className="grid gap-2">
                 {permit.allowed_transitions.map((name, i) => (
-                  <button
+                  <Button
                     key={name}
                     type="button"
-                    className={firstClass(i)}
+                    variant={variant(i)}
+                    className="w-full"
                     aria-expanded={name === "suspend" || name === "handover" ? asking?.kind === name : undefined}
                     disabled={stale}
                     onClick={() => start(name)}
                   >
                     {transitionButton(name)}
-                  </button>
+                  </Button>
                 ))}
                 {permit.can_confirm.map((kind, i) => (
-                  <button
+                  <Button
                     key={`confirm-${kind}`}
                     type="button"
-                    className={firstClass(permit.allowed_transitions.length + i)}
+                    variant={variant(permit.allowed_transitions.length + i)}
+                    className="w-full"
                     disabled={stale}
-                    onClick={() => void confirmControl(kind)}>
+                    onClick={() => void confirmControl(kind)}
+                  >
                     {copy.permits.confirmControl(kind)}
-                  </button>
+                  </Button>
                 ))}
               </div>
               {/* Stale: the "Waiting on" line carries the not-current note. */}
-              {!stale && <p className="muted small">{copy.permits.actionsHint}</p>}
+              {!stale && <p className="text-xs text-muted-foreground">{copy.permits.actionsHint}</p>}
             </>
           )}
 
           {asking !== null && (
-            <form className="form permit-actions__ask" onSubmit={submitAsked} noValidate>
+            <form className="grid gap-3 rounded-lg border bg-muted/40 p-3" onSubmit={submitAsked} noValidate>
               {asking.kind === "suspend" ? (
-                <label className="field">
-                  <span>{copy.permits.suspendReason}</span>
-                  <textarea
+                <div className="grid gap-2">
+                  <Label htmlFor={fieldId}>{copy.permits.suspendReason}</Label>
+                  <Textarea
+                    id={fieldId}
                     value={reason}
                     rows={3}
                     autoFocus
+                    className="bg-background"
                     aria-invalid={error !== null || undefined}
                     aria-describedby={error !== null ? errorId : undefined}
                     onChange={(e) => setReason(e.target.value)}
                   />
-                </label>
+                </div>
               ) : handoverTargets.length === 0 ? (
-                <p className="notice">{copy.permits.noOtherMembers}</p>
+                <p className="text-sm">{copy.permits.noOtherMembers}</p>
               ) : (
-                <label className="field">
-                  <span>{copy.permits.handoverTo}</span>
-                  <select
+                <div className="grid gap-2">
+                  <Label htmlFor={fieldId}>{copy.permits.handoverTo}</Label>
+                  <NativeSelect
+                    id={fieldId}
                     value={to}
                     autoFocus
+                    className="bg-background"
                     aria-invalid={error !== null || undefined}
                     aria-describedby={error !== null ? errorId : undefined}
                     onChange={(e) => setTo(e.target.value)}
@@ -222,30 +238,31 @@ export function PermitActions({
                         {actorLabel(members, m.actor)}
                       </option>
                     ))}
-                  </select>
-                </label>
+                  </NativeSelect>
+                </div>
               )}
               {error !== null && (
-                <p id={errorId} className="small field__error" role="alert">
+                // An input problem: weight and a bar, not a safety colour.
+                <p id={errorId} className="border-l-4 border-foreground pl-2 text-sm font-semibold" role="alert">
                   {error}
                 </p>
               )}
-              <div className="permit-actions__buttons">
+              <div className="flex flex-wrap gap-2">
                 {!(asking.kind === "handover" && handoverTargets.length === 0) && (
-                  <button type="submit" className="button button--primary" disabled={stale}>
+                  <Button type="submit" disabled={stale}>
                     {copy.permits.continueToSign}
-                  </button>
+                  </Button>
                 )}
-                <button type="button" className="button button--quiet" onClick={stopAsking}>
+                <Button type="button" variant="ghost" onClick={stopAsking}>
                   {copy.permits.cancel}
-                </button>
+                </Button>
               </div>
             </form>
           )}
 
           {last !== null && (
-            <div className="permit-actions__last" aria-live="polite">
-              <h3 className="visually-hidden">{copy.permits.lastOutcome}</h3>
+            <div aria-live="polite">
+              <H2 className="sr-only">{copy.permits.lastOutcome}</H2>
               <Outcome event={last.event} context={last.context} />
             </div>
           )}

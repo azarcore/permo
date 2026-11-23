@@ -11,6 +11,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+
 import { api, apiPath, userMessage } from "../api/client";
 import type { EventBody } from "../api/events";
 import { keys } from "../api/keys";
@@ -21,6 +24,7 @@ import { explain } from "../outcome/explain";
 import { outcomeOf } from "../outcome/Outcome";
 import { ActorName } from "../people/ActorName";
 import { whenShort } from "./format";
+import { SectionCard } from "./section";
 
 /** One row of `GET /events`. */
 interface EventRow {
@@ -140,10 +144,9 @@ export function History({ site, permit }: { site: string; permit: string }) {
   const loading = !siteQuery.isError && (siteQuery.isPending || history.isPending);
 
   return (
-    <section className="permit__section" aria-labelledby={headingId}>
-      <h2 id={headingId}>{copy.permits.history}</h2>
-      <p className="muted small">{copy.permits.historyNote}</p>
-      {loading && <p className="muted">{copy.permits.historyLoading}</p>}
+    <SectionCard title={copy.permits.history} id={headingId}>
+      <p className="-mt-1 text-xs text-muted-foreground">{copy.permits.historyNote}</p>
+      {loading && <p className="text-sm text-muted-foreground">{copy.permits.historyLoading}</p>}
       {siteQuery.isError && (
         <ErrorNotice message={userMessage(siteQuery.error)} onRetry={() => void siteQuery.refetch()} />
       )}
@@ -151,21 +154,31 @@ export function History({ site, permit }: { site: string; permit: string }) {
         <ErrorNotice message={userMessage(history.error)} onRetry={() => void history.refetch()} />
       )}
       {data !== undefined && rows.length === 0 && !history.isFetching && (
-        <p className="muted">{partial ? copy.permits.historyEmptyRecent : copy.permits.historyEmpty}</p>
+        <p className="text-sm text-muted-foreground">
+          {partial ? copy.permits.historyEmptyRecent : copy.permits.historyEmpty}
+        </p>
       )}
       {rows.length > 0 && (
-        <ol className="history">
-          {[...rows].reverse().map((row) => {
+        // A timeline, newest first: a dot per event on one line.
+        <ol className="ml-1.5 grid border-l pl-5">
+          {[...rows].reverse().map((row, i) => {
             const e = row.event;
             const own = "permit" in e && e.permit === permit;
             const by = "by" in e ? e.by : undefined;
             const outcome = own ? explain(outcomeOf(e)).title : undefined;
             return (
-              <li key={row.seq} className="history__item">
-                <p className="history__what">
+              <li key={row.seq} className="relative grid gap-0.5 py-2">
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "absolute top-3.5 -left-[calc(1.5625rem+0.5px)] size-2.5 rounded-full border-2",
+                    i === 0 ? "border-primary bg-primary" : "border-muted-foreground/60 bg-card",
+                  )}
+                />
+                <p className="history__what text-sm font-medium">
                   <What e={e} permit={permit} />
                 </p>
-                <p className="muted small">
+                <p className="text-xs text-muted-foreground">
                   <time dateTime={row.recorded_at}>{whenShort(row.recorded_at)}</time>
                   {by !== undefined && own && (
                     <>
@@ -181,17 +194,17 @@ export function History({ site, permit }: { site: string; permit: string }) {
         </ol>
       )}
       {partial && (
-        <div className="history__older">
-          {rows.length > 0 && <p className="muted small">{copy.permits.historyRecentNote}</p>}
+        <div className="grid justify-items-start gap-2">
+          {rows.length > 0 && <p className="text-xs text-muted-foreground">{copy.permits.historyRecentNote}</p>}
           {older.error !== null && (
             <ErrorNotice message={userMessage(older.error)} onRetry={() => void showOlder()} />
           )}
-          <button type="button" className="button" disabled={older.loading} onClick={() => void showOlder()}>
+          <Button variant="outline" size="sm" disabled={older.loading} onClick={() => void showOlder()}>
             {older.loading ? copy.permits.loadingOlder : copy.permits.showOlder}
-          </button>
+          </Button>
         </div>
       )}
-    </section>
+    </SectionCard>
   );
 }
 
@@ -213,7 +226,7 @@ function What({ e, permit }: { e: EventBody; permit: string }) {
             </>
           )}
           {e.transition.name === "suspend" && (
-            <span className="muted">
+            <span className="text-muted-foreground">
               {" "}
               {copy.history.reason} {e.transition.reason}
             </span>

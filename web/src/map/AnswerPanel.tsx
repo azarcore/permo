@@ -24,10 +24,10 @@ import { shownVerdict, type VerdictShown } from "../verdict/Verdict";
 
 const PERMIT_REF = "permit:";
 
-const ICONS: Record<VerdictShown, string> = { green: "✓", conditional: "!", red: "✕", unknown: "?" };
+export const VERDICT_GLYPH: Record<VerdictShown, string> = { green: "✓", conditional: "!", red: "✕", unknown: "?" };
 
 /** The verdict line: the verdict's tint with a bar in its colour. */
-const LINE: Record<VerdictShown, string> = {
+export const VERDICT_LINE: Record<VerdictShown, string> = {
   green: "border-verdict-ok bg-verdict-ok-bg",
   conditional: "border-verdict-ctl bg-verdict-ctl-bg",
   red: "border-verdict-no bg-verdict-no-bg",
@@ -35,7 +35,7 @@ const LINE: Record<VerdictShown, string> = {
   unknown: "border-dotted border-verdict-unk bg-verdict-unk-bg outline-2 -outline-offset-2 outline-verdict-unk outline-dotted",
 };
 
-const ICON: Record<VerdictShown, string> = {
+export const VERDICT_ICON: Record<VerdictShown, string> = {
   green: "bg-verdict-ok text-white",
   conditional: "bg-verdict-ctl text-white",
   red: "bg-verdict-no text-white",
@@ -136,7 +136,7 @@ export function AnswerPanel({
           className={cn(
             `answer__verdict answer__verdict--${shown}`,
             "m-0 flex items-center gap-3 rounded-lg border-0 border-l-[6px] px-4 py-3 text-xl leading-tight font-semibold text-foreground",
-            LINE[shown],
+            VERDICT_LINE[shown],
           )}
           aria-live="polite"
           aria-atomic="true"
@@ -144,11 +144,11 @@ export function AnswerPanel({
           <span
             className={cn(
               "answer__icon grid size-8 shrink-0 place-items-center rounded-full text-base leading-none font-bold",
-              ICON[shown],
+              VERDICT_ICON[shown],
             )}
             aria-hidden="true"
           >
-            {ICONS[shown]}
+            {VERDICT_GLYPH[shown]}
           </span>
           <span className="answer__word">{word}</span>
         </p>

@@ -43,10 +43,11 @@ describe("phraseReasons", () => {
       "Hot work near gas-line work (GAS-1) needs controls.",
     );
   });
+  it("area_closed_phrase_with_prefix", () => {
+    expect(line([r("area-closed", ["area:EVAC-1"])]).text).toBe("This area is closed: Evacuation route.");
+  });
   it("area_closed_phrase", () => {
-    expect(line([r("area-closed", ["area:EVAC-1"])]).text).toBe(
-      "This area is closed: Evacuation route.",
-    );
+    expect(line([r("area-closed", ["EVAC-1"])]).text).toBe("This area is closed: Evacuation route.");
     expect(line([r("area-closed", ["area:X-2"])]).text).toBe("This area is closed: X-2.");
   });
   it("control_missing_phrase", () => {

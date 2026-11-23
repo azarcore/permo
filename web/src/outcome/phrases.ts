@@ -31,6 +31,12 @@ function relatedId(reason: Reason, kind: string): string | undefined {
   return hit === undefined ? undefined : hit.slice(prefix.length);
 }
 
+/** The area a related id names: bare or `area:`-prefixed, preferring one in `ctx.areas`. */
+function areaIdOf(reason: Reason, ctx: PhraseContext): string | undefined {
+  const ids = reason.related.map((r) => (r.startsWith("area:") ? r.slice("area:".length) : r));
+  return ids.find((id) => ctx.areas.has(id)) ?? ids.find((_, i) => reason.related[i]?.startsWith("area:")) ?? ids[0];
+}
+
 function workTypeOf(permitId: string, ctx: PhraseContext): string | undefined {
   const wt = ctx.permits.get(permitId)?.work_type;
   return wt === undefined ? undefined : (ctx.workTypes.get(wt) ?? localName(wt));
@@ -68,7 +74,7 @@ function single(reason: Reason, ctx: PhraseContext): ReasonLine {
     return { text, reasons: [reason], ...(permitId === undefined ? {} : { permit: permitId }) };
   }
   if (code === "area-closed") {
-    const areaId = relatedId(reason, "area");
+    const areaId = areaIdOf(reason, ctx);
     if (areaId === undefined) return { text: reason.message, reasons: [reason] };
     return { text: c.areaClosed(ctx.areas.get(areaId)?.label || areaId), reasons: [reason] };
   }

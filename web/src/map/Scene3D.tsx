@@ -373,7 +373,7 @@ export default function Scene3D({
       <ul className="scene__legend small">
         {LEGEND.map(({ verdict, pattern }) => (
           <li key={verdict}>
-            <span className={`swatch swatch--${verdict}`} aria-hidden="true" />
+            <span className={`swatch verdict-swatch swatch--${verdict}`} aria-hidden="true" />
             {verdictLabel(verdict)}
             {pattern !== undefined && <span className="muted"> ({pattern})</span>}
           </li>

@@ -1,38 +1,59 @@
 /*
- * Permo theme. Calm, industrial, high contrast.
- * Safety colours (--verdict-*, --emergency) are reserved for verdicts and the
- * emergency override; nothing else may use red, amber or green. Every verdict
- * is also shown with a label or icon (colour is never the only signal).
- * Text/background pairs below meet WCAG 2.1 AA (4.5:1 body, 3:1 large/UI).
+ * Permo theme: plan sheets. Calm, industrial, high contrast, light only.
+ * Safety colours (--ok, --ctl, --no and their -bg pairs, plus --emergency)
+ * are reserved for verdicts and the emergency override; indigo (--act) is the
+ * action colour and nothing else may be red, amber or green. Every verdict is
+ * also shown with a label or icon (colour is never the only signal).
+ * theme.test.ts enforces where the safety colours may be used.
  */
 
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
 
-  /* Neutral palette (cool steel greys). */
-  --bg: #f4f5f7;
-  --surface: #ffffff;
-  --surface-2: #e9ecf0;
-  --border: #c4cad3;
-  --border-strong: #5b6573;
-  --text: #16191d;
-  --text-muted: #4a525d;
-  --accent: #2b5d8a;
-  --accent-text: #ffffff;
-  --focus: #1f4e79;
+  /* Plan-sheet tokens. */
+  --paper: #f2f4f5;
+  --sheet: #ffffff;
+  --ink: #18202b;
+  --ink-2: #4a5563;
+  --line: #c9d1d8;
+  --draw: #7e8c99;
+  --act: #3340a8;
+  --act-ink: #ffffff;
+  --ok: #1e7a4c;
+  --ok-bg: #e3f2ea;
+  --ctl: #a35f00;
+  --ctl-bg: #fbefd9;
+  --no: #b0281f;
+  --no-bg: #fbe5e2;
+  --unk: #7d8790;
+  --unk-bg: #eceef0;
+  --r-s: 4px;
+  --r-m: 10px;
+
+  /* Older names the existing screens use, defined from the tokens above. */
+  --bg: var(--paper);
+  --surface: var(--sheet);
+  --surface-2: var(--unk-bg);
+  --border: var(--line);
+  --border-strong: var(--draw);
+  --text: var(--ink);
+  --text-muted: var(--ink-2);
+  --accent: var(--act);
+  --accent-text: var(--act-ink);
+  --focus: var(--act);
 
   /* Verdicts: fill colour plus the text colour to put on it. */
-  --verdict-green: #1e7b34;
-  --verdict-amber: #a1520a;
-  --verdict-red: #b42318;
-  --verdict-unknown: #646b75;
+  --verdict-green: var(--ok);
+  --verdict-amber: var(--ctl);
+  --verdict-red: var(--no);
+  --verdict-unknown: var(--unk);
   --on-verdict: #ffffff;
 
   /* Emergency override: only for that state. */
   --emergency: #8f1d3f;
   --on-emergency: #ffffff;
 
-  --radius: 6px;
+  --radius: var(--r-s);
   --space-1: 0.25rem;
   --space-2: 0.5rem;
   --space-3: 0.75rem;
@@ -41,32 +62,8 @@
   --space-8: 2rem;
   --tap: 44px;
 
-  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font: "Archivo Variable", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #121417;
-    --surface: #1b1e23;
-    --surface-2: #262a31;
-    --border: #3a404a;
-    --border-strong: #8a93a0;
-    --text: #e8eaed;
-    --text-muted: #a9b0ba;
-    --accent: #7fb0de;
-    --accent-text: #0d1117;
-    --focus: #a8cbef;
-
-    --verdict-green: #4cc06a;
-    --verdict-amber: #f0b03c;
-    --verdict-red: #ff7a6e;
-    --verdict-unknown: #9aa1ab;
-    --on-verdict: #0d1117;
-
-    --emergency: #ff8fb1;
-    --on-emergency: #0d1117;
-  }
 }
 
 *,
@@ -83,6 +80,11 @@ body {
   font-family: var(--font);
   font-size: 100%;
   line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+
+.narrow {
+  font-stretch: 75%;
 }
 
 h1 {
@@ -96,7 +98,7 @@ a {
 }
 
 :focus-visible {
-  outline: 3px solid var(--focus);
+  outline: 3px solid var(--act);
   outline-offset: 2px;
 }
 
@@ -128,7 +130,7 @@ a {
   top: -3rem;
   padding: var(--space-2) var(--space-3);
   background: var(--surface);
-  border: 2px solid var(--focus);
+  border: 2px solid var(--act);
   border-radius: var(--radius);
   z-index: 10;
 }
@@ -150,29 +152,29 @@ a {
   justify-content: center;
   min-height: var(--tap);
   padding: 0 var(--space-4);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
-  background: var(--surface);
-  color: var(--text);
+  border: 1.5px solid var(--act);
+  border-radius: var(--r-s);
+  background: var(--sheet);
+  color: var(--act);
   font: inherit;
   font-weight: 600;
   cursor: pointer;
 }
 .button:hover {
-  background: var(--surface-2);
+  background: var(--unk-bg);
 }
 .button:disabled {
   cursor: progress;
   opacity: 0.7;
 }
 .button--primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-text);
+  background: var(--act);
+  border-color: var(--act);
+  color: var(--act-ink);
 }
 .button--primary:hover {
-  background: var(--accent);
-  filter: brightness(1.1);
+  background: var(--act);
+  filter: brightness(1.15);
 }
 .button--quiet {
   border-color: transparent;
@@ -566,20 +568,20 @@ a {
   border-radius: 3px;
   background: color-mix(in srgb, var(--swatch) 35%, transparent);
 }
-.swatch--green {
+.verdict-swatch.swatch--green {
   --swatch: var(--verdict-green);
 }
-.swatch--conditional {
+.verdict-swatch.swatch--conditional {
   --swatch: var(--verdict-amber);
   background: repeating-linear-gradient(-45deg, var(--swatch) 0 3px, transparent 3px 7px);
 }
-.swatch--red {
+.verdict-swatch.swatch--red {
   --swatch: var(--verdict-red);
   background:
     repeating-linear-gradient(-45deg, var(--swatch) 0 2px, transparent 2px 6px),
     repeating-linear-gradient(45deg, var(--swatch) 0 2px, transparent 2px 6px);
 }
-.swatch--unknown {
+.verdict-swatch.swatch--unknown {
   --swatch: var(--verdict-unknown);
   border-style: dashed;
   background: radial-gradient(circle, var(--swatch) 1.5px, transparent 2px) 0 0 / 5px 5px;
@@ -1051,13 +1053,13 @@ a {
   font-weight: 600;
   margin: var(--space-2) 0 var(--space-4);
 }
-.countdown p {
+.override-countdown p {
   margin: var(--space-2) 0 0;
 }
-.countdown p:empty {
+.override-countdown p:empty {
   display: none;
 }
-.countdown__left {
+.override-countdown__left {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
@@ -1067,7 +1069,7 @@ a {
   color: var(--emergency);
   font-variant-numeric: tabular-nums;
 }
-.countdown__icon {
+.override-countdown__icon {
   display: inline-grid;
   place-items: center;
   align-self: center;
@@ -1078,8 +1080,8 @@ a {
   color: var(--on-emergency);
   font-size: 0.9rem;
 }
-.countdown__ended,
-.countdown__stale {
+.override-countdown__ended,
+.override-countdown__stale {
   font-weight: 600;
 }
 .emergency-badge {

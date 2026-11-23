@@ -43,11 +43,11 @@ export function Countdown({
   }, [running]);
 
   return (
-    <div className="countdown">
+    <div className="override-countdown">
       {running ? (
         // A timer is not announced on every second; the end is (below).
-        <p className="countdown__left" role="timer" aria-atomic="true">
-          <span aria-hidden="true" className="countdown__icon">
+        <p className="override-countdown__left" role="timer" aria-atomic="true">
+          <span aria-hidden="true" className="override-countdown__icon">
             !
           </span>
           {copy.override.endsIn(left)}{" "}
@@ -56,10 +56,10 @@ export function Countdown({
           </span>
         </p>
       ) : null}
-      <p className="countdown__ended" aria-live="polite">
+      <p className="override-countdown__ended" aria-live="polite">
         {running ? "" : copy.override.timeUp}
       </p>
-      {!current && <p className="small countdown__stale">{copy.override.notCurrent}</p>}
+      {!current && <p className="small override-countdown__stale">{copy.override.notCurrent}</p>}
     </div>
   );
 }

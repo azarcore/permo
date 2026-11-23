@@ -1,0 +1,119 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+const css = readFileSync(resolve(__dirname, "theme.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+
+const TOKENS: Record<string, string> = {
+  paper: "#F2F4F5",
+  sheet: "#FFFFFF",
+  ink: "#18202B",
+  "ink-2": "#4A5563",
+  line: "#C9D1D8",
+  draw: "#7E8C99",
+  act: "#3340A8",
+  "act-ink": "#FFFFFF",
+  ok: "#1E7A4C",
+  "ok-bg": "#E3F2EA",
+  ctl: "#A35F00",
+  "ctl-bg": "#FBEFD9",
+  no: "#B0281F",
+  "no-bg": "#FBE5E2",
+  unk: "#7D8790",
+  "unk-bg": "#ECEEF0",
+  "r-s": "4px",
+  "r-m": "10px",
+};
+const SAFETY = ["ok", "ok-bg", "ctl", "ctl-bg", "no", "no-bg"];
+const SAFETY_HEXES = SAFETY.map((n) => (TOKENS[n] ?? "").toLowerCase());
+const ALLOWED = /verdict|override|emergency|room--|:root/;
+
+interface Rule {
+  selector: string;
+  body: string;
+}
+
+/** Flat list of rules, descending into @media/@supports blocks. */
+function rules(text: string): Rule[] {
+  const out: Rule[] = [];
+  let i = 0;
+  const walk = (end: number): void => {
+    while (i < end) {
+      const open = text.indexOf("{", i);
+      if (open < 0 || open >= end) return;
+      const head = text.slice(i, open).trim();
+      let depth = 1;
+      let j = open + 1;
+      while (depth > 0 && j < text.length) {
+        if (text[j] === "{") depth++;
+        else if (text[j] === "}") depth--;
+        j++;
+      }
+      if (head.startsWith("@media") || head.startsWith("@supports")) {
+        i = open + 1;
+        walk(j - 1);
+        i = j;
+      } else {
+        if (!head.startsWith("@")) out.push({ selector: head, body: text.slice(open + 1, j - 1) });
+        i = j;
+      }
+    }
+  };
+  walk(text.length);
+  return out;
+}
+
+const all = rules(css);
+const rootRules = all.filter((r) => r.selector.split(",").every((s) => s.trim() === ":root"));
+
+/** Safety tokens plus every custom property whose :root value reaches one. */
+function safetyProps(): Set<string> {
+  const props = new Set([...SAFETY.map((n) => `--${n}`), "--emergency"]);
+  const defs: [string, string][] = [];
+  for (const r of rootRules)
+    for (const m of r.body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) defs.push([m[1] ?? "", m[2] ?? ""]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [name, value] of defs) {
+      if (props.has(name)) continue;
+      const refs = [...value.matchAll(/var\((--[\w-]+)/g)].some((m) => props.has(m[1] ?? ""));
+      const hex = SAFETY_HEXES.some((h) => value.toLowerCase().includes(h));
+      if (refs || hex) {
+        props.add(name);
+        changed = true;
+      }
+    }
+  }
+  return props;
+}
+
+describe("theme tokens", () => {
+  it("defines_every_token", () => {
+    const rootBody = rootRules.map((r) => r.body).join("\n");
+    for (const [name, value] of Object.entries(TOKENS)) {
+      const m = new RegExp(`--${name}:\\s*([^;]+);`).exec(rootBody);
+      expect(m, `--${name} missing from :root`).not.toBeNull();
+      expect((m?.[1] ?? "").trim().toLowerCase(), `--${name}`).toBe(value.toLowerCase());
+    }
+  });
+
+  it("safety_hexes_only_in_verdict_or_override_rules", () => {
+    const props = safetyProps();
+    const bad: string[] = [];
+    for (const r of all) {
+      if (ALLOWED.test(r.selector)) continue;
+      const lower = r.body.toLowerCase();
+      const usesHex = SAFETY_HEXES.some((h) => lower.includes(h));
+      const usesVar = [...r.body.matchAll(/var\((--[\w-]+)/g)].some((m) => props.has(m[1] ?? ""));
+      if (usesHex || usesVar) bad.push(r.selector);
+    }
+    expect(bad, `safety colour used outside verdict/override rules: ${bad.join(" | ")}`).toEqual([]);
+  });
+
+  it("no_external_urls", () => {
+    expect(css).not.toMatch(/url\(\s*["']?https?:/i);
+    expect(css).not.toMatch(/@import\s+url\(\s*["']?http/i);
+    expect(css).not.toMatch(/@import\s+["']?https?:/i);
+  });
+});

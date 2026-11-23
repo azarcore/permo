@@ -144,6 +144,9 @@ function siteRoutes(): Route[] {
     on("GET", "/api/sites/s1/model", () => json(200, model)),
     on("GET", "/api/sites/s1/catalog", () => json(200, catalog)),
     on("GET", "/api/sites/s1/areas", () => json(200, [])),
+    on("GET", "/api/sites/s1/members", () =>
+      json(200, [{ actor: "actor-1", name: "Alice (requester)", roles: ["requester"] }]),
+    ),
     on("GET", "/api/sites/s1/permits", () => json(200, permits)),
     (req) => {
       if (!isVerdictMap(req)) return undefined;
@@ -466,6 +469,16 @@ describe("site map", () => {
     const office = await screen.findByRole("region", { name: "Level 2 office" });
     expect(within(office).getByText(copy.answer.verdict.conditional)).toBeInTheDocument();
     expect(within(office).getByText("fire watch")).toBeInTheDocument();
+  });
+
+  it("permit_card_names_the_holder_not_the_id", async () => {
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/map");
+    await mapReady();
+    fireEvent.click(spaceButton("Level 2 plant room"));
+    const panel = await screen.findByRole("region", { name: "Level 2 plant room" });
+    expect(await within(panel).findByText(/Alice \(requester\) holds it/)).toBeInTheDocument();
+    expect(within(panel).queryByText(/actor-1/)).toBeNull();
   });
 
   it("space_list_is_keyboard_navigable", async () => {

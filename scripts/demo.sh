@@ -12,6 +12,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
+. scripts/psql.sh
 
 DB=postgres://postgres:permo@localhost:55432/permo_demo
 BIND=127.0.0.1:8080

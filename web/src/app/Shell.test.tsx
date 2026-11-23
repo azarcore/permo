@@ -210,6 +210,18 @@ describe("shell", () => {
     expect(button.textContent).toBe("");
   });
 
+  it("avatar_initials_match_the_overview_avatars", async () => {
+    // One initials helper: "Alice (requester)" is "AR" here as in "Today on site".
+    phone(false);
+    mockFetch(
+      on("GET", "/api/sites/s1/members", () => json(200, [{ actor: "ana", name: "Alice (requester)", roles: [] }])),
+      ...routes([]),
+    );
+    renderApp("/sites/s1/me");
+    const button = await screen.findByRole("button", { name: copy.shell.account });
+    await waitFor(() => expect(button).toHaveAttribute("data-initials", "AR"));
+  });
+
   it("sidebar_and_eyebrow_show_the_site_name_with_the_id_while_loading", async () => {
     phone(false);
     // The model has not loaded: the id stands in.

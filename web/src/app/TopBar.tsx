@@ -19,6 +19,7 @@ import { useSite } from "../api/sites";
 import { copy, roleLabel } from "../copy";
 import { LiveIndicator } from "../live/LiveIndicator";
 import { actorLabel } from "../people/ActorName";
+import { initials } from "../screens/overviewText";
 import { BrandMark } from "./BrandMark";
 import { SiteSearch } from "./SiteSearch";
 
@@ -95,15 +96,11 @@ function Breadcrumb() {
   );
 }
 
-/** "Ana Reyes" -> "AR"; null when there is no name to take them from. */
-export function initials(name: string | null): string | null {
+/** The Overview's initials ("Alice (requester)" -> "AR"); null when there are none to take. */
+function avatarInitials(name: string | null): string | null {
   if (name === null) return null;
-  const letters = name
-    .split(/\s+/)
-    .filter((w) => /^\p{L}/u.test(w))
-    .map((w) => w[0]?.toUpperCase() ?? "");
-  if (letters.length === 0) return null;
-  return (letters.length === 1 ? letters : [letters[0], letters[letters.length - 1]]).join("");
+  const short = initials(name);
+  return short === "?" ? null : short;
 }
 
 function AccountMenu({ site }: { site: string }) {
@@ -113,7 +110,7 @@ function AccountMenu({ site }: { site: string }) {
   // The name, never the id; nothing while the member list loads.
   const known = actor !== null && !members.isPending;
   const member = known ? members.data?.find((m) => m.actor === actor) : undefined;
-  const short = initials(member?.name ?? null);
+  const short = avatarInitials(member?.name ?? null);
   const roles = siteQuery.data?.roles_of_caller ?? [];
   const name = member?.name ?? null;
   return (

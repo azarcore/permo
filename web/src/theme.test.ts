@@ -150,6 +150,19 @@ describe("theme tokens", () => {
     for (const m of pairs) expect((m[2] ?? "").toLowerCase(), `--${m[1]}`).toBe((TOKENS[m[1] ?? ""] ?? "").toLowerCase());
   });
 
+  it("hero_gradient_is_tokens", () => {
+    // Spec §2b: linear-gradient(120deg, #EEF4FF 0%, #F5F0FF 55%, #FFF6EE 100%), from tokens.
+    expect(css).toMatch(/--hero-from:\s*#eef4ff;/i);
+    expect(css).toMatch(/--hero-via:\s*#f5f0ff;/i);
+    expect(css).toMatch(/--hero-to:\s*#fff6ee;/i);
+    expect(css).toMatch(
+      /--hero-gradient:\s*linear-gradient\(120deg,\s*var\(--hero-from\) 0%,\s*var\(--hero-via\) 55%,\s*var\(--hero-to\) 100%\);/,
+    );
+    const overview = readFileSync(resolve(__dirname, "screens/Overview.tsx"), "utf8");
+    expect(overview).toContain("bg-(image:--hero-gradient)");
+    expect(overview).not.toMatch(/#(EEF4FF|F5F0FF|FFF6EE)/i);
+  });
+
   it("no_external_urls", () => {
     expect(css).not.toMatch(/url\(\s*["']?https?:/i);
     expect(css).not.toMatch(/@import\s+url\(\s*["']?http/i);

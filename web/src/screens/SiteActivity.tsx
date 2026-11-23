@@ -1,6 +1,8 @@
 // "Today on site": the latest changes in the site log, one sentence each
-// ("Ana Reyes approved P-1", "Olga tried to approve P-1 — refused", "GAS-1
-// expired"), with the actor's initials and the time. Display only.
+// ("Ana Reyes approved P-1", "Olga tried to approve P-1 — refused", "The
+// site clock updated GAS-1"), with the actor's initials and the time.
+// Display only. An area is named by its label (closed and reopened alike),
+// else by its id.
 //
 // Bounded: one read starts WINDOW events before the site's head seq (from
 // `GET /api/sites/{site}`) and reads forward (at most MAX_PAGES pages, if
@@ -15,7 +17,7 @@ import { ClockIcon } from "lucide-react";
 import { api, apiPath, userMessage } from "../api/client";
 import type { EventBody } from "../api/events";
 import { keys } from "../api/keys";
-import { useMembers } from "../api/queries";
+import { useAreas, useMembers } from "../api/queries";
 import { useSite } from "../api/sites";
 import { ErrorNotice } from "../app/Notice";
 import { copy, roleLabel } from "../copy";
@@ -85,8 +87,14 @@ function sentence(who: string, verbs: Verbs, what: string, refused: boolean): st
 /** A control kind in words: "fire-watch" → "fire watch". */
 const controlWords = (kind: string) => kind.replace(/[-_]+/g, " ");
 
-/** The event as one sentence; `name` names an actor ("Someone" when unknown). */
-function describe(e: EventBody, name: (actor: string) => string): Line {
+/** Names actors ("Someone" when unknown) and areas (their label, else the id). */
+interface Namer {
+  name(actor: string): string;
+  area(id: string): string;
+}
+
+/** The event as one sentence. */
+function describe(e: EventBody, { name, area }: Namer): Line {
   const by = (e as { by?: unknown }).by;
   const actor = typeof by === "string" ? by : null;
   const who = actor === null ? copy.answer.someone : name(actor);
@@ -105,15 +113,13 @@ function describe(e: EventBody, name: (actor: string) => string): Line {
       return { text: sentence(who, copy.activity.confirmed(controlWords(e.control)), e.permit, refused), actor };
     case "permit_overridden":
       return { text: sentence(who, verbs.override ?? copy.activity.changedPermit, e.permit, refused), actor };
-    case "ticked": {
-      const ids = e.changed.join(", ");
-      const isExpired = e.outcome.result === "state" && e.outcome.state === "expired";
-      return { text: isExpired ? copy.activity.expired(ids) : copy.activity.clockUpdated(ids), actor: null };
-    }
+    case "ticked":
+      // A tick's outcome is "ok" (the server says no more): which permits it changed.
+      return { text: copy.activity.clockUpdated(e.changed.join(", ")), actor: null };
     case "area_closed":
       return { text: sentence(who, copy.activity.closedArea, e.label, refused), actor };
     case "area_reopened":
-      return { text: sentence(who, copy.activity.reopenedArea, e.area, refused), actor };
+      return { text: sentence(who, copy.activity.reopenedArea, area(e.area), refused), actor };
     case "role_granted":
       return {
         text: (refused ? copy.activity.roleGrantRefused : copy.activity.roleGranted)(who, roleLabel(e.role), lower(name(e.actor))),
@@ -134,9 +140,9 @@ function describe(e: EventBody, name: (actor: string) => string): Line {
 }
 
 /** Never throws: a known kind with an unexpected body gets the neutral sentence. */
-function line(e: EventBody, name: (actor: string) => string): Line {
+function line(e: EventBody, namer: Namer): Line {
   try {
-    return describe(e, name);
+    return describe(e, namer);
   } catch {
     const by = (e as { by?: unknown }).by;
     return { text: copy.activity.other, actor: typeof by === "string" ? by : null };
@@ -164,6 +170,7 @@ function Quiet({ children }: { children: string }) {
 export function SiteActivity({ site, limit = 6 }: { site: string; limit?: number }) {
   const { siteQuery, events } = useSiteEvents(site);
   const members = useMembers(site);
+  const areas = useAreas(site);
 
   if (siteQuery.isError && siteQuery.data === undefined) {
     return (
@@ -179,9 +186,9 @@ export function SiteActivity({ site, limit = 6 }: { site: string; limit?: number
       </div>
     );
   }
-  // Names are not guessed: the list waits for the members (a failed member
-  // list names everyone "Someone").
-  if (events.data === undefined || members.isPending) return <Quiet>{copy.activity.loading}</Quiet>;
+  // Names are not guessed: the list waits for the members and the areas (a
+  // failed member list names everyone "Someone"; a failed area list, ids).
+  if (events.data === undefined || members.isPending || areas.isPending) return <Quiet>{copy.activity.loading}</Quiet>;
 
   const rows = events.data.filter(shown).slice(-limit).reverse();
   if (rows.length === 0) return <Quiet>{copy.activity.none}</Quiet>;
@@ -189,7 +196,10 @@ export function SiteActivity({ site, limit = 6 }: { site: string; limit?: number
   return (
     <ul className="px-5">
       {rows.map((row) => {
-        const { text, actor } = line(row.event, (id) => actorLabel(members.data, id));
+        const { text, actor } = line(row.event, {
+          name: (id) => actorLabel(members.data, id),
+          area: (id) => areas.data?.find((a) => a.area === id)?.label ?? id,
+        });
         const name = actor === null ? null : actorLabel(members.data, actor);
         return (
           <li key={row.seq} className="flex items-center gap-3 border-t border-hairline py-3 first:border-t-0">

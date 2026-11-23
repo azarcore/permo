@@ -70,6 +70,11 @@
   --pill: #eef4ff;
   /* A drawn outline a step stronger than a hairline (mini-map slabs). */
   --edge: #d9ddea;
+  /* The Overview hero's soft gradient (spec §2b). */
+  --hero-from: #eef4ff;
+  --hero-via: #f5f0ff;
+  --hero-to: #fff6ee;
+  --hero-gradient: linear-gradient(120deg, var(--hero-from) 0%, var(--hero-via) 55%, var(--hero-to) 100%);
   /* The 28 px tile behind each navigation icon. */
   --icon-tile: #eceef6;
   /* A raised white card on the page: the active navigation item. */

@@ -20,7 +20,6 @@ const STRANGER = "0f3c9a7e-55aa-4b1e-9d1c-123456789abc";
 const box = { type: "box", min: { x: 0, y: 0, z: 0 }, max: { x: 1, y: 1, z: 1 } };
 const ok = { result: "ok" };
 const refused = { result: "error", error: "forbidden" };
-const expired = { result: "state", state: "expired" };
 
 function row(seq: number, event: Record<string, unknown>) {
   return { seq, kind: event.kind, recorded_at: `2026-11-23T08:${String(seq).padStart(2, "0")}:00Z`, event };
@@ -146,12 +145,13 @@ describe("SiteActivity", () => {
     expect(card.innerHTML).not.toContain("something new");
   });
 
-  it("activity_refused_requested_and_expired", async () => {
+  it("activity_refused_requested_and_ticked", async () => {
     const events = [
       row(1, { kind: "permit_created", by: ANA, permit: "E-1", permit_type: "x", holder: ANA, volume: box, window: { start: "x", end: null }, now: "x", outcome: ok }),
       row(2, { kind: "permit_transitioned", by: ANA, permit: "E-1", transition: { name: "request" }, now: "x", outcome: ok, decision: null, rechecks: [], signature: null }),
       row(3, { kind: "permit_transitioned", by: OLGA, permit: "E-1", transition: { name: "approve" }, now: "x", outcome: refused, decision: null, rechecks: [], signature: null }),
-      row(4, { kind: "ticked", now: "x", changed: ["E-1"], outcome: expired, rechecks: [] }),
+      // A tick that changed a permit (the server records its outcome as "ok").
+      row(4, { kind: "ticked", now: "x", changed: ["E-1"], outcome: ok, rechecks: [] }),
       row(5, { kind: "permit_transitioned", by: OLGA, permit: "E-1", transition: { name: "close" }, now: "x", outcome: ok, decision: null, rechecks: [], signature: null }),
       row(6, { kind: "permit_transitioned", by: OLGA, permit: "E-1", transition: { name: "teleport" }, now: "x", outcome: ok, decision: null, rechecks: [], signature: null }),
     ];
@@ -162,12 +162,35 @@ describe("SiteActivity", () => {
     expect(items.map((li) => li.querySelector("p")?.textContent)).toEqual([
       "Olga changed E-1",
       "Olga closed E-1",
-      "E-1 expired",
+      "The site clock updated E-1",
       "Olga tried to approve E-1 — refused",
       "Ana Reyes requested E-1",
       "Ana Reyes created E-1",
     ]);
     expect(card.textContent).not.toContain("teleport");
+  });
+
+  it("activity_names_areas_by_label_closed_and_reopened", async () => {
+    const events = [
+      row(1, { kind: "area_closed", by: OLGA, area: "A-1", label: "Scaffold", volume: box, window: { start: "x", end: null }, now: "x", outcome: ok, rechecks: [] }),
+      row(2, { kind: "area_reopened", by: OLGA, area: "A-1", now: "x", outcome: ok, rechecks: [] }),
+      // An area the list no longer has: its id stands in.
+      row(3, { kind: "area_reopened", by: ANA, area: "A-9", now: "x", outcome: ok, rechecks: [] }),
+    ];
+    mockFetch(
+      on("GET", "/api/sites/s1/areas", () =>
+        json(200, [{ area: "A-1", label: "Scaffold", volume: box, window: { start: "2026-11-23T08:00:00Z", end: null } }]),
+      ),
+      ...routes(3, events),
+    );
+    renderApp("/sites/s1");
+    const card = await screen.findByRole("region", { name: copy.overview.today });
+    const items = await within(card).findAllByRole("listitem");
+    expect(items.map((li) => li.querySelector("p")?.textContent)).toEqual([
+      "Ana Reyes reopened area A-9",
+      "Olga reopened area Scaffold",
+      "Olga closed area Scaffold",
+    ]);
   });
 
   it("activity_refused_role_changes", async () => {

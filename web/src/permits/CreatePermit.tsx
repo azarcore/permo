@@ -239,7 +239,8 @@ export function CreatePermit({ site }: { site: string }) {
             <p>
               <Link
                 to={paths.permit(site, result.permit)}
-                className="rounded-xl text-sm font-bold text-primary underline-offset-4 hover:underline"
+                // 44 px tall on a phone.
+                className="inline-flex min-h-11 items-center rounded-xl text-sm font-bold text-primary underline-offset-4 hover:underline md:min-h-0"
               >
                 {copy.create.openPermit(result.permit)}
               </Link>

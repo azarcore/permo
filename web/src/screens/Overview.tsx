@@ -5,7 +5,8 @@
 // areas); then the permits waiting on the caller, the overrides in effect
 // and the latest changes on site. Counts are of what the server sent, never
 // verdicts, and nothing is counted before its data has loaded. The map
-// summary counts the server's verdicts only while they are current.
+// summary counts the server's verdicts only while they are current, and the
+// headline counts waiting permits only while the permits are.
 
 import { ChevronRightIcon, MapIcon } from "lucide-react";
 import { useMemo, type ReactNode } from "react";
@@ -181,7 +182,13 @@ export function Overview() {
     return areas.data.filter((a) => closedNow(a, now)).length;
   }, [areas.data]);
 
-  const headline = permitsFailed ? copy.overview.headlineFailed : overviewHeadline(waiting?.length ?? null);
+  // A count is claimed only while the permits are current; otherwise a
+  // neutral line (the loading line until they first arrive).
+  const headline = permitsFailed
+    ? copy.overview.headlineFailed
+    : waiting !== undefined && !current
+      ? copy.overview.headlineNotCurrent
+      : overviewHeadline(waiting?.length ?? null);
   const summary = mapSummary(map.workType?.name ?? "", map.verdicts, map.roomIds, map.current && map.workType !== undefined);
   // Names wait for the member list (a failed one names everyone "Someone").
   const holder = (id: string) => (members.isPending ? null : actorLabel(members.data, id));
@@ -192,7 +199,7 @@ export function Overview() {
         {copy.overview.title}
       </h1>
 
-      <div className="grid items-center gap-5 rounded-[20px] bg-[linear-gradient(120deg,#EEF4FF_0%,#F5F0FF_55%,#FFF6EE_100%)] p-5 md:px-[1.625rem] md:py-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,22.5rem)]">
+      <div className="grid items-center gap-5 rounded-[20px] bg-(image:--hero-gradient) p-5 md:px-[1.625rem] md:py-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,22.5rem)]">
         <div className="min-w-0">
           <p className="text-sm font-semibold text-muted-foreground">
             {siteName !== "" && (
@@ -207,10 +214,11 @@ export function Overview() {
           </p>
           <p className="mt-2.5 max-w-[44ch] text-[0.9375rem] font-medium text-muted-foreground">{summary}</p>
           <div className="mt-[1.125rem] flex flex-wrap gap-2.5">
-            <Button asChild size="lg" className="px-4 font-bold">
+            {/* 44 px on a phone, 40 px from md up. */}
+            <Button asChild size="lg" className="h-11 px-4 font-bold md:h-10">
               <Link to={paths.permits(site)}>{copy.overview.reviewPermits}</Link>
             </Button>
-            <Button asChild size="lg" variant="secondary" className="border-transparent px-4 font-bold">
+            <Button asChild size="lg" variant="secondary" className="h-11 border-transparent px-4 font-bold md:h-10">
               <Link to={paths.map(site)}>
                 <MapIcon aria-hidden="true" />
                 {copy.overview.openMap}
@@ -245,7 +253,8 @@ export function Overview() {
             action={
               <Link
                 to={paths.permits(site)}
-                className="inline-flex items-center gap-0.5 rounded-xl text-xs font-bold text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring"
+                // 44 px tall on a phone.
+                className="inline-flex min-h-11 items-center gap-0.5 rounded-xl text-xs font-bold md:min-h-0 text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring"
               >
                 {copy.overview.viewAll}
                 <ChevronRightIcon aria-hidden="true" className="size-3.5" />

@@ -287,6 +287,9 @@ describe("permits", () => {
     await openDetailHeading();
     expect(first).toHaveAttribute("aria-current", "page");
     expect(first.closest("tr")).toHaveAttribute("data-state", "selected");
+    // The id pill turns white on the selected row's blue tint (contrast).
+    expect(first.closest("tr")?.className.split(/\s+/)).toContain("group");
+    expect(first.className.split(/\s+/)).toContain("group-data-[state=selected]:bg-card");
     expect(second).not.toHaveAttribute("aria-current");
     expect(second.closest("tr")).not.toHaveAttribute("data-state");
   });

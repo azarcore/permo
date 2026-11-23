@@ -1,5 +1,5 @@
-import { screen, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TOKEN_KEY } from "../api/auth";
 import { copy } from "../copy";
@@ -91,7 +91,34 @@ beforeEach(() => {
   );
 });
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe("overview", () => {
+  it("overview_headline_claims_no_count_when_permits_are_not_current", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mockFetch(...routes([permit("P-1", "requested", { allowed_transitions: ["approve"] })]));
+    renderApp("/sites/s1");
+    expect(await screen.findByText("One permit is waiting on you.")).toBeInTheDocument();
+    // No frame from the feed for over 20 s: the permits shown are not current.
+    await act(() => vi.advanceTimersByTimeAsync(21_000));
+    expect(screen.getByText(copy.overview.headlineNotCurrent)).toBeInTheDocument();
+    expect(screen.queryByText(/waiting on you\./)).toBeNull();
+  });
+
+  it("overview_phone_targets_are_44px", async () => {
+    mockFetch(...routes([permit("P-1", "requested", { allowed_transitions: ["approve"] })]));
+    renderApp("/sites/s1");
+    for (const name of [copy.overview.reviewPermits, copy.overview.openMap]) {
+      const link = await screen.findByRole("link", { name });
+      expect(link.className.split(/\s+/)).toEqual(expect.arrayContaining(["h-11", "md:h-10"]));
+    }
+    const waiting = screen.getByRole("region", { name: copy.overview.waitingOnYou });
+    const all = within(waiting).getByRole("link", { name: copy.overview.viewAll });
+    expect(all.className.split(/\s+/)).toEqual(expect.arrayContaining(["min-h-11", "inline-flex", "items-center"]));
+  });
+
   it("overview_counts_from_server_data", async () => {
     mockFetch(
       ...routes(

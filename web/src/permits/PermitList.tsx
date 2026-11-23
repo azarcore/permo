@@ -99,11 +99,12 @@ export function PermitList({
                     key={p.id}
                     data-state={isSelected ? "selected" : undefined}
                     // The id link stretches over the whole row.
-                    className="relative hover:bg-tile data-[state=selected]:bg-accent data-[state=selected]:shadow-[inset_3px_0_0_var(--primary)]"
+                    className="group relative hover:bg-tile data-[state=selected]:bg-accent data-[state=selected]:shadow-[inset_3px_0_0_var(--primary)]"
                   >
                     <TableCell className="py-3 pl-4 align-top whitespace-normal">
                       <div className="grid justify-items-start gap-1">
-                        <Badge asChild variant="outline" className={ID_PILL}>
+                        {/* On the selected row's blue tint the pill turns white, to stand out. */}
+                        <Badge asChild variant="outline" className={cn(ID_PILL, "group-data-[state=selected]:bg-card")}>
                           <Link
                             to={{ pathname: paths.permit(site, p.id), search }}
                             aria-current={isSelected ? "page" : undefined}

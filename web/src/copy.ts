@@ -665,6 +665,8 @@ export const copy = {
     viewAll: "All permits",
     loadingHeadline: "Loading…",
     headlineFailed: "Permits could not be loaded.",
+    /** The headline while the permits shown are not current: no count. */
+    headlineNotCurrent: "Permits may not be current.",
     nothingWaits: "Nothing is waiting on you.",
     /** "One permit is waiting on you.", "12 permits are waiting on you." (controls to confirm count too). */
     permitsWaiting: (count: string, n: number) =>
@@ -726,8 +728,7 @@ export const copy = {
     roleGrantRefused: (who: string, role: string, to: string) => `${who} tried to give ${to} the ${role} role — refused`,
     roleRevokeRefused: (who: string, role: string, from: string) =>
       `${who} tried to remove the ${role} role from ${from} — refused`,
-    /** The site clock: "GAS-1 expired", else "The site clock updated GAS-1". */
-    expired: (ids: string) => `${ids} expired`,
+    /** The site clock changed some permits: "The site clock updated GAS-1". */
     clockUpdated: (ids: string) => `The site clock updated ${ids}`,
     /** "someone" mid-sentence. */
     someoneLower: "someone",

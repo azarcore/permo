@@ -1244,3 +1244,123 @@ a {
   height: 2.25rem;
   font-size: 1.25rem;
 }
+
+/* Plan sheets (floor plans, one sheet per level) */
+.plan {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: 100%;
+  font-stretch: 75%;
+  font-variant-numeric: tabular-nums;
+}
+.plan__defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+.plan__sheet {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.plan__sheet > svg {
+  flex: none;
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: var(--r-s);
+}
+.plan__head {
+  flex: none;
+  width: 96px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--ink);
+}
+.plan__level {
+  font-weight: 600;
+}
+.plan__datum {
+  color: var(--ink-2);
+  font-size: 0.8125rem;
+}
+.plan__outline {
+  fill: none;
+  stroke: var(--draw);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+.room {
+  cursor: pointer;
+  outline: none;
+}
+.room__shape {
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+.room--green .room__shape {
+  fill: var(--ok-bg);
+  stroke: var(--ok);
+}
+.room--conditional .room__shape {
+  stroke: var(--ctl);
+}
+.room--red .room__shape {
+  stroke: var(--no);
+}
+.room--unknown .room__shape {
+  fill: var(--unk-bg);
+  stroke: var(--unk);
+  stroke-dasharray: 1 3;
+  stroke-linecap: round;
+}
+.room[aria-pressed="true"] .room__shape,
+.room:focus-visible .room__shape {
+  stroke: var(--act);
+  stroke-width: 3;
+  stroke-dasharray: none;
+}
+.room__label {
+  fill: var(--ink);
+  stroke: var(--sheet);
+  paint-order: stroke;
+  pointer-events: none;
+  font-stretch: 75%;
+}
+.room__name {
+  font-weight: 600;
+}
+.plan__volume,
+.plan__area,
+.plan__id {
+  pointer-events: none;
+}
+.plan__volume .plan__outline,
+.plan__area .plan__outline {
+  stroke: var(--act);
+  stroke-width: 2;
+}
+.plan__area .plan__outline {
+  stroke-dasharray: 6 4;
+}
+.plan__id {
+  fill: var(--act);
+  stroke: var(--sheet);
+  paint-order: stroke;
+  font-weight: 600;
+}
+.plan__scale {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 104px;
+  color: var(--ink-2);
+  font-size: 0.8125rem;
+}
+.plan__bar {
+  display: inline-block;
+  height: 6px;
+  border: 1.5px solid var(--ink);
+  border-top: 0;
+}

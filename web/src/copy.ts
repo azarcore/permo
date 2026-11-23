@@ -232,6 +232,19 @@ export const copy = {
     patternUnknown: "dotted, dashed edges",
   },
 
+  plan: {
+    sheetLabel: (level: string) => `${level} plan`,
+    roomLabel: (room: string, verdict: string) => `${room}, ${verdict}`,
+    /** The short forms printed inside a room on the plan. */
+    verdictWord: {
+      green: "✓ Yes",
+      conditional: "! With controls",
+      red: "✕ No",
+      unknown: "? Not current",
+    },
+    scaleBar: (metres: number) => `${metres} m`,
+  },
+
   decision: {
     reasons: "Why",
     noReasons: "No reasons given.",

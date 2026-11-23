@@ -1,0 +1,239 @@
+// The floor plans: one drawing sheet per level, stacked, drawn to one scale.
+// Every room is a button coloured by its verdict, always with a pattern or
+// outline as well (never colour alone). A room without a decision, or any
+// room while the data is not current, is grey "Not current".
+
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+
+import { copy } from "../copy";
+import { shownVerdict, verdictLabel, type VerdictShown } from "../verdict/Verdict";
+import {
+  bounds3,
+  datumLabel,
+  overlaps,
+  partsBounds,
+  planSheets,
+  projectShape,
+  scaleBarMetres,
+  type PlanPart,
+  type PlanSheet,
+} from "./plan";
+import { groupByLevel } from "./SpaceList";
+import type { MapViewProps } from "./view";
+
+/** Width used when the container cannot be measured (jsdom). */
+const FALLBACK_WIDTH = 720;
+/** The level name and datum column beside each sheet, including its gap. */
+const GUTTER = 104;
+const MARGIN_M = 0.5;
+const LABEL_MIN_W = 90;
+const LABEL_MIN_H = 34;
+const FONT_PX = 12;
+
+type Box = [number, number, number, number];
+
+function useWidth(ref: { current: HTMLElement | null }): number {
+  const [width, setWidth] = useState(FALLBACK_WIDTH);
+  useEffect(() => {
+    const el = ref.current;
+    if (el === null || typeof ResizeObserver === "undefined") return;
+    const measure = (w: number) => {
+      if (w > 0) setWidth(w);
+    };
+    measure(el.clientWidth);
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width;
+      if (w !== undefined) measure(w);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref]);
+  return width;
+}
+
+/** Plan y grows downward: y = -model y. */
+function Part({ part, className, fill }: { part: PlanPart; className: string; fill?: string }) {
+  if (part.kind === "rect") {
+    return <rect className={className} fill={fill} x={part.x} y={-(part.y + part.h)} width={part.w} height={part.h} />;
+  }
+  if (part.kind === "circle") {
+    return <circle className={className} fill={fill} cx={part.cx} cy={-part.cy} r={part.r} />;
+  }
+  return <polygon className={className} fill={fill} points={part.points.map(([x, y]) => `${x},${-y}`).join(" ")} />;
+}
+
+function sheetBox(sheet: PlanSheet): Box {
+  const own = partsBounds(sheet.outline);
+  const b = Number.isFinite(own[0]) ? own : partsBounds(sheet.rooms.flatMap((r) => r.parts));
+  return Number.isFinite(b[0]) ? b : [0, 0, 10, 10];
+}
+
+export function PlanSheets({
+  spaces,
+  level,
+  verdicts,
+  current,
+  selected,
+  onSelect,
+  permits,
+  areas,
+}: MapViewProps) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const width = useWidth(rootRef);
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const stripe = `${uid}-stripe`;
+  const hatch = `${uid}-hatch`;
+
+  const sheets = useMemo(
+    () => planSheets(spaces).filter((s) => level === null || s.level?.id === level),
+    [spaces, level],
+  );
+  const boxes = sheets.map(sheetBox);
+  const widthsM = boxes.map((b) => b[2] - b[0] + 2 * MARGIN_M);
+  const widestM = Math.max(1, ...widthsM);
+  const scale = Math.max(1, width - GUTTER) / widestM; // px per metre
+
+  // Keyboard order: the list's (levels in model order, rooms in model order).
+  const shown = new Set(sheets.flatMap((s) => s.rooms.map((r) => r.space.id)));
+  const order = groupByLevel(spaces)
+    .flatMap((g) => g.spaces)
+    .filter((s) => shown.has(s.id))
+    .map((s) => s.id);
+  const tabStop = selected !== null && order.includes(selected) ? selected : order[0];
+
+  const onKeyDown = (e: KeyboardEvent<SVGGElement>, id: string) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      onSelect(id);
+      return;
+    }
+    const i = order.indexOf(id);
+    let next: number;
+    if (e.key === "ArrowDown" || e.key === "ArrowRight") next = Math.min(i + 1, order.length - 1);
+    else if (e.key === "ArrowUp" || e.key === "ArrowLeft") next = Math.max(i - 1, 0);
+    else if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = order.length - 1;
+    else return;
+    e.preventDefault();
+    const target = order[next];
+    for (const g of rootRef.current?.querySelectorAll<SVGGElement>("g[data-space]") ?? []) {
+      if (g.dataset.space === target) g.focus();
+    }
+  };
+
+  const volumes = useMemo(
+    () => [
+      ...permits.map((p) => ({ id: p.id, kind: "volume" as const, parts: projectShape(p.volume), b: bounds3(p.volume) })),
+      ...areas.map((a) => ({ id: a.area, kind: "area" as const, parts: projectShape(a.volume), b: bounds3(a.volume) })),
+    ],
+    [permits, areas],
+  );
+
+  const px = (n: number) => n / scale; // screen px to metres
+  const barM = scaleBarMetres(widestM);
+
+  return (
+    <div className="plan" ref={rootRef}>
+      <svg className="plan__defs" width="0" height="0" aria-hidden="true" focusable="false">
+        <defs>
+          <pattern id={stripe} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+            <rect width="6" height="6" style={{ fill: "var(--ctl-bg)" }} />
+            <line x1="0" y1="0" x2="0" y2="6" strokeWidth="2.5" style={{ stroke: "var(--ctl)" }} />
+          </pattern>
+          <pattern id={hatch} width="7" height="7" patternUnits="userSpaceOnUse">
+            <rect width="7" height="7" style={{ fill: "var(--no-bg)" }} />
+            <path d="M0 0L7 7M7 0L0 7" strokeWidth="1.5" style={{ stroke: "var(--no)" }} />
+          </pattern>
+        </defs>
+      </svg>
+      {sheets.map((sheet, si) => {
+        const [minX, , , maxY] = boxes[si] ?? [0, 0, 10, 10];
+        const wM = widthsM[si] ?? widestM;
+        const hM = (boxes[si]?.[3] ?? 10) - (boxes[si]?.[1] ?? 0) + 2 * MARGIN_M;
+        const name = sheet.level?.name ?? copy.map.other;
+        return (
+          <div className="plan__sheet" key={sheet.level?.id ?? "other"}>
+            <div className="plan__head">
+              <span className="plan__level">{name}</span>
+              {sheet.level !== null && <span className="plan__datum">{datumLabel(sheet.zMin)}</span>}
+            </div>
+            <svg
+              role="group"
+              aria-label={copy.plan.sheetLabel(name)}
+              viewBox={`${minX - MARGIN_M} ${-maxY - MARGIN_M} ${wM} ${hM}`}
+              width={wM * scale}
+              height={hM * scale}
+            >
+              {sheet.outline.map((p, i) => (
+                <Part key={i} part={p} className="plan__outline" />
+              ))}
+              {sheet.rooms.map((room) => {
+                const id = room.space.id;
+                const v: VerdictShown = shownVerdict(verdicts.get(id), current);
+                const [x0, y0, x1, y1] = partsBounds(room.parts);
+                const showLabel = (x1 - x0) * scale >= LABEL_MIN_W && (y1 - y0) * scale >= LABEL_MIN_H;
+                const fill = v === "conditional" ? `url(#${stripe})` : v === "red" ? `url(#${hatch})` : undefined;
+                const cx = (x0 + x1) / 2;
+                const cy = -(y0 + y1) / 2;
+                return (
+                  <g
+                    key={id}
+                    role="button"
+                    tabIndex={id === tabStop ? 0 : -1}
+                    aria-pressed={selected === id}
+                    aria-label={copy.plan.roomLabel(room.space.name, verdictLabel(v))}
+                    className={`room room--${v}`}
+                    data-space={id}
+                    onClick={() => onSelect(id)}
+                    onKeyDown={(e) => onKeyDown(e, id)}
+                  >
+                    {room.parts.map((p, i) => (
+                      <Part key={i} part={p} className="room__shape" fill={fill} />
+                    ))}
+                    {showLabel && (
+                      <g className="room__label" style={{ fontSize: px(FONT_PX), strokeWidth: px(3) }}>
+                        <text x={cx} y={cy - px(2)} textAnchor="middle" className="room__name">
+                          {room.space.name}
+                        </text>
+                        <text x={cx} y={cy + px(13)} textAnchor="middle" className="room__verdict">
+                          {copy.plan.verdictWord[v]}
+                        </text>
+                      </g>
+                    )}
+                  </g>
+                );
+              })}
+              {volumes
+                .filter((v) => overlaps({ min: [-Infinity, -Infinity, sheet.zMin], max: [Infinity, Infinity, sheet.zMax] }, v.b))
+                .map((v) => {
+                  const [x0, , x1, y1] = partsBounds(v.parts);
+                  return (
+                    <g key={`${v.kind}-${v.id}`} className={`plan__${v.kind}`}>
+                      {v.parts.map((p, i) => (
+                        <Part key={i} part={p} className="plan__outline" />
+                      ))}
+                      <text
+                        x={(x0 + x1) / 2}
+                        y={-y1 - px(4)}
+                        textAnchor="middle"
+                        style={{ fontSize: px(FONT_PX), strokeWidth: px(3) }}
+                        className="plan__id"
+                      >
+                        {v.id}
+                      </text>
+                    </g>
+                  );
+                })}
+            </svg>
+          </div>
+        );
+      })}
+      {sheets.length > 0 && (
+        <div className="plan__scale">
+          <span className="plan__bar" style={{ width: barM * scale }} />
+          <span>{copy.plan.scaleBar(barM)}</span>
+        </div>
+      )}
+    </div>
+  );
+}

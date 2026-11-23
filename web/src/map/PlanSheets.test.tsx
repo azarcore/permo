@@ -1,0 +1,133 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+
+import type { AreaView, PermitView, SpaceView, Verdict } from "../api/queries";
+import { PlanSheets } from "./PlanSheets";
+import { box, spaces } from "./planFixture";
+import type { MapViewProps } from "./view";
+
+const verdicts = new Map<string, Verdict>([
+  ["L1-plant", "green"],
+  ["L2-plant", "red"],
+  ["L2-office", "conditional"],
+  ["L2-desk", "green"],
+  ["L3-roof", "green"],
+  ["L3-riser", "green"],
+  ["yard", "red"],
+]);
+
+const gas = { id: "GAS-1", volume: box(24, 3, 5, 28, 6, 7) } as unknown as PermitView;
+
+function props(extra: Partial<MapViewProps> = {}): MapViewProps {
+  return {
+    spaces,
+    level: null,
+    verdicts,
+    current: true,
+    selected: null,
+    onSelect: () => {},
+    permits: [],
+    areas: [],
+    ...extra,
+  };
+}
+
+const sheetNames = () => screen.getAllByRole("group").map((g) => g.getAttribute("aria-label"));
+
+describe("PlanSheets", () => {
+  it("renders_one_sheet_per_level_with_datums", () => {
+    render(<PlanSheets {...props()} />);
+    expect(sheetNames()).toEqual(["Level 3 plan", "Level 2 plan", "Level 1 plan", "Other plan"]);
+    expect(screen.getByText("+8.00 m")).toBeTruthy();
+    expect(screen.getByText("+4.00 m")).toBeTruthy();
+    expect(screen.getByText("±0.00 m")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Level 2 office, Allowed with controls" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Level 2 plant room, Not allowed" }).getAttribute("class")).toContain(
+      "room--red",
+    );
+  });
+
+  it("room_click_and_keys_select", async () => {
+    const onSelect = vi.fn();
+    render(<PlanSheets {...props({ onSelect, selected: "L3-roof" })} />);
+    const user = userEvent.setup();
+    const roof = screen.getByRole("button", { name: /^Roof access/ });
+    expect(roof.getAttribute("aria-pressed")).toBe("true");
+    await user.click(roof);
+    expect(onSelect).toHaveBeenLastCalledWith("L3-roof");
+    roof.focus();
+    await user.keyboard("{ArrowDown}");
+    // List order: L1 sheet's rooms follow the model order of levels.
+    const next = document.activeElement;
+    expect(next?.getAttribute("aria-label")).toMatch(/^Riser/);
+    await user.keyboard("{Enter}");
+    expect(onSelect).toHaveBeenLastCalledWith("L3-riser");
+    await user.keyboard("{End}");
+    expect(document.activeElement?.getAttribute("aria-label")).toMatch(/^Gas yard/);
+    await user.keyboard("{Home}");
+    expect(document.activeElement?.getAttribute("aria-label")).toMatch(/^Level 1 plant room/);
+    await user.keyboard(" ");
+    expect(onSelect).toHaveBeenLastCalledWith("L1-plant");
+  });
+
+  it("not_current_greys_every_room", () => {
+    render(<PlanSheets {...props({ current: false })} />);
+    const rooms = screen.getAllByRole("button");
+    expect(rooms.length).toBe(7);
+    for (const r of rooms) {
+      expect(r.getAttribute("class")).toContain("room--unknown");
+      expect(r.getAttribute("aria-label")).toMatch(/Not current$/);
+    }
+  });
+
+  it("plan_room_without_decision_is_not_current", () => {
+    const partial = new Map(verdicts);
+    partial.delete("L2-office");
+    render(<PlanSheets {...props({ verdicts: partial })} />);
+    const office = screen.getByRole("button", { name: /^Level 2 office/ });
+    expect(office.getAttribute("class")).toContain("room--unknown");
+    expect(office.getAttribute("aria-label")).toMatch(/Not current$/);
+  });
+
+  it("tiny_room_keeps_accessible_name", () => {
+    const tiny: SpaceView[] = spaces.filter((s) => s.id === "L3" || s.id === "L3-riser");
+    const { container } = render(<PlanSheets {...props({ spaces: tiny })} />);
+    expect(container.querySelector("text")).toBeNull();
+    expect(screen.getByRole("button", { name: "Riser, Allowed" })).toBeTruthy();
+  });
+
+  it("big_room_shows_name_and_verdict_words", () => {
+    const { container } = render(<PlanSheets {...props()} />);
+    const office = screen.getByRole("button", { name: /^Level 2 office/ });
+    expect(within(office).getByText("Level 2 office")).toBeTruthy();
+    expect(within(office).getByText("! With controls")).toBeTruthy();
+    expect(container.querySelectorAll("svg pattern").length).toBeGreaterThan(0);
+  });
+
+  it("permit_drawn_on_overlapping_levels_only", () => {
+    const area = { area: "AREA-9", volume: box(1, 1, 3.2, 3, 3, 3.8) } as unknown as AreaView;
+    render(<PlanSheets {...props({ permits: [gas], areas: [area] })} />);
+    const l2 = screen.getByRole("group", { name: "Level 2 plan" });
+    expect(within(l2).getByText("GAS-1")).toBeTruthy();
+    expect(screen.getAllByText("GAS-1").length).toBe(1);
+    const l1 = screen.getByRole("group", { name: "Level 1 plan" });
+    expect(within(l1).getByText("AREA-9")).toBeTruthy();
+    expect(screen.getAllByText("AREA-9").length).toBe(1);
+    expect(l2.querySelector(".plan__volume")).not.toBeNull();
+    expect(l1.querySelector(".plan__area")).not.toBeNull();
+  });
+
+  it("level_filter_shows_one_sheet", () => {
+    render(<PlanSheets {...props({ level: "L2" })} />);
+    expect(sheetNames()).toEqual(["Level 2 plan"]);
+    expect(screen.getAllByRole("button").length).toBe(3);
+  });
+
+  it("room_click_selects", () => {
+    const onSelect = vi.fn();
+    render(<PlanSheets {...props({ onSelect })} />);
+    fireEvent.click(screen.getByRole("button", { name: /^Level 2 office/ }));
+    expect(onSelect).toHaveBeenCalledWith("L2-office");
+  });
+});

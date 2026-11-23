@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Shape } from "../api/events";
+import type { SpaceView } from "../api/queries";
 import {
   bounds3,
   datumLabel,
@@ -9,6 +10,7 @@ import {
   projectShape,
   roomsOverlapping,
   scaleBarMetres,
+  zOnSheet,
 } from "./plan";
 import { box, spaces } from "./planFixture";
 
@@ -78,6 +80,17 @@ describe("planSheets", () => {
   });
 });
 
+describe("datum", () => {
+  it("datum_and_order_come_from_the_level_alone", () => {
+    const dip = [...spaces, { ...(spaces[0] as SpaceView), id: "pit", name: "Pit", parent: "L2", level: false, shape: box(0, 0, -2, 1, 1, 5) }];
+    const sheets = planSheets(dip);
+    expect(sheets.map((s) => s.level?.id ?? "Other")).toEqual(["L3", "L2", "L1", "Other"]);
+    const l2 = sheets.find((s) => s.level?.id === "L2");
+    expect(l2?.zMin).toBe(4);
+    expect(l2?.drawMin).toBe(-2);
+  });
+});
+
 describe("overlaps", () => {
   it("overlap_is_closed_intervals", () => {
     const a = bounds3(box(0, 0, 0, 1, 1, 1));
@@ -103,5 +116,15 @@ describe("scale and datum", () => {
     expect(datumLabel(0)).toBe("±0.00 m");
     expect(datumLabel(4.2)).toBe("+4.20 m");
     expect(datumLabel(-3)).toBe("-3.00 m");
+  });
+});
+
+describe("zOnSheet", () => {
+  it("open_for_volumes_closed_for_flat_ones", () => {
+    expect(zOnSheet(4, 8, 4, 8)).toBe(true);
+    expect(zOnSheet(0, 4, 4, 8)).toBe(false);
+    expect(zOnSheet(8, 12, 4, 8)).toBe(false);
+    expect(zOnSheet(4, 8, 6, 6)).toBe(true);
+    expect(zOnSheet(4, 8, 8, 8)).toBe(true);
   });
 });

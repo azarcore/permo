@@ -1279,7 +1279,50 @@ a {
   color: var(--ink);
 }
 .plan__level {
+  font: inherit;
   font-weight: 600;
+  color: var(--ink);
+  background: none;
+  border: 0;
+  padding: 0;
+  text-align: left;
+}
+button.plan__level {
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--line);
+  text-underline-offset: 3px;
+}
+button.plan__level[aria-pressed="true"] {
+  color: var(--act);
+  text-decoration-color: var(--act);
+}
+.plan__chip {
+  align-self: flex-start;
+  padding: 1px 6px;
+  border: 1px solid var(--draw);
+  border-radius: var(--r-s);
+  font-size: 0.75rem;
+  color: var(--ink);
+}
+.plan__chip.room--green {
+  background: var(--ok-bg);
+  border-color: var(--ok);
+}
+.plan__chip.room--conditional {
+  background: var(--ctl-bg);
+  border-color: var(--ctl);
+  border-style: double;
+}
+.plan__chip.room--red {
+  background: var(--no-bg);
+  border-color: var(--no);
+  border-style: solid dashed;
+}
+.plan__chip.room--unknown {
+  background: var(--unk-bg);
+  border-color: var(--unk);
+  border-style: dotted;
 }
 .plan__datum {
   color: var(--ink-2);

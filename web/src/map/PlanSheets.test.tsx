@@ -73,7 +73,7 @@ describe("PlanSheets", () => {
 
   it("not_current_greys_every_room", () => {
     render(<PlanSheets {...props({ current: false })} />);
-    const rooms = screen.getAllByRole("button");
+    const rooms = [...document.querySelectorAll("g[role=button]")];
     expect(rooms.length).toBe(7);
     for (const r of rooms) {
       expect(r.getAttribute("class")).toContain("room--unknown");
@@ -121,7 +121,7 @@ describe("PlanSheets", () => {
   it("level_filter_shows_one_sheet", () => {
     render(<PlanSheets {...props({ level: "L2" })} />);
     expect(sheetNames()).toEqual(["Level 2 plan"]);
-    expect(screen.getAllByRole("button").length).toBe(3);
+    expect(document.querySelectorAll("g[role=button]").length).toBe(3);
   });
 
   it("room_click_selects", () => {
@@ -129,5 +129,30 @@ describe("PlanSheets", () => {
     render(<PlanSheets {...props({ onSelect })} />);
     fireEvent.click(screen.getByRole("button", { name: /^Level 2 office/ }));
     expect(onSelect).toHaveBeenCalledWith("L2-office");
+  });
+
+  it("volume_touching_boundary_not_on_neighbour_sheets", () => {
+    const slab = { id: "SLAB", volume: box(1, 1, 4, 3, 3, 8) } as unknown as PermitView;
+    render(<PlanSheets {...props({ permits: [slab] })} />);
+    expect(within(screen.getByRole("group", { name: "Level 2 plan" })).getByText("SLAB")).toBeTruthy();
+    expect(screen.getAllByText("SLAB").length).toBe(1);
+  });
+
+  it("level_title_selects_and_shows_chip", async () => {
+    const onSelect = vi.fn();
+    render(<PlanSheets {...props({ onSelect, selected: "L2", verdicts: new Map([...verdicts, ["L2", "conditional"]]) })} />);
+    const title = screen.getByRole("button", { name: "Level 2" });
+    expect(title.getAttribute("aria-pressed")).toBe("true");
+    await userEvent.setup().click(title);
+    expect(onSelect).toHaveBeenCalledWith("L2");
+    expect(screen.getAllByText("Allowed with controls").length).toBeGreaterThan(0);
+    // Level 1 has no decision: grey chip.
+    expect(document.querySelectorAll(".plan__chip.room--unknown").length).toBe(2);
+  });
+
+  it("level_chip_grey_when_not_current", () => {
+    render(<PlanSheets {...props({ current: false, verdicts: new Map([["L2", "green"]]) })} />);
+    expect(document.querySelectorAll(".plan__chip.room--unknown").length).toBe(3);
+    expect(document.querySelectorAll(".plan__chip.room--green").length).toBe(0);
   });
 });

@@ -103,8 +103,12 @@ export interface PlanSheet {
   level: SpaceView | null;
   /** The level's own shape; [] for Other. */
   outline: PlanPart[];
+  /** The level's own floor and ceiling (the datum); for Other, its rooms' range. */
   zMin: number;
   zMax: number;
+  /** Everything on the sheet, rooms included: the range volumes are drawn against. */
+  drawMin: number;
+  drawMax: number;
   /** Parents before children. */
   rooms: PlanRoom[];
 }
@@ -138,8 +142,10 @@ export function planSheets(spaces: readonly SpaceView[]): PlanSheet[] {
     sheets.push({
       level,
       outline: level === null ? [] : projectShape(level.shape),
-      zMin: all.min[2],
-      zMax: all.max[2],
+      zMin: level === null ? all.min[2] : own.min[2],
+      zMax: level === null ? all.max[2] : own.max[2],
+      drawMin: all.min[2],
+      drawMax: all.max[2],
       rooms,
     });
   }
@@ -159,6 +165,16 @@ export function roomsOverlapping(volume: Shape, spaces: readonly SpaceView[]): S
   return groupByLevel(spaces)
     .flatMap((g) => g.spaces)
     .filter((s) => !s.level && overlaps(box, bounds3(s.shape)));
+}
+
+/**
+ * Whether a volume spanning [vMin, vMax] is drawn on a sheet spanning
+ * [sheetMin, sheetMax]: positive-length overlap, so touching a boundary
+ * doesn't count; a zero-height volume counts where the closed range holds it.
+ */
+export function zOnSheet(sheetMin: number, sheetMax: number, vMin: number, vMax: number): boolean {
+  if (vMin === vMax) return vMin >= sheetMin && vMin <= sheetMax;
+  return Math.min(vMax, sheetMax) > Math.max(vMin, sheetMin);
 }
 
 const BARS = [1, 2, 5, 10, 20] as const;

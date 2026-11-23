@@ -10,11 +10,11 @@ import { shownVerdict, verdictLabel, type VerdictShown } from "../verdict/Verdic
 import {
   bounds3,
   datumLabel,
-  overlaps,
   partsBounds,
   planSheets,
   projectShape,
   scaleBarMetres,
+  zOnSheet,
   type PlanPart,
   type PlanSheet,
 } from "./plan";
@@ -66,6 +66,35 @@ function sheetBox(sheet: PlanSheet): Box {
   const own = partsBounds(sheet.outline);
   const b = Number.isFinite(own[0]) ? own : partsBounds(sheet.rooms.flatMap((r) => r.parts));
   return Number.isFinite(b[0]) ? b : [0, 0, 10, 10];
+}
+
+const ICONS: Record<VerdictShown, string> = { green: "✓", conditional: "!", red: "✕", unknown: "?" };
+
+/** The level's name as a button (the level is the sheet's frame) with its verdict chip. */
+function LevelTitle({
+  id,
+  name,
+  shown,
+  selected,
+  onSelect,
+}: {
+  id: string;
+  name: string;
+  shown: VerdictShown;
+  selected: boolean;
+  onSelect(space: string): void;
+}) {
+  return (
+    <>
+      <button type="button" className="plan__level" aria-pressed={selected} onClick={() => onSelect(id)}>
+        {name}
+      </button>
+      <span className={`plan__chip room--${shown}`}>
+        <span aria-hidden="true">{ICONS[shown]} </span>
+        {verdictLabel(shown)}
+      </span>
+    </>
+  );
 }
 
 export function PlanSheets({
@@ -154,7 +183,17 @@ export function PlanSheets({
         return (
           <div className="plan__sheet" key={sheet.level?.id ?? "other"}>
             <div className="plan__head">
-              <span className="plan__level">{name}</span>
+              {sheet.level === null ? (
+                <span className="plan__level">{name}</span>
+              ) : (
+                <LevelTitle
+                  id={sheet.level.id}
+                  name={name}
+                  shown={shownVerdict(verdicts.get(sheet.level.id), current)}
+                  selected={selected === sheet.level.id}
+                  onSelect={onSelect}
+                />
+              )}
               {sheet.level !== null && <span className="plan__datum">{datumLabel(sheet.zMin)}</span>}
             </div>
             <svg
@@ -204,7 +243,7 @@ export function PlanSheets({
                 );
               })}
               {volumes
-                .filter((v) => overlaps({ min: [-Infinity, -Infinity, sheet.zMin], max: [Infinity, Infinity, sheet.zMax] }, v.b))
+                .filter((v) => zOnSheet(sheet.drawMin, sheet.drawMax, v.b.min[2], v.b.max[2]))
                 .map((v) => {
                   const [x0, , x1, y1] = partsBounds(v.parts);
                   return (

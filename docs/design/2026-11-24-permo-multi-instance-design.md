@@ -152,7 +152,7 @@ There is also one browser test in two-instance mode: a permit is requested throu
    - No pool read happens while the transaction holds its connection (no deadlock on a small pool).
 2. **Your own writes never seem to vanish.** This is the reasonable-person reading of "never notice".
    - Every write response already carries the new `seq`.
-   - Reads accept an optional `min_seq` (query parameter). When the instance's state is behind it, the actor catches up from the log at once, before answering. There is no waiting on a notification.
+   - Reads accept an optional minimum seq, sent as the request header `Permo-Min-Seq` so that one place in the client covers every read (decided while planning). When the instance's state is behind it, the actor catches up from the log at once, before answering. There is no waiting on a notification.
    - The web client sends the highest `seq` it has seen.
    - Test: write on A, read at once on B with `min_seq`, and the write is there.
 3. **One database time per command.**

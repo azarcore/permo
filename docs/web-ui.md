@@ -157,8 +157,12 @@ chosen with the Plans / 3D switch (remembered on this device in
   named "<room>, <verdict>" and is coloured, patterned and outlined by its
   verdict, never colour alone. A level's title is a button too, with its
   verdict as a chip.
-- *3D*: a cutaway model, levels pulled apart, rooms as solid volumes. Work
-  under a permit is a dark block, closed areas have dashed edges. It is loaded
+- *3D*: a cutaway model, levels pulled apart, rooms as solid volumes, drawn
+  as a blueprint: white lines on a deep blue sheet. Rooms keep their verdict
+  fills and patterns, work under a permit is a white block, closed areas have
+  dashed edges. The lowest level has dimension lines giving its width and
+  depth in metres, dashed column lines join the levels, a north arrow turns
+  with the model, and level labels always stay inside the canvas. It is loaded
   on demand (three.js is in its own chunk) and needs WebGL; if it cannot run,
   the list of spaces remains. The list of spaces under the map picks a room in
   either view and is the accessible alternative to the drawing.

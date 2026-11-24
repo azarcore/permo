@@ -16,17 +16,21 @@
 pub mod accounts;
 pub mod actors;
 pub mod events;
+pub mod instances;
 pub mod packs;
 pub mod signing;
 pub mod throttle;
 pub mod verify;
 pub mod views;
+pub mod write;
 
 pub use accounts::{AccountId, Principal, TokenId};
 pub use actors::ActorRecord;
 pub use events::{NewEvent, StoredEvent};
+pub use instances::InstanceRow;
 pub use signing::Reauth;
 pub use verify::{ChainError, VerifyReport};
+pub use write::{EVENTS_CHANNEL, SiteWrite, parse_notification};
 
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection, PgConnection, PgPool};
@@ -34,9 +38,11 @@ use sqlx::{Connection, PgConnection, PgPool};
 /// Advisory lock key of the single-instance guard ("PERMO").
 const INSTANCE_LOCK_KEY: i64 = 0x5045524D4F;
 
-/// Proof that this process is the only server instance using the database.
-/// Holds a dedicated session-level advisory lock, released when dropped
-/// (the server ends the session when its connection closes).
+/// Proof that this process is a (current-generation) server instance of the
+/// database. Holds a dedicated session-level advisory lock in **shared**
+/// mode, so new instances coexist, while an old single-instance binary
+/// (which asks for it exclusively) is refused. Released when dropped (the
+/// server ends the session when its connection closes).
 #[derive(Debug)]
 pub struct InstanceLock {
     _conn: PgConnection,
@@ -80,14 +86,38 @@ pub enum StoreError {
     TokenNotFound,
     #[error("crypto: {0}")]
     Crypto(String),
-    /// Another server instance holds the instance lock.
+    /// An old single-instance binary holds the instance lock exclusively.
     #[error("another permo server instance is running against this database")]
     InstanceLocked,
+    /// The per-site write lock was not granted within the lock timeout.
+    #[error("timed out waiting for the site write lock")]
+    LockTimeout,
+}
+
+/// Connection pool sizes of [`Store::connect_with`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoreOptions {
+    /// Main pool: reads, auth, throttle, tickets.
+    pub max_connections: u32,
+    /// Writer pool: locked site writes (they hold a connection while they
+    /// wait for the site lock, so they never share the main pool).
+    pub writer_max_connections: u32,
+}
+
+impl Default for StoreOptions {
+    fn default() -> Self {
+        StoreOptions {
+            max_connections: 10,
+            writer_max_connections: 8,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
 pub struct Store {
     pub pool: PgPool,
+    /// Pool of [`Store::begin_site_write`] transactions.
+    pub(crate) writer: PgPool,
     pub(crate) hashing: std::sync::Arc<accounts::HashLimiter>,
     /// **Test-only** (feature `test-faults`): shared by every clone.
     #[cfg(feature = "test-faults")]
@@ -95,14 +125,36 @@ pub struct Store {
 }
 
 impl Store {
+    /// Connects with the default pool sizes ([`StoreOptions::default`]).
     pub async fn connect(url: &str) -> Result<Store, StoreError> {
-        let pool = PgPoolOptions::new().connect(url).await?;
-        Ok(Store::from_pool(pool))
+        Store::connect_with(url, StoreOptions::default()).await
     }
 
+    /// Connects a main pool and a separate writer pool.
+    pub async fn connect_with(url: &str, opts: StoreOptions) -> Result<Store, StoreError> {
+        let pool = PgPoolOptions::new()
+            .max_connections(opts.max_connections)
+            .connect(url)
+            .await?;
+        let writer = PgPoolOptions::new()
+            .max_connections(opts.writer_max_connections)
+            .connect(url)
+            .await?;
+        Ok(Store::new(pool, writer))
+    }
+
+    /// A store over an existing pool. The writer pool is a clone of the same
+    /// pool (one shared set of connections): callers that need the
+    /// separation (the server) use [`Store::connect_with`]; tests and tools
+    /// that bring their own pool keep working unchanged.
     pub fn from_pool(pool: PgPool) -> Store {
+        Store::new(pool.clone(), pool)
+    }
+
+    fn new(pool: PgPool, writer: PgPool) -> Store {
         Store {
             pool,
+            writer,
             hashing: accounts::HashLimiter::new(),
             #[cfg(feature = "test-faults")]
             fail_after_commit: Default::default(),
@@ -136,12 +188,14 @@ impl Store {
         faults::insert(&faults::HANG_ON_APPEND, site);
     }
 
-    /// Takes the single-instance advisory lock on a connection detached
-    /// from the pool, held by the returned guard; `InstanceLocked` if another
-    /// session holds it.
+    /// Takes the instance advisory lock in **shared** mode on a connection
+    /// detached from the pool, held by the returned guard. Shared holders
+    /// coexist; `InstanceLocked` if a session holds it exclusively (an old
+    /// single-instance binary), and an exclusive `pg_try_advisory_lock` on
+    /// the key fails while any guard lives.
     pub async fn acquire_instance_lock(&self) -> Result<InstanceLock, StoreError> {
         let mut conn = self.pool.acquire().await?.detach();
-        let (locked,): (bool,) = sqlx::query_as("SELECT pg_try_advisory_lock($1)")
+        let (locked,): (bool,) = sqlx::query_as("SELECT pg_try_advisory_lock_shared($1)")
             .bind(INSTANCE_LOCK_KEY)
             .fetch_one(&mut conn)
             .await?;

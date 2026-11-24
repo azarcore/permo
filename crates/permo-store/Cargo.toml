@@ -31,3 +31,4 @@ test-faults = []
 [dev-dependencies]
 serde_json = { workspace = true }
 permo-spatial = { path = "../permo-spatial" }
+tokio = { workspace = true, features = ["time"] }

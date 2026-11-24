@@ -19,7 +19,7 @@ use permo_server::{
     ActorConfig, ActorError, HandleError, HookAction, RegistryError, ServerConfig, SiteHandle,
     SiteRegistry, serve_on,
 };
-use permo_store::{Store, StoreError};
+use permo_store::Store;
 use serde_json::{Value, json};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{ConnectOptions, PgPool};
@@ -307,29 +307,37 @@ async fn other_sites_unaffected_by_crash(pool: PgPool) {
     registry.shutdown().await;
 }
 
+/// Whether a new session can take the instance key exclusively, as an old
+/// single-instance binary would (released again at once when it can).
+async fn exclusive_available(pool: &PgPool) -> bool {
+    let mut conn = pool.acquire().await.unwrap().detach();
+    let (got,): (bool,) = sqlx::query_as("SELECT pg_try_advisory_lock($1)")
+        .bind(0x0050_4552_4D4F_i64)
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    got
+}
+
 #[sqlx::test(migrations = "../permo-store/migrations")]
-async fn second_instance_refused(pool: PgPool) {
-    let store = Store::from_pool(pool);
+async fn instances_share_the_lock_and_exclude_old_binaries(pool: PgPool) {
+    let store = Store::from_pool(pool.clone());
     let first = store.acquire_instance_lock().await.unwrap();
-    let second = store.acquire_instance_lock().await;
-    assert!(
-        matches!(second, Err(StoreError::InstanceLocked)),
-        "{second:?}"
-    );
-    // Released on drop (the server notices the closed session).
+    let second = store.acquire_instance_lock().await.unwrap();
+    assert!(!exclusive_available(&pool).await);
     drop(first);
-    let mut reacquired = None;
+    assert!(!exclusive_available(&pool).await, "second still holds it");
+    // Released on drop (the server notices the closed session).
+    drop(second);
+    let mut free = false;
     for _ in 0..100 {
-        match store.acquire_instance_lock().await {
-            Ok(lock) => {
-                reacquired = Some(lock);
-                break;
-            }
-            Err(StoreError::InstanceLocked) => tokio::time::sleep(Duration::from_millis(50)).await,
-            Err(e) => panic!("{e:?}"),
+        if exclusive_available(&pool).await {
+            free = true;
+            break;
         }
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(reacquired.is_some());
+    assert!(free);
 }
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
@@ -551,10 +559,9 @@ async fn abandoned_actor_keeps_instance_lock(pool_opts: PgPoolOptions, opts: PgC
         .unwrap()
         .unwrap();
 
-    let refused = Store::from_pool(pool.clone()).acquire_instance_lock().await;
     assert!(
-        matches!(refused, Err(StoreError::InstanceLocked)),
-        "the lock was released with an abandoned actor: {refused:?}"
+        !exclusive_available(&pool).await,
+        "the lock was released with an abandoned actor"
     );
     // Cleanup: end the session that holds the kept lock (as process exit
     // would); then the lock is free again.

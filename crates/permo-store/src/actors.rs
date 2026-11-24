@@ -18,6 +18,29 @@ pub struct ActorRecord {
     pub erased_at: Option<Timestamp>,
 }
 
+/// The record of actor `id`, read through `ex`.
+pub(crate) async fn fetch_actor<'e>(
+    ex: impl sqlx::PgExecutor<'e>,
+    id: &ActorId,
+) -> Result<Option<ActorRecord>, StoreError> {
+    let row = sqlx::query(
+        "SELECT display_name, contact, created_at, erased_at FROM actors WHERE actor_id = $1",
+    )
+    .bind(id.as_str())
+    .fetch_optional(ex)
+    .await?;
+    row.map(|r| {
+        Ok(ActorRecord {
+            id: id.clone(),
+            display_name: r.try_get("display_name")?,
+            contact: r.try_get("contact")?,
+            created_at: r.try_get("created_at")?,
+            erased_at: r.try_get("erased_at")?,
+        })
+    })
+    .transpose()
+}
+
 impl Store {
     /// Registers an actor with id `act_<uuid v4 simple>`.
     pub async fn create_actor(
@@ -40,22 +63,7 @@ impl Store {
     }
 
     pub async fn actor(&self, id: &ActorId) -> Result<Option<ActorRecord>, StoreError> {
-        let row = sqlx::query(
-            "SELECT display_name, contact, created_at, erased_at FROM actors WHERE actor_id = $1",
-        )
-        .bind(id.as_str())
-        .fetch_optional(&self.pool)
-        .await?;
-        row.map(|r| {
-            Ok(ActorRecord {
-                id: id.clone(),
-                display_name: r.try_get("display_name")?,
-                contact: r.try_get("contact")?,
-                created_at: r.try_get("created_at")?,
-                erased_at: r.try_get("erased_at")?,
-            })
-        })
-        .transpose()
+        fetch_actor(&self.pool, id).await
     }
 
     /// The display name of each of `ids`, in one query. Every requested id

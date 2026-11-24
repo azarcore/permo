@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use permo_core::Timestamp;
 use permo_events::{EventBody, MemoryResolver, OutcomeDto, PackPin, content_hash, truncate_micros};
 use permo_pack::{PackSources, load_pack_from_sources};
-use sqlx::Row;
+use sqlx::{PgConnection, Row};
 
 use crate::{Store, StoreError};
 
@@ -96,41 +96,8 @@ impl Store {
     /// recomputed hash no longer matches the stored hash → `PackHashMismatch`
     /// (altered rows are never handed out).
     pub async fn pack_sources(&self, pin: &PackPin) -> Result<PackSources, StoreError> {
-        let not_found = || StoreError::PackNotFound {
-            id: pin.id.clone(),
-            version: pin.version.clone(),
-        };
-        let stored: String = sqlx::query(
-            "SELECT content_hash FROM pack_versions WHERE pack_id = $1 AND version = $2",
-        )
-        .bind(&pin.id)
-        .bind(&pin.version)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(not_found)?
-        .try_get("content_hash")?;
-        if stored != pin.content_hash {
-            return Err(not_found());
-        }
-        let rows = sqlx::query(
-            "SELECT file_name, content FROM pack_files WHERE pack_id = $1 AND version = $2",
-        )
-        .bind(&pin.id)
-        .bind(&pin.version)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut sources = PackSources::new();
-        for r in &rows {
-            sources.insert(r.try_get("file_name")?, r.try_get("content")?);
-        }
-        let actual = content_hash(&sources);
-        if actual != stored {
-            return Err(StoreError::PackHashMismatch {
-                id: pin.id.clone(),
-                version: pin.version.clone(),
-            });
-        }
-        Ok(sources)
+        let mut conn = self.pool.acquire().await?;
+        load_pack_sources(&mut conn, pin).await
     }
 
     /// A resolver holding every pack pinned by the `SiteCreated` body and
@@ -163,4 +130,46 @@ impl Store {
         }
         Ok(MemoryResolver(map))
     }
+}
+
+/// [`Store::pack_sources`] on one connection (a pool connection or a
+/// transaction's).
+pub(crate) async fn load_pack_sources(
+    conn: &mut PgConnection,
+    pin: &PackPin,
+) -> Result<PackSources, StoreError> {
+    let not_found = || StoreError::PackNotFound {
+        id: pin.id.clone(),
+        version: pin.version.clone(),
+    };
+    let stored: String =
+        sqlx::query("SELECT content_hash FROM pack_versions WHERE pack_id = $1 AND version = $2")
+            .bind(&pin.id)
+            .bind(&pin.version)
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or_else(not_found)?
+            .try_get("content_hash")?;
+    if stored != pin.content_hash {
+        return Err(not_found());
+    }
+    let rows = sqlx::query(
+        "SELECT file_name, content FROM pack_files WHERE pack_id = $1 AND version = $2",
+    )
+    .bind(&pin.id)
+    .bind(&pin.version)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut sources = PackSources::new();
+    for r in &rows {
+        sources.insert(r.try_get("file_name")?, r.try_get("content")?);
+    }
+    let actual = content_hash(&sources);
+    if actual != stored {
+        return Err(StoreError::PackHashMismatch {
+            id: pin.id.clone(),
+            version: pin.version.clone(),
+        });
+    }
+    Ok(sources)
 }

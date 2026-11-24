@@ -91,7 +91,7 @@ pub(crate) async fn fetch_events<'e>(
     rows.iter().map(stored_from_row).collect()
 }
 
-fn stored_from_row(r: &sqlx::postgres::PgRow) -> Result<StoredEvent, StoreError> {
+pub(crate) fn stored_from_row(r: &sqlx::postgres::PgRow) -> Result<StoredEvent, StoreError> {
     Ok(StoredEvent {
         seq: r.try_get("seq")?,
         kind: r.try_get("kind")?,
@@ -116,7 +116,92 @@ pub(crate) async fn fetch_head<'e>(
     Ok((row.try_get("head_seq")?, row.try_get("head_hash")?))
 }
 
+/// `(head_seq, head_hash)` of `site` with its `sites` row locked
+/// (`FOR UPDATE`) until the transaction ends; unknown → `SiteNotFound`.
+pub(crate) async fn lock_head(
+    tx: &mut Transaction<'_, Postgres>,
+    site: &SiteId,
+) -> Result<(i64, String), StoreError> {
+    let row = sqlx::query("SELECT head_seq, head_hash FROM sites WHERE site_id = $1 FOR UPDATE")
+        .bind(site.as_str())
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(StoreError::SiteNotFound)?;
+    Ok((row.try_get("head_seq")?, row.try_get("head_hash")?))
+}
+
+/// The shared append: with the head `(head_seq, head_hash)` read under the
+/// row lock, checks `expected_head` (`SeqConflict`, nothing written), inserts
+/// the chained events and moves the head. Returns the stored events and the
+/// new `(head_seq, head_hash)`.
+pub(crate) async fn append_chained(
+    tx: &mut Transaction<'_, Postgres>,
+    site: &SiteId,
+    head_seq: i64,
+    head_hash: &str,
+    expected_head: i64,
+    events: &[NewEvent],
+) -> Result<(Vec<StoredEvent>, (i64, String)), StoreError> {
+    if head_seq != expected_head {
+        return Err(StoreError::SeqConflict {
+            expected: expected_head,
+            actual: head_seq,
+        });
+    }
+    let mut prev_hash = head_hash.to_string();
+    let mut out = Vec::with_capacity(events.len());
+    let mut seq = head_seq;
+    for ev in events {
+        seq += 1;
+        let stored = chained(site, seq, &prev_hash, ev)?;
+        insert(tx, site, &stored).await?;
+        prev_hash.clone_from(&stored.hash);
+        out.push(stored);
+    }
+    sqlx::query("UPDATE sites SET head_seq = $2, head_hash = $3 WHERE site_id = $1")
+        .bind(site.as_str())
+        .bind(seq)
+        .bind(&prev_hash)
+        .execute(&mut **tx)
+        .await?;
+    Ok((out, (seq, prev_hash)))
+}
+
+/// Events of `site` with `seq > after`, ordered, read through `ex`.
+pub(crate) async fn fetch_events_after<'e>(
+    ex: impl PgExecutor<'e>,
+    site: &SiteId,
+    after: i64,
+) -> Result<Vec<StoredEvent>, StoreError> {
+    let rows = sqlx::query(
+        "SELECT seq, kind, schema_version, recorded_at, payload, prev_hash, hash \
+         FROM events WHERE site_id = $1 AND seq > $2 ORDER BY seq",
+    )
+    .bind(site.as_str())
+    .bind(after)
+    .fetch_all(ex)
+    .await?;
+    rows.iter().map(stored_from_row).collect()
+}
+
 impl Store {
+    /// Events of `site` with `seq > after`, ordered by `seq`.
+    pub async fn events_after(
+        &self,
+        site: &SiteId,
+        after: i64,
+    ) -> Result<Vec<StoredEvent>, StoreError> {
+        fetch_events_after(&self.pool, site, after).await
+    }
+
+    /// The database clock (`clock_timestamp()`), truncated to microseconds.
+    pub async fn db_now(&self) -> Result<Timestamp, StoreError> {
+        let (now,): (Timestamp,) = sqlx::query_as("SELECT clock_timestamp()")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(truncate_micros(now))
+    }
+
     /// Creates `site` with its first event (seq 1, genesis `prev_hash`).
     /// `first.body` must be `SiteCreated` naming this site.
     pub async fn create_site(
@@ -162,35 +247,9 @@ impl Store {
             std::future::pending::<()>().await;
         }
         let mut tx = self.pool.begin().await?;
-        let row =
-            sqlx::query("SELECT head_seq, head_hash FROM sites WHERE site_id = $1 FOR UPDATE")
-                .bind(site.as_str())
-                .fetch_optional(&mut *tx)
-                .await?
-                .ok_or(StoreError::SiteNotFound)?;
-        let head_seq: i64 = row.try_get("head_seq")?;
-        let mut prev_hash: String = row.try_get("head_hash")?;
-        if head_seq != expected_head {
-            return Err(StoreError::SeqConflict {
-                expected: expected_head,
-                actual: head_seq,
-            });
-        }
-        let mut out = Vec::with_capacity(events.len());
-        let mut seq = head_seq;
-        for ev in events {
-            seq += 1;
-            let stored = chained(site, seq, &prev_hash, ev)?;
-            insert(&mut tx, site, &stored).await?;
-            prev_hash.clone_from(&stored.hash);
-            out.push(stored);
-        }
-        sqlx::query("UPDATE sites SET head_seq = $2, head_hash = $3 WHERE site_id = $1")
-            .bind(site.as_str())
-            .bind(seq)
-            .bind(&prev_hash)
-            .execute(&mut *tx)
-            .await?;
+        let (head_seq, head_hash) = lock_head(&mut tx, site).await?;
+        let (out, _) =
+            append_chained(&mut tx, site, head_seq, &head_hash, expected_head, events).await?;
         tx.commit().await?;
         #[cfg(feature = "test-faults")]
         if self

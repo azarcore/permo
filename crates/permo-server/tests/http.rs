@@ -494,7 +494,10 @@ async fn raw_http(addr: std::net::SocketAddr, request: &str) -> String {
 }
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
-async fn serve_on_serves_and_refuses_second_instance(_pool: PgPoolOptions, opts: PgConnectOptions) {
+async fn serve_on_serves_and_refuses_an_exclusive_holder(
+    _pool: PgPoolOptions,
+    opts: PgConnectOptions,
+) {
     let url = opts.to_url_lossy().to_string();
     let cfg = ServerConfig::from_toml(
         "request_timeout_secs = 30",
@@ -525,7 +528,26 @@ async fn serve_on_serves_and_refuses_second_instance(_pool: PgPoolOptions, opts:
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert!(response.contains(r#"{"status":"ok"}"#), "{response}");
 
-    // A second instance against the same database is refused.
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    // An old single-instance binary (exclusive holder) makes startup refuse.
+    let mut old = opts.connect().await.unwrap();
+    for _ in 0..100 {
+        let (got,): (bool,) = sqlx::query_as("SELECT pg_try_advisory_lock($1)")
+            .bind(0x0050_4552_4D4F_i64)
+            .fetch_one(&mut old)
+            .await
+            .unwrap();
+        if got {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let second = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let refused = serve_on(second, cfg, clock, std::future::pending()).await;
     let err = refused.unwrap_err();
@@ -536,13 +558,6 @@ async fn serve_on_serves_and_refuses_second_instance(_pool: PgPoolOptions, opts:
         ),
         "{err:#}"
     );
-
-    stop.send(()).unwrap();
-    tokio::time::timeout(Duration::from_secs(10), server)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
 }
 
 // ---------------------------------------------------------------------------

@@ -361,7 +361,7 @@ impl Actor {
             command,
         };
         let before = self.service.state().seq;
-        let first = self.service.execute(env.clone()).await;
+        let first = self.service.execute(env.clone()).await.map(|e| e.body);
         self.publish_reloaded(before, &first).await;
         let body = match first {
             // The service was stale — an earlier ambiguous append whose
@@ -370,7 +370,7 @@ impl Actor {
             // executed, so retry once.
             Err(ServiceError::Conflict) => {
                 let before = self.service.state().seq;
-                let retry = self.service.execute(env).await;
+                let retry = self.service.execute(env).await.map(|e| e.body);
                 self.publish_reloaded(before, &retry).await;
                 retry?
             }
@@ -385,7 +385,11 @@ impl Actor {
         let now = truncate_micros(self.clock.now());
         let before = self.service.state().seq;
         let outcome = AssertUnwindSafe(async {
-            let outcome = self.service.execute_tick(now).await;
+            let outcome = self
+                .service
+                .execute_tick_at(now)
+                .await
+                .map(|(executed, _)| executed.map(|e| e.body));
             self.publish_reloaded(before, &outcome).await;
             outcome
         })

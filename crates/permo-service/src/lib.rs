@@ -11,16 +11,21 @@
 //! Site service: one site's in-memory state backed by its event log.
 //!
 //! A site is opened by verifying its hash chain and replaying every event.
-//! A command is executed on a clone of the state, its event appended
-//! atomically after the state's head, and only then does the clone replace
-//! the state — the in-memory state is never ahead of the database. A stale
-//! service (another writer appended first) reloads and reports `Conflict`.
+//! Every command and tick runs inside the store's locked per-site write
+//! ([`permo_store::SiteWrite`]): the service first catches up on events other
+//! instances recorded, takes the time from the database clock, runs its
+//! pre-checks on the transaction's connection, evaluates the command on a
+//! clone of the state, appends its event and commits, and only then does the
+//! clone replace the state — the in-memory state is never ahead of the
+//! database. Should the head still move (it cannot under the lock), the
+//! service reloads and reports `Conflict`.
 //! Any other append failure is ambiguous — the connection may have dropped
 //! after PostgreSQL committed — so the service reloads from the log and
 //! reports `OutcomeUnknown`.
 //!
-//! Before executing, the service checks what only it can know: the command
-//! time is at most [`MAX_CLOCK_LEAD`] ahead of the server clock
+//! Before executing, the service checks what only it can know: a caller
+//! supplied command time is at most [`MAX_CLOCK_LEAD`] ahead of the
+//! database clock
 //! (`FutureTime`); every actor the command references is registered and
 //! not erased — except a `RevokeRole` target, which only needs to be
 //! registered, so an erased actor's roles can still be removed
@@ -34,10 +39,10 @@ use chrono::TimeDelta;
 use permo_core::{ActorId, Clock, SiteId, Timestamp};
 use permo_events::{
     Command, CommandEnvelope, CommandRejected, ENGINE_VERSION, EventBody, MemoryResolver,
-    OutcomeDto, PackPin, ReplayError, SITE_ADMIN, SiteState, decode, replay, truncate_micros,
+    OutcomeDto, PackPin, ReplayError, SITE_ADMIN, SiteState, decode, replay,
 };
 use permo_mod_permits::{Permit, PermitBook, Transition};
-use permo_store::{ChainError, NewEvent, Store, StoreError};
+use permo_store::{ChainError, NewEvent, SiteWrite, Store, StoreError};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServiceError {
@@ -100,9 +105,10 @@ fn referenced_actors(env: &CommandEnvelope) -> Vec<(&ActorId, Need)> {
     ids
 }
 
-/// Whether `id` is a registered, non-erased actor.
-async fn is_live(store: &Store, id: &ActorId) -> Result<bool, ServiceError> {
-    Ok(store
+/// Whether `id` is a registered, non-erased actor (read in the write
+/// transaction).
+async fn is_live(write: &mut SiteWrite, id: &ActorId) -> Result<bool, ServiceError> {
+    Ok(write
         .actor(id)
         .await?
         .is_some_and(|record| record.erased_at.is_none()))
@@ -110,13 +116,13 @@ async fn is_live(store: &Store, id: &ActorId) -> Result<bool, ServiceError> {
 
 /// Every id must be registered, and not erased where `Need::Live`.
 async fn require_actors<'a>(
-    store: &Store,
+    write: &mut SiteWrite,
     ids: impl IntoIterator<Item = (&'a ActorId, Need)>,
 ) -> Result<(), ServiceError> {
     for (id, need) in ids {
         let ok = match need {
-            Need::Live => is_live(store, id).await?,
-            Need::Registered => store.actor(id).await?.is_some(),
+            Need::Live => is_live(write, id).await?,
+            Need::Registered => write.actor(id).await?.is_some(),
         };
         if !ok {
             return Err(ServiceError::UnknownActor(id.clone()));
@@ -130,7 +136,7 @@ async fn require_actors<'a>(
 /// With no other holder at all, `SiteState` records `LastAdmin` instead; a
 /// non-admin's attempt is recorded as `Forbidden`.
 async fn require_live_admin_left(
-    store: &Store,
+    write: &mut SiteWrite,
     state: &SiteState,
     env: &CommandEnvelope,
 ) -> Result<(), ServiceError> {
@@ -150,7 +156,7 @@ async fn require_live_admin_left(
         return Ok(());
     }
     for holder in others {
-        if is_live(store, holder).await? {
+        if is_live(write, holder).await? {
             return Ok(());
         }
     }
@@ -176,14 +182,57 @@ fn same_permits(before: &PermitBook, after: &PermitBook) -> bool {
         .eq(after.permits().map(normalized))
 }
 
+/// The pins an applied event may bring into the resolver (as
+/// `Store::resolver_for` collects them).
+fn new_pins(body: &EventBody) -> &[PackPin] {
+    match body {
+        EventBody::SiteCreated { packs, .. } => packs,
+        EventBody::PacksActivated { packs, outcome, .. } if !matches!(outcome, OutcomeDto::Error { error } if error == "Forbidden") => {
+            packs
+        }
+        _ => &[],
+    }
+}
+
+/// What one write recorded.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Executed {
+    pub seq: i64,
+    pub body: EventBody,
+    /// Events other instances recorded that this write applied first.
+    pub caught_up: Vec<CaughtUp>,
+}
+
+/// An event recorded by another instance, applied by catch-up.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaughtUp {
+    pub seq: i64,
+    pub body: EventBody,
+}
+
+/// How a write gets its command and its time.
+enum Mode {
+    /// Caller-supplied envelope; `FutureTime` is checked against database time.
+    Supplied(CommandEnvelope),
+    /// Database time.
+    Now(Option<ActorId>, Command),
+    /// A tick at database time (`None`) or at a caller-supplied time.
+    Tick(Option<Timestamp>),
+}
+
 /// One open site.
 pub struct SiteService {
     store: Store,
+    #[allow(dead_code)]
     clock: Arc<dyn Clock>,
     site: SiteId,
     state: SiteState,
     /// Every pack pinned by the site's events so far.
     resolver: MemoryResolver,
+    /// Events applied by catch-up whose write then failed (or was discarded):
+    /// not yet handed to the caller. Drained by the next success, by
+    /// [`SiteService::catch_up`] and by [`SiteService::take_caught_up`].
+    unreported: Vec<CaughtUp>,
 }
 
 impl SiteService {
@@ -200,8 +249,15 @@ impl SiteService {
     ) -> Result<SiteService, ServiceError> {
         // Collected first: a closure-carrying iterator held across the
         // awaits would keep this future from being provably `Send`.
-        let needs: Vec<(&ActorId, Need)> = admins.iter().map(|a| (a, Need::Live)).collect();
-        require_actors(&store, needs).await?;
+        for id in &admins {
+            let live = store
+                .actor(id)
+                .await?
+                .is_some_and(|record| record.erased_at.is_none());
+            if !live {
+                return Err(ServiceError::UnknownActor(id.clone()));
+            }
+        }
         let body = EventBody::SiteCreated {
             site: site.as_str().to_string(),
             engine_version: ENGINE_VERSION.to_string(),
@@ -217,7 +273,7 @@ impl SiteService {
                 &site,
                 NewEvent {
                     body,
-                    recorded_at: truncate_micros(clock.now()),
+                    recorded_at: store.db_now().await?,
                 },
             )
             .await?;
@@ -227,6 +283,7 @@ impl SiteService {
             site,
             state,
             resolver,
+            unreported: Vec::new(),
         })
     }
 
@@ -267,25 +324,166 @@ impl SiteService {
             site,
             state,
             resolver,
+            unreported: Vec::new(),
         })
     }
 
-    /// Executes `env` and appends its event. Rejected commands write
-    /// nothing. On a sequence conflict the site is reloaded and `Conflict`
-    /// returned; on any other append failure it is reloaded and
-    /// `OutcomeUnknown` returned; on any error the state is unchanged (or
-    /// reloaded).
-    pub async fn execute(&mut self, env: CommandEnvelope) -> Result<EventBody, ServiceError> {
-        self.require_not_future(env.now)?;
-        require_actors(&self.store, referenced_actors(&env)).await?;
-        require_live_admin_left(&self.store, &self.state, &env).await?;
+    /// Executes `env` (caller-supplied time: CLI scenarios, tests) under the
+    /// site lock and appends its event. `FutureTime` is checked against the
+    /// database time, which is also what the event is recorded with.
+    /// Rejected commands write nothing. See the module docs for conflicts
+    /// and ambiguous appends.
+    pub async fn execute(&mut self, env: CommandEnvelope) -> Result<Executed, ServiceError> {
+        // Only a discarded tick yields `None`; neither mode here discards.
+        self.write(Mode::Supplied(env))
+            .await?
+            .0
+            .ok_or(ServiceError::Conflict)
+    }
+
+    /// Executes `command` with `env.now` = the write transaction's database
+    /// time.
+    pub async fn execute_now(
+        &mut self,
+        actor: Option<ActorId>,
+        command: Command,
+    ) -> Result<Executed, ServiceError> {
+        self.write(Mode::Now(actor, command))
+            .await?
+            .0
+            .ok_or(ServiceError::Conflict)
+    }
+
+    /// Executes `Command::Tick` (not attributed) at the database time. A tick
+    /// which changed nothing — outcome `Ok`, no permit in `changed`, and
+    /// every permit equal to its state before the tick (ignoring decision
+    /// timestamps) — is discarded: nothing is appended, the state (including
+    /// `seq` and `last_now`) is unchanged and `(None, caught_up)` is
+    /// returned. Re-checks that reproduce the same decisions do not force
+    /// recording. Replay stays exact: a discarded tick is neither applied
+    /// live nor replayed, and it changed no permit and no activity.
+    pub async fn execute_tick(
+        &mut self,
+    ) -> Result<(Option<Executed>, Vec<CaughtUp>), ServiceError> {
+        self.write(Mode::Tick(None)).await
+    }
+
+    /// [`SiteService::execute_tick`] at a caller-supplied time (checked for
+    /// `FutureTime` against the database time); for tests and tools.
+    pub async fn execute_tick_at(
+        &mut self,
+        now: Timestamp,
+    ) -> Result<(Option<Executed>, Vec<CaughtUp>), ServiceError> {
+        self.write(Mode::Tick(Some(now))).await
+    }
+
+    /// Applies the events recorded after the in-memory head (pool read, no
+    /// lock) and returns them, together with any events an earlier failed
+    /// write applied but never reported.
+    pub async fn catch_up(&mut self) -> Result<Vec<CaughtUp>, ServiceError> {
+        let events = self.store.events_after(&self.site, self.state.seq).await?;
+        for event in events {
+            let mut resolver = self.resolver.clone();
+            let body = decode(&event.payload).map_err(ReplayError::from)?;
+            for pin in new_pins(&body) {
+                if !resolver.0.contains_key(pin) {
+                    resolver
+                        .0
+                        .insert(pin.clone(), self.store.pack_sources(pin).await?);
+                }
+            }
+            self.apply_caught_up(event.seq, body, resolver)?;
+        }
+        Ok(std::mem::take(&mut self.unreported))
+    }
+
+    /// Takes the events applied by catch-up during a write that then failed
+    /// (so they were not in any `Executed`).
+    pub fn take_caught_up(&mut self) -> Vec<CaughtUp> {
+        std::mem::take(&mut self.unreported)
+    }
+
+    /// Applies one recorded event (the next in sequence) on a clone; only a
+    /// successful apply replaces the state.
+    fn apply_caught_up(
+        &mut self,
+        seq: i64,
+        body: EventBody,
+        resolver: MemoryResolver,
+    ) -> Result<(), ServiceError> {
+        if seq != self.state.seq + 1 {
+            return Err(ChainError::HeadMismatch {
+                head_seq: seq,
+                last_seq: self.state.seq,
+            }
+            .into());
+        }
+        let mut next = self.state.clone();
+        next.apply(&body, &resolver)?;
+        self.state = next;
+        self.resolver = resolver;
+        self.unreported.push(CaughtUp { seq, body });
+        Ok(())
+    }
+
+    /// The locked write (module docs): lock, catch up, database time,
+    /// `FutureTime`, pre-checks, evaluate on a clone, append, commit,
+    /// replace the state. `Ok((None, _))` only for a discarded tick.
+    async fn write(
+        &mut self,
+        mode: Mode,
+    ) -> Result<(Option<Executed>, Vec<CaughtUp>), ServiceError> {
+        // 1. Lock.
+        let mut write = self.store.begin_site_write(&self.site).await?;
+        // 2. Catch up (applied even if the command is then rejected).
+        let events = write.events_after(self.state.seq).await?;
+        for event in events {
+            let mut resolver = self.resolver.clone();
+            let body = decode(&event.payload).map_err(ReplayError::from)?;
+            for pin in new_pins(&body) {
+                if !resolver.0.contains_key(pin) {
+                    resolver
+                        .0
+                        .insert(pin.clone(), write.pack_sources(pin).await?);
+                }
+            }
+            self.apply_caught_up(event.seq, body, resolver)?;
+        }
+        // 3. Database time.
+        let now = write.now().await?;
+        let is_tick = matches!(mode, Mode::Tick(_));
+        let env = match mode {
+            Mode::Supplied(env) => env,
+            Mode::Now(actor, command) => CommandEnvelope {
+                actor,
+                now,
+                command,
+            },
+            Mode::Tick(at) => CommandEnvelope {
+                actor: None,
+                now: at.unwrap_or(now),
+                command: Command::Tick,
+            },
+        };
+        // 4. FutureTime against the database time (a database-time command
+        // is never in the future).
+        if env.now > now + MAX_CLOCK_LEAD {
+            return Err(CommandRejected::FutureTime {
+                now: env.now,
+                server: now,
+            }
+            .into());
+        }
+        // 5. Pre-checks on the transaction.
+        require_actors(&mut write, referenced_actors(&env)).await?;
+        require_live_admin_left(&mut write, &self.state, &env).await?;
         let mut resolver = self.resolver.clone();
         if let Command::ActivatePacks { packs, .. } = &env.command {
             for pin in packs {
                 if resolver.0.contains_key(pin) {
                     continue;
                 }
-                match self.store.pack_sources(pin).await {
+                match write.pack_sources(pin).await {
                     Ok(sources) => {
                         resolver.0.insert(pin.clone(), sources);
                     }
@@ -299,109 +497,89 @@ impl SiteService {
                 }
             }
         }
+        // 6. Evaluate on a clone.
         let mut next = self.state.clone();
         let body = next.execute(env, &resolver)?;
-        self.commit(next, resolver, body).await
-    }
-
-    /// Executes `Command::Tick` (not attributed) at `now`, like
-    /// [`SiteService::execute`], except that a tick which changed nothing —
-    /// outcome `Ok`, no permit in `changed`, and every permit equal to its
-    /// state before the tick (ignoring decision timestamps) — is discarded: nothing
-    /// is appended, the state (including `seq` and `last_now`) is unchanged
-    /// and `Ok(None)` is returned. Re-checks that reproduce the same
-    /// decisions do not force recording. Otherwise the `Ticked` event is
-    /// appended and returned.
-    ///
-    /// Replay stays exact: a discarded tick is neither applied live nor
-    /// replayed, and it changed no permit and no activity (a tick changes
-    /// activities only together with a permit state change).
-    pub async fn execute_tick(
-        &mut self,
-        now: Timestamp,
-    ) -> Result<Option<EventBody>, ServiceError> {
-        self.require_not_future(now)?;
-        let env = CommandEnvelope {
-            actor: None,
-            now,
-            command: Command::Tick,
-        };
-        let mut next = self.state.clone();
-        let body = next.execute(env, &self.resolver)?;
-        if let EventBody::Ticked {
-            changed, outcome, ..
-        } = &body
+        if is_tick
+            && let EventBody::Ticked {
+                changed, outcome, ..
+            } = &body
             && changed.is_empty()
             && *outcome == OutcomeDto::Ok
             && same_permits(&self.state.runtime.permits, &next.runtime.permits)
         {
-            return Ok(None);
+            return Ok((None, std::mem::take(&mut self.unreported)));
         }
-        let resolver = self.resolver.clone();
-        self.commit(next, resolver, body).await.map(Some)
+        // 7-9. Append, commit, replace the state.
+        self.commit(write, next, resolver, body, now)
+            .await
+            .map(|executed| (Some(executed), Vec::new()))
     }
 
-    /// `FutureTime` when `now` is more than [`MAX_CLOCK_LEAD`] ahead of the
-    /// server clock.
-    fn require_not_future(&self, now: Timestamp) -> Result<(), ServiceError> {
-        let server = self.clock.now();
-        if now > server + MAX_CLOCK_LEAD {
-            return Err(CommandRejected::FutureTime { now, server }.into());
-        }
-        Ok(())
-    }
-
-    /// Appends `body` after the current head; on success `next` and
-    /// `resolver` replace the state. On a sequence conflict the site is
-    /// reloaded and `Conflict` returned. Any other append error is
+    /// Appends `body` after the current head and commits; on success `next`
+    /// and `resolver` replace the state. On a sequence conflict the site is
+    /// reloaded and `Conflict` returned. Any other append or commit error is
     /// ambiguous (the event may have been committed): the site is reloaded
     /// from the log and `OutcomeUnknown` returned. If that reload fails too
     /// the state stays at the old head — never ahead of the log — and the
-    /// next append meets a sequence conflict and reloads then.
+    /// next write catches up.
     async fn commit(
         &mut self,
+        mut write: SiteWrite,
         next: SiteState,
         resolver: MemoryResolver,
         body: EventBody,
-    ) -> Result<EventBody, ServiceError> {
+        recorded_at: Timestamp,
+    ) -> Result<Executed, ServiceError> {
         let event = NewEvent {
             body: body.clone(),
-            recorded_at: truncate_micros(self.clock.now()),
+            recorded_at,
         };
-        match self
-            .store
-            .append(&self.site, self.state.seq, std::slice::from_ref(&event))
+        let result = match write
+            .append(self.state.seq, std::slice::from_ref(&event))
             .await
         {
-            Ok(_) => {
+            Ok(_) => write.commit().await,
+            Err(e) => {
+                drop(write);
+                Err(e)
+            }
+        };
+        match result {
+            Ok(()) => {
+                let seq = next.seq;
                 self.state = next;
                 self.resolver = resolver;
-                Ok(body)
+                Ok(Executed {
+                    seq,
+                    body,
+                    caught_up: std::mem::take(&mut self.unreported),
+                })
             }
             Err(StoreError::SeqConflict { .. }) => {
-                *self = SiteService::open(
-                    self.store.clone(),
-                    Arc::clone(&self.clock),
-                    self.site.clone(),
-                )
-                .await?;
+                self.reload().await?;
                 Err(ServiceError::Conflict)
             }
             Err(e) => {
                 // A failed reload leaves the state at the old head (see
                 // above); the caller sees `OutcomeUnknown` either way.
-                if let Ok(reloaded) = SiteService::open(
-                    self.store.clone(),
-                    Arc::clone(&self.clock),
-                    self.site.clone(),
-                )
-                .await
-                {
-                    *self = reloaded;
-                }
+                let _ = self.reload().await;
                 Err(ServiceError::OutcomeUnknown(e))
             }
         }
+    }
+
+    /// Reopens the site from its log, keeping the unreported events.
+    async fn reload(&mut self) -> Result<(), ServiceError> {
+        let mut reloaded = SiteService::open(
+            self.store.clone(),
+            Arc::clone(&self.clock),
+            self.site.clone(),
+        )
+        .await?;
+        reloaded.unreported = std::mem::take(&mut self.unreported);
+        *self = reloaded;
+        Ok(())
     }
 
     /// The store this service appends to.

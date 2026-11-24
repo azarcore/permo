@@ -18,7 +18,7 @@ use permo_events::{
 use permo_mod_permits::Transition;
 use permo_mod_zones::SiteModel;
 use permo_pack::{PackSources, read_pack_sources};
-use permo_service::{ServiceError, SiteService};
+use permo_service::{Executed, ServiceError, SiteService};
 use permo_spatial::{Aabb, Shape, Vec3};
 use permo_store::Store;
 use sqlx::PgPool;
@@ -128,6 +128,21 @@ async fn open(store: &Store) -> SiteService {
         .unwrap()
 }
 
+async fn svc_execute(
+    svc: &mut SiteService,
+    actor: Option<&str>,
+    now: Timestamp,
+    command: Command,
+) -> Result<Executed, ServiceError> {
+    let command = signed(svc, command, now);
+    svc.execute(CommandEnvelope {
+        actor: actor.map(ActorId::new),
+        now,
+        command,
+    })
+    .await
+}
+
 async fn run(
     svc: &mut SiteService,
     actor: Option<&str>,
@@ -150,6 +165,7 @@ async fn run_unsigned(
         command,
     })
     .await
+    .map(|e| e.body)
 }
 
 /// `command` signed (if signable) with the active packs' statement,
@@ -355,7 +371,7 @@ async fn invalid_site_not_written(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
-async fn stale_service_gets_conflict_and_reloads(pool: PgPool) {
+async fn stale_service_catches_up_instead_of_conflicting(pool: PgPool) {
     let store = store_of(pool).await;
     drop(created(&store).await);
     let mut a = open(&store).await;
@@ -370,22 +386,12 @@ async fn stale_service_gets_conflict_and_reloads(pool: PgPool) {
         at(7, 1),
         grant("bob", "area-authority"),
     )
-    .await;
-    assert!(matches!(r, Err(ServiceError::Conflict)));
-    assert_eq!(b.state().seq, a.state().seq);
-    assert!(b.state().roles.has(&ActorId::new("alice"), "requester"));
-    assert!(!b.state().roles.has(&ActorId::new("bob"), "area-authority"));
-
-    let retried = run(
-        &mut b,
-        Some("root"),
-        at(7, 1),
-        grant("bob", "area-authority"),
-    )
     .await
     .unwrap();
-    assert_eq!(outcome(&retried), OutcomeDto::Ok);
+    assert_eq!(outcome(&r), OutcomeDto::Ok);
     assert_eq!(b.state().seq, 3);
+    assert!(b.state().roles.has(&ActorId::new("alice"), "requester"));
+    assert!(b.state().roles.has(&ActorId::new("bob"), "area-authority"));
     assert_eq!(store.head(&site()).await.unwrap().0, 3);
     store.verify_chain(&site()).await.unwrap();
 }
@@ -414,27 +420,21 @@ async fn failed_append_leaves_state_unchanged(pool: PgPool) {
     let mut b = open(&store).await;
     assert_eq!(permit_state(&b, "gm"), "requested");
 
-    // A writes first; B's approval is stale and must not show up anywhere.
+    // A writes first; B catches up and then approves.
     run(&mut a, Some("root"), at(7, 15), grant("fran", "fire-watch"))
         .await
         .unwrap();
-    let r = run(
+    let r = svc_execute(
         &mut b,
         Some("bob"),
         at(7, 20),
         transition("gm", Transition::Approve),
     )
-    .await;
-    assert!(matches!(r, Err(ServiceError::Conflict)));
-    assert_eq!(permit_state(&b, "gm"), "requested");
-    assert_eq!(b.state().seq, a.state().seq);
-    assert_eq!(b.state().last_now, Some(at(7, 15)));
-    let events = store.read_events(&site()).await.unwrap();
-    assert!(
-        events
-            .iter()
-            .all(|e| e.kind != "permit_transitioned" || !e.payload.contains("\"approve\""))
-    );
+    .await
+    .unwrap();
+    assert_eq!(r.caught_up.len(), 1);
+    assert_eq!(permit_state(&b, "gm"), "approved");
+    assert_eq!(b.state().seq, a.state().seq + 1);
 
     // A write failure other than a conflict (no reload): the in-memory state
     // still must not get ahead of the database.
@@ -455,17 +455,17 @@ async fn failed_append_leaves_state_unchanged(pool: PgPool) {
     let seq = b.state().seq;
     let r = run(
         &mut b,
-        Some("bob"),
-        at(7, 20),
-        transition("gm", Transition::Approve),
+        Some("root"),
+        at(7, 21),
+        grant("carol", "fire-watch"),
     )
     .await;
     // Any append failure other than a conflict is ambiguous: the service
     // reloads from the log (here: nothing was written) and says so.
     assert!(matches!(r, Err(ServiceError::OutcomeUnknown(_))), "{r:?}");
-    assert_eq!(permit_state(&b, "gm"), "requested");
+    assert!(!b.state().roles.has(&ActorId::new("carol"), "fire-watch"));
     assert_eq!(b.state().seq, seq);
-    assert_eq!(b.state().last_now, Some(at(7, 15)));
+    assert_eq!(b.state().last_now, Some(at(7, 20)));
     assert_eq!(store.head(&site()).await.unwrap().0, seq);
 }
 
@@ -798,15 +798,18 @@ async fn tampered_pack_files_surface_as_store_error(pool: PgPool) {
     assert_eq!(store.head(&site()).await.unwrap().0, 1);
 }
 
-fn rejected(r: &Result<EventBody, ServiceError>) -> bool {
+fn rejected<T>(r: &Result<T, ServiceError>) -> bool {
     matches!(r, Err(ServiceError::Rejected(_)))
 }
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
-async fn future_command_time_rejected(pool: PgPool) {
+async fn future_time_checked_against_database_time(pool: PgPool) {
     let store = store_of(pool).await;
     let pin = publish(&store).await;
-    let server = Arc::new(ManualClock::new(at(7, 0)));
+    // The injected clock is an hour ahead; it must play no part.
+    let server = Arc::new(ManualClock::new(
+        store.db_now().await.unwrap() + chrono::Duration::hours(1),
+    ));
     let mut svc = SiteService::create(
         store.clone(),
         server.clone(),
@@ -818,20 +821,36 @@ async fn future_command_time_rejected(pool: PgPool) {
     )
     .await
     .unwrap();
-    let late = at(7, 5) + chrono::Duration::seconds(1);
+    let before = store.db_now().await.unwrap();
+    let late = before + chrono::Duration::minutes(5) + chrono::Duration::seconds(5);
     let r = run(&mut svc, None, late, Command::Tick).await;
     match r {
         Err(ServiceError::Rejected(permo_events::CommandRejected::FutureTime { now, server })) => {
-            assert_eq!((now, server), (late, at(7, 0)));
+            assert_eq!(now, late);
+            assert!(server >= before && server <= store.db_now().await.unwrap());
         }
         other => panic!("expected FutureTime, got {other:?}"),
     }
     let r = run(&mut svc, Some("root"), late, grant("alice", "requester")).await;
     assert!(rejected(&r), "{r:?}");
     assert_eq!(store.head(&site()).await.unwrap().0, 1);
-    // Up to five minutes ahead of the server clock is accepted.
-    run(&mut svc, None, at(7, 5), Command::Tick).await.unwrap();
+    // Four minutes ahead of the database clock is accepted.
+    let ok = store.db_now().await.unwrap() + chrono::Duration::minutes(4);
+    run(&mut svc, None, ok, Command::Tick).await.unwrap();
     assert_eq!(store.head(&site()).await.unwrap().0, 2);
+    // The same for ticks at a supplied time.
+    let r = svc
+        .execute_tick_at(store.db_now().await.unwrap() + chrono::Duration::minutes(6))
+        .await;
+    assert!(
+        matches!(
+            r,
+            Err(ServiceError::Rejected(
+                permo_events::CommandRejected::FutureTime { .. }
+            ))
+        ),
+        "{r:?}"
+    );
 }
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
@@ -1066,12 +1085,14 @@ async fn noop_tick_not_recorded(pool: PgPool) {
     let store = store_of(pool).await;
     let mut svc = created(&store).await;
     let last_now = svc.state().last_now;
-    assert_eq!(svc.execute_tick(at(7, 0)).await.unwrap(), None);
+    assert_eq!(svc.execute_tick_at(at(7, 0)).await.unwrap().0, None);
     assert_eq!(svc.state().seq, 1);
     assert_eq!(svc.state().last_now, last_now);
     assert_eq!(store.head(&site()).await.unwrap().0, 1);
     // The clock check still applies.
-    let r = svc.execute_tick(at(23, 6)).await;
+    let r = svc
+        .execute_tick_at(store.db_now().await.unwrap() + chrono::Duration::minutes(6))
+        .await;
     assert!(
         matches!(
             r,
@@ -1100,7 +1121,7 @@ async fn tick_with_unchanged_rechecks_not_recorded(pool: PgPool) {
     issue(&mut svc, "gas", 7).await;
     let (seq, last_now) = (svc.state().seq, svc.state().last_now);
     // The Active permit is re-checked (same decision) and nothing expires.
-    assert_eq!(svc.execute_tick(at(9, 0)).await.unwrap(), None);
+    assert_eq!(svc.execute_tick_at(at(9, 0)).await.unwrap().0, None);
     assert_eq!(svc.state().seq, seq);
     assert_eq!(svc.state().last_now, last_now);
     assert_eq!(store.head(&site()).await.unwrap().0, seq);
@@ -1113,7 +1134,7 @@ async fn tick_with_unchanged_rechecks_not_recorded(pool: PgPool) {
         svc.state().runtime.permits.get(&PermitId::new("gas"))
     );
     // A later effective tick is still recorded.
-    assert!(svc.execute_tick(at(12, 0)).await.unwrap().is_some());
+    assert!(svc.execute_tick_at(at(12, 0)).await.unwrap().0.is_some());
     assert_eq!(store.head(&site()).await.unwrap().0, seq + 1);
 }
 
@@ -1133,7 +1154,13 @@ async fn effective_tick_recorded(pool: PgPool) {
     issue(&mut svc, "gas", 7).await;
     let seq = svc.state().seq;
     // The permit window [8, 12) ends inside the tick's window.
-    let body = svc.execute_tick(at(12, 0)).await.unwrap().unwrap();
+    let body = svc
+        .execute_tick_at(at(12, 0))
+        .await
+        .unwrap()
+        .0
+        .unwrap()
+        .body;
     let EventBody::Ticked { now, changed, .. } = body else {
         panic!("{body:?}");
     };
@@ -1200,4 +1227,266 @@ async fn signatures_persist_and_reopen(pool: PgPool) {
         .collect();
     assert_eq!(signed.len(), 3);
     assert!(signed.iter().all(|s| s.statement_hash.len() == 64));
+}
+
+/// A second service on the same database, through its own store.
+async fn second(pool: &PgPool, clock: Arc<dyn Clock>) -> SiteService {
+    SiteService::open(Store::from_pool(pool.clone()), clock, site())
+        .await
+        .unwrap()
+}
+
+fn permit_events(events: &[permo_store::StoredEvent], kind: &str) -> usize {
+    events.iter().filter(|e| e.kind == kind).count()
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn sr_srv_013_conflicting_approvals_across_instances(pool: PgPool) {
+    let store = store_of(pool.clone()).await;
+    let mut a = created(&store).await;
+    staff(&mut a).await;
+    // Hot work and gas-line work in one room at one time are forbidden.
+    let permits = [("hot", "hot-work"), ("gas", "gas-line-work")];
+    for (id, ty) in permits {
+        run(
+            &mut a,
+            Some("alice"),
+            at(7, 5),
+            create_permit(id, ty, space("L2-plant-room")),
+        )
+        .await
+        .unwrap();
+    }
+    for (id, _) in permits {
+        run(
+            &mut a,
+            Some("alice"),
+            at(7, 10),
+            transition(id, Transition::Request),
+        )
+        .await
+        .unwrap();
+    }
+    let mut b = second(&pool, clock()).await;
+    let (ra, rb) = tokio::join!(
+        svc_execute(
+            &mut a,
+            Some("bob"),
+            at(7, 20),
+            transition("hot", Transition::Approve)
+        ),
+        svc_execute(
+            &mut b,
+            Some("bob"),
+            at(7, 20),
+            transition("gas", Transition::Approve)
+        ),
+    );
+    for r in [&ra, &rb] {
+        assert!(!matches!(r, Err(ServiceError::Conflict)), "{r:?}");
+    }
+    let approved = |svc: &SiteService| {
+        ["hot", "gas"]
+            .into_iter()
+            .filter(|id| permit_state(svc, id) == "approved")
+            .count()
+    };
+    let (ra, rb) = (ra.unwrap(), rb.unwrap());
+    let approvals = [&ra, &rb]
+        .iter()
+        .filter(|r| outcome(&r.body) == state("approved"))
+        .count();
+    assert_eq!(approvals, 1, "{ra:?} {rb:?}");
+    // Both instances converge on the same state after catching up.
+    a.catch_up().await.unwrap();
+    b.catch_up().await.unwrap();
+    assert_eq!(approved(&a), 1);
+    assert_eq!(approved(&b), 1);
+    assert_eq!(a.state().seq, b.state().seq);
+    store.verify_chain(&site()).await.unwrap();
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn service_catches_up_before_executing(pool: PgPool) {
+    let store = store_of(pool.clone()).await;
+    let mut a = created(&store).await;
+    let mut b = second(&pool, clock()).await;
+    let ea = run(&mut a, Some("root"), at(7, 0), grant("alice", "requester"))
+        .await
+        .unwrap();
+    assert_eq!(b.state().seq, 1);
+    let r = svc_execute(
+        &mut b,
+        Some("root"),
+        at(7, 1),
+        grant("bob", "area-authority"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(r.seq, 3);
+    assert_eq!(r.caught_up.len(), 1);
+    assert_eq!((r.caught_up[0].seq, &r.caught_up[0].body), (2, &ea));
+    assert!(b.state().roles.has(&ActorId::new("alice"), "requester"));
+    // Nothing left to catch up on, and the next write reports nothing.
+    assert!(b.catch_up().await.unwrap().is_empty());
+    let r = svc_execute(&mut b, Some("root"), at(7, 2), grant("ivan", "issuer"))
+        .await
+        .unwrap();
+    assert!(r.caught_up.is_empty());
+    // A catches up through the pool-read path.
+    let seen = a.catch_up().await.unwrap();
+    assert_eq!(seen.iter().map(|c| c.seq).collect::<Vec<_>>(), vec![3, 4]);
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn pre_checks_see_caught_up_state(pool: PgPool) {
+    let store = store_of(pool.clone()).await;
+    let mut a = created(&store).await;
+    for who in ["bob", "carol"] {
+        run(
+            &mut a,
+            Some("root"),
+            at(7, 0),
+            grant(who, permo_events::SITE_ADMIN),
+        )
+        .await
+        .unwrap();
+    }
+    store
+        .erase_actor(&ActorId::new("carol"), at(7, 1))
+        .await
+        .unwrap();
+    // B is opened while bob is still an admin.
+    let mut b = second(&pool, clock()).await;
+    run(&mut a, Some("root"), at(7, 5), revoke_admin("bob"))
+        .await
+        .unwrap();
+    // Without the catch-up the stale state would see live bob and allow it.
+    let r = svc_execute(&mut b, Some("root"), at(7, 6), revoke_admin("root")).await;
+    assert!(
+        matches!(
+            r,
+            Err(ServiceError::Rejected(
+                permo_events::CommandRejected::LastLiveAdmin
+            ))
+        ),
+        "{r:?}"
+    );
+    assert!(
+        b.state()
+            .roles
+            .has(&ActorId::new("root"), permo_events::SITE_ADMIN)
+    );
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn rejected_command_still_advances_state_from_catch_up(pool: PgPool) {
+    let store = store_of(pool.clone()).await;
+    let mut a = created(&store).await;
+    let mut b = second(&pool, clock()).await;
+    run(&mut a, Some("root"), at(7, 0), grant("alice", "requester"))
+        .await
+        .unwrap();
+    let r = svc_execute(&mut b, Some("nobody"), at(7, 1), grant("bob", "issuer")).await;
+    assert!(matches!(r, Err(ServiceError::UnknownActor(_))), "{r:?}");
+    assert_eq!(b.state().seq, 2);
+    assert!(b.state().roles.has(&ActorId::new("alice"), "requester"));
+    assert_eq!(store.head(&site()).await.unwrap().0, 2);
+    // The caught-up event was not lost to the caller.
+    let held = b.take_caught_up();
+    assert_eq!(held.iter().map(|c| c.seq).collect::<Vec<_>>(), vec![2]);
+    assert!(b.take_caught_up().is_empty());
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn sr_srv_014_event_time_from_database_clock(pool: PgPool) {
+    let store = store_of(pool.clone()).await;
+    let hour = chrono::Duration::hours(1);
+    let now = store.db_now().await.unwrap();
+    let ahead: Arc<dyn Clock> = Arc::new(ManualClock::new(now + hour));
+    let behind: Arc<dyn Clock> = Arc::new(ManualClock::new(now - hour));
+    let mut a = SiteService::create(
+        store.clone(),
+        ahead.clone(),
+        site(),
+        model_text(),
+        std::fs::read_to_string(VOCAB).unwrap(),
+        vec![publish(&store).await],
+        vec![ActorId::new("root")],
+    )
+    .await
+    .unwrap();
+    let mut b = second(&pool, behind).await;
+    let start = store.db_now().await.unwrap();
+    for i in 0..6 {
+        let svc = if i % 2 == 0 { &mut a } else { &mut b };
+        let role = [
+            "requester",
+            "issuer",
+            "fire-watch",
+            "area-authority",
+            "x1",
+            "x2",
+        ][i];
+        svc.execute_now(Some(ActorId::new("root")), grant("alice", role))
+            .await
+            .unwrap();
+    }
+    let end = store.db_now().await.unwrap();
+    let events = store.read_events(&site()).await.unwrap();
+    assert_eq!(events.len(), 7);
+    // Every recorded time is the database's, not the injected clock's, and
+    // never decreases across the two services.
+    for e in &events[1..] {
+        assert!(e.recorded_at >= start && e.recorded_at <= end, "{e:?}");
+    }
+    for pair in events.windows(2) {
+        assert!(pair[0].recorded_at <= pair[1].recorded_at);
+    }
+    // A caller-supplied command time does not set the recorded time either.
+    // (one second ahead of the database clock, which the check allows)
+    let supplied = store.db_now().await.unwrap() + chrono::Duration::seconds(1);
+    let e = svc_execute(&mut a, Some("root"), supplied, grant("bob", "issuer"))
+        .await
+        .unwrap();
+    let last = store.read_events(&site()).await.unwrap().pop().unwrap();
+    assert_eq!(last.seq, e.seq);
+    assert!(last.recorded_at >= end && last.recorded_at < supplied);
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn double_tick_records_one_expiry(pool: PgPool) {
+    let store = store_of(pool.clone()).await;
+    let mut a = created(&store).await;
+    staff(&mut a).await;
+    run(
+        &mut a,
+        Some("alice"),
+        at(7, 5),
+        create_permit("gas", "gas-line-work", space("L2-plant-room")),
+    )
+    .await
+    .unwrap();
+    issue(&mut a, "gas", 7).await;
+    let mut b = second(&pool, clock()).await;
+    // The permit window ended long before the database's "now".
+    let (ra, rb) = tokio::join!(a.execute_tick(), b.execute_tick());
+    let (ra, rb) = (ra.unwrap(), rb.unwrap());
+    let recorded = [&ra.0, &rb.0].iter().filter(|r| r.is_some()).count();
+    assert_eq!(recorded, 1, "{ra:?} {rb:?}");
+    let events = store.read_events(&site()).await.unwrap();
+    let expiring = events
+        .iter()
+        .filter(|e| e.kind == "ticked" && e.payload.contains("\"gas\""))
+        .count();
+    assert_eq!(expiring, 1);
+    assert_eq!(permit_events(&events, "ticked"), 1);
+    // The loser caught the winner's tick up and saw nothing left to do.
+    let loser = if ra.0.is_none() { &ra } else { &rb };
+    assert_eq!(loser.1.len(), 1);
+    // A later tick has nothing to do and records nothing.
+    let (none, _) = a.execute_tick().await.unwrap();
+    assert!(none.is_none());
+    assert_eq!(permit_state(&a, "gas"), "expired");
+    store.verify_chain(&site()).await.unwrap();
 }

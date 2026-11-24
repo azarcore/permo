@@ -444,6 +444,7 @@ impl Recorded {
                 command,
             })
             .await
+            .map(|executed| executed.body)
             .map_err(execution)
     }
 }

@@ -17,6 +17,8 @@ permo-pack = { path = "../permo-pack" }
 permo-service = { path = "../permo-service" }
 permo-spatial = { path = "../permo-spatial" }
 permo-store = { path = "../permo-store" }
+rand = { workspace = true }
+sqlx = { workspace = true }
 tokio = { workspace = true, features = ["time", "net", "signal"] }
 tokio-stream = { workspace = true }
 anyhow = { workspace = true }
@@ -40,7 +42,6 @@ permo-store = { path = "../permo-store", features = ["test-faults"] }
 serde_json = { workspace = true }
 tower = { workspace = true, features = ["util"] }
 chrono = { workspace = true }
-sqlx = { workspace = true }
 tokio = { workspace = true, features = ["time", "test-util"] }
 permo-mod-zones = { path = "../../modules/permo-mod-zones" }
 reqwest = { workspace = true }

@@ -16,8 +16,8 @@ use permo_core::{ActorId, ManualClock, RoleId, SiteId, Timestamp};
 use permo_events::{Command, EventBody, PackPin, decode};
 use permo_pack::read_pack_sources;
 use permo_server::{
-    ActorConfig, ActorError, HandleError, HookAction, RegistryError, ServerConfig, SiteHandle,
-    SiteRegistry, serve_on,
+    ActorConfig, ActorError, EventTime, HandleError, HookAction, RegistryError, ServerConfig,
+    SiteHandle, SiteRegistry, serve_on_with,
 };
 use permo_store::Store;
 use serde_json::{Value, json};
@@ -95,6 +95,7 @@ fn cfg() -> ActorConfig {
         broadcast_capacity: 1024,
         tick_interval: Duration::from_secs(30),
         hook: None,
+        event_time: permo_server::EventTime::Injected,
     }
 }
 
@@ -440,10 +441,11 @@ async fn serve(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(serve_on(
+    let server = tokio::spawn(serve_on_with(
         listener,
         cfg,
         Arc::new(ManualClock::new(at(7, 0))),
+        EventTime::Injected,
         async {
             let _ = stopped.await;
         },
@@ -586,4 +588,48 @@ async fn abandoned_actor_keeps_instance_lock(pool_opts: PgPoolOptions, opts: PgC
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(reacquired);
+}
+
+/// A second registry on the same database is another server instance: the
+/// listener asks this one to catch up, which publishes what the other
+/// recorded; a site that is not open here is never opened by it.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn catch_up_follows_other_registries_and_never_opens_sites(pool: PgPool) {
+    let store = store_of(pool).await;
+    let a = registry(&store, cfg());
+    let a_handle = create(&a, &store, demo()).await;
+    let b = registry(&store, cfg());
+    let b_handle = b.get(&demo()).await.unwrap();
+    // Opened (and its startup tick over) before the write.
+    assert_eq!(b_handle.snapshot().await.unwrap().seq, 1);
+    let mut live = b_handle.subscribe();
+    let written = a_handle
+        .execute(root(), grant("alice", "requester"))
+        .await
+        .unwrap();
+    // Not open here: nothing happens, and nothing is opened.
+    b.catch_up(&other()).await;
+    assert!(b.running(&other()).await.is_none());
+    // Open here: the actor catches up and publishes the event once.
+    b.catch_up(&demo()).await;
+    let event = tokio::time::timeout(Duration::from_secs(5), live.recv())
+        .await
+        .expect("no catch-up event")
+        .unwrap();
+    assert_eq!((event.seq, event.body), (written.seq, written.body));
+    assert_eq!(b_handle.snapshot().await.unwrap().seq, written.seq);
+    // `catch_up_all` after a lost connection: the same, for every open site.
+    let again = a_handle
+        .execute(root(), grant("bob", "area-authority"))
+        .await
+        .unwrap();
+    b.catch_up_all().await;
+    let event = tokio::time::timeout(Duration::from_secs(5), live.recv())
+        .await
+        .expect("no catch-up event")
+        .unwrap();
+    assert_eq!(event.seq, again.seq);
+    assert!(live.try_recv().is_err(), "one event, published once");
+    a.shutdown().await;
+    b.shutdown().await;
 }

@@ -43,11 +43,16 @@ pub enum ApiError {
     NotFound,
     #[error("invalid input: {0}")]
     InvalidInput(String),
+    /// A request the server cannot parse (`400`), e.g. a malformed
+    /// `Permo-Min-Seq` header.
+    #[error("bad request: {0}")]
+    BadRequest(String),
     #[error("request body too large")]
     PayloadTooLarge,
     #[error("command rejected: {0}")]
     Rejected(CommandRejected),
-    /// The site's command channel is full (`503`, `Retry-After: 1`).
+    /// The site's command channel is full, or its write lock was not granted
+    /// within the lock timeout (`503`, `Retry-After: 1`); nothing was recorded.
     #[error("the site is busy; retry shortly")]
     Busy,
     /// The site actor stopped before replying: outcome unknown.
@@ -94,6 +99,7 @@ impl ApiError {
             ApiError::InvalidInput(_) | ApiError::UnknownActor(_) => {
                 StatusCode::UNPROCESSABLE_ENTITY
             }
+            ApiError::BadRequest(_) => StatusCode::BAD_REQUEST,
             ApiError::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             ApiError::Rejected(r) => match r {
                 CommandRejected::InvalidInput { .. }
@@ -128,6 +134,7 @@ impl ApiError {
             ApiError::Forbidden => "forbidden",
             ApiError::NotFound => "not_found",
             ApiError::InvalidInput(_) => "invalid_input",
+            ApiError::BadRequest(_) => "bad_request",
             ApiError::PayloadTooLarge => "payload_too_large",
             ApiError::Rejected(r) => match r {
                 CommandRejected::InvalidInput { .. } => "invalid_input",
@@ -238,6 +245,12 @@ impl From<ServiceError> for ApiError {
             ServiceError::UnknownActor(a) => ApiError::UnknownActor(a),
             ServiceError::OutcomeUnknown(e) => ApiError::OutcomeUnknown(format!("store: {e}")),
             ServiceError::Store(StoreError::SiteExists) => ApiError::SiteExists,
+            // Another instance holds the site's write lock past the 4 s
+            // lock timeout: nothing was recorded; the caller retries.
+            ServiceError::Store(StoreError::LockTimeout) => {
+                tracing::warn!("site write lock timed out; answering busy");
+                ApiError::Busy
+            }
             ServiceError::Store(e) => ApiError::Internal(format!("store: {e}")),
             ServiceError::Chain(e) => ApiError::Internal(format!("chain: {e}")),
             ServiceError::Replay(e) => ApiError::Internal(format!("replay: {e}")),
@@ -248,6 +261,9 @@ impl From<ServiceError> for ApiError {
 impl From<HandleError> for ApiError {
     fn from(e: HandleError) -> Self {
         match e {
+            HandleError::Actor(ActorError::BeyondHead { head }) => ApiError::InvalidInput(format!(
+                "the requested sequence number is beyond the last recorded event ({head})"
+            )),
             HandleError::Busy => ApiError::Busy,
             HandleError::Stopped | HandleError::Actor(ActorError::Stopped) => ApiError::Stopped,
             HandleError::Timeout => ApiError::Timeout,

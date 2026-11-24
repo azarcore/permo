@@ -20,7 +20,9 @@ use chrono::{TimeZone, Utc};
 use futures::StreamExt;
 use permo_core::{ActorId, Clock, ManualClock, SiteId, Timestamp};
 use permo_events::EventBody;
-use permo_server::{ActorConfig, AppState, ServerConfig, SiteRegistry, router, serve_on};
+use permo_server::{
+    ActorConfig, AppState, EventTime, ServerConfig, SiteRegistry, router, serve_on_with,
+};
 use permo_store::{NewEvent, Store};
 use serde_json::{Value, json};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -129,7 +131,7 @@ async fn world(pool: PgPool, broadcast_capacity: usize) -> World {
         pool,
         ActorConfig {
             broadcast_capacity,
-            ..ActorConfig::default()
+            ..ActorConfig::with_injected_time()
         },
     )
     .await
@@ -479,9 +481,15 @@ async fn open_stream_ends_on_shutdown(_pool: PgPoolOptions, opts: PgConnectOptio
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(serve_on(listener, cfg, clock, async {
-        let _ = stopped.await;
-    }));
+    let server = tokio::spawn(serve_on_with(
+        listener,
+        cfg,
+        clock,
+        EventTime::Injected,
+        async {
+            let _ = stopped.await;
+        },
+    ));
 
     let request = format!(
         "GET /api/sites/demo/stream HTTP/1.1\r\nHost: x\r\nAuthorization: {}\r\n\r\n",
@@ -540,7 +548,7 @@ async fn quarantine_ends_open_streams(pool: PgPool) {
                 }
                 _ => permo_server::HookAction::Proceed,
             })),
-            ..ActorConfig::default()
+            ..ActorConfig::with_injected_time()
         },
     )
     .await;

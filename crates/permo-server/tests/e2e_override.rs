@@ -14,7 +14,7 @@ mod common;
 use std::time::Duration;
 
 use common::{Server, World, at, boxed, window};
-use permo_server::serve_on;
+use permo_server::{EventTime, serve_on_with};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -197,9 +197,15 @@ async fn sr_ovr_003_override_expiry_survives_restart(_pool: PgPoolOptions, opts:
     let base = format!("http://{}", listener.local_addr().unwrap());
     let (stop, stopped) = oneshot::channel::<()>();
     let started = tokio::time::Instant::now();
-    let task = tokio::spawn(serve_on(listener, w.cfg.clone(), w.dyn_clock(), async {
-        let _ = stopped.await;
-    }));
+    let task = tokio::spawn(serve_on_with(
+        listener,
+        w.cfg.clone(),
+        w.dyn_clock(),
+        EventTime::Injected,
+        async {
+            let _ = stopped.await;
+        },
+    ));
     // No request reaches the server: the log alone shows the expiry.
     loop {
         if store.head(&demo).await.unwrap().0 > before {

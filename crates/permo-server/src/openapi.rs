@@ -109,7 +109,7 @@ pub struct ChainBrokenBody {
 pub enum ReadErrors {
     #[response(
         status = 400,
-        description = "bad_request (a request the server cannot parse)"
+        description = "bad_request (a request the server cannot parse, e.g. a malformed Permo-Min-Seq header)"
     )]
     BadRequest(ErrorBody),
     #[response(status = 405, description = "method_not_allowed")]
@@ -126,7 +126,10 @@ pub enum ReadErrors {
         description = "not_found (also for a site the caller is not a member of)"
     )]
     NotFound(ErrorBody),
-    #[response(status = 422, description = "invalid_input")]
+    #[response(
+        status = 422,
+        description = "invalid_input (also a Permo-Min-Seq beyond the site's last recorded event)"
+    )]
     Invalid(ErrorBody),
     #[response(status = 500, description = "internal")]
     Internal(ErrorBody),
@@ -144,7 +147,7 @@ pub enum ReadErrors {
 pub enum AdminReadErrors {
     #[response(
         status = 400,
-        description = "bad_request (a request the server cannot parse)"
+        description = "bad_request (a request the server cannot parse, e.g. a malformed Permo-Min-Seq header)"
     )]
     BadRequest(ErrorBody),
     #[response(status = 405, description = "method_not_allowed")]
@@ -214,7 +217,7 @@ pub enum CommandErrors {
     Internal(ErrorBody),
     #[response(
         status = 503,
-        description = "busy, site_stopped, timeout, outcome_unknown, quarantined or shutting_down; for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying"
+        description = "busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined or shutting_down; for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying"
     )]
     Unavailable(ErrorBody),
 }
@@ -333,14 +336,14 @@ fn list_sites() {}
 fn create_site() {}
 
 #[utoipa::path(get, path = "/api/sites/{site}", tag = "sites", summary = "Site head, packs and the caller's roles",
-    params(("site" = String, Path, description = "Site id")),
+    params(("site" = String, Path, description = "Site id"), ("Permo-Min-Seq" = Option<i64>, Header, description = "Highest event seq the client has seen (a non-negative integer). When this instance is behind it, it catches up from the log before answering, so the read includes a write another instance acknowledged. 400 when malformed; 422 when the log does not reach it.")),
     responses((status = 200, body = SiteView), ReadErrors),
     security(("bearer" = [])))]
 #[allow(dead_code)]
 fn site_info() {}
 
 #[utoipa::path(get, path = "/api/sites/{site}/permits", tag = "permits", summary = "List permits",
-    params(("site" = String, Path, description = "Site id")),
+    params(("site" = String, Path, description = "Site id"), ("Permo-Min-Seq" = Option<i64>, Header, description = "Highest event seq the client has seen (a non-negative integer). When this instance is behind it, it catches up from the log before answering, so the read includes a write another instance acknowledged. 400 when malformed; 422 when the log does not reach it.")),
     responses((status = 200, body = Vec<PermitView>), ReadErrors),
     security(("bearer" = [])))]
 #[allow(dead_code)]
@@ -355,7 +358,7 @@ fn list_permits() {}
 fn create_permit() {}
 
 #[utoipa::path(get, path = "/api/sites/{site}/permits/{permit}", tag = "permits", summary = "One permit",
-    params(("site" = String, Path, description = "Site id"), ("permit" = String, Path, description = "Permit id")),
+    params(("site" = String, Path, description = "Site id"), ("permit" = String, Path, description = "Permit id"), ("Permo-Min-Seq" = Option<i64>, Header, description = "Highest event seq the client has seen (a non-negative integer). When this instance is behind it, it catches up from the log before answering, so the read includes a write another instance acknowledged. 400 when malformed; 422 when the log does not reach it.")),
     responses((status = 200, body = PermitView), ReadErrors),
     security(("bearer" = [])))]
 #[allow(dead_code)]
@@ -410,35 +413,35 @@ fn stream() {}
 fn verify() {}
 
 #[utoipa::path(get, path = "/api/sites/{site}/verdict-map", tag = "verdicts", summary = "Advisory decision for every space of the site model",
-    params(("site" = String, Path, description = "Site id"), ("work_type" = String, Query, description = "Work type id"), ("start" = String, Query, description = "RFC 3339 timestamp with Z"), ("end" = Option<String>, Query, description = "RFC 3339 timestamp with Z")),
+    params(("site" = String, Path, description = "Site id"), ("work_type" = String, Query, description = "Work type id"), ("start" = String, Query, description = "RFC 3339 timestamp with Z"), ("end" = Option<String>, Query, description = "RFC 3339 timestamp with Z"), ("Permo-Min-Seq" = Option<i64>, Header, description = "Highest event seq the client has seen (a non-negative integer). When this instance is behind it, it catches up from the log before answering, so the read includes a write another instance acknowledged. 400 when malformed; 422 when the log does not reach it.")),
     responses((status = 200, body = Vec<SpaceVerdict>), ReadErrors),
     security(("bearer" = [])))]
 #[allow(dead_code)]
 fn verdict_map() {}
 
 #[utoipa::path(get, path = "/api/sites/{site}/statements", tag = "packs", summary = "The statement each signed action names (show it before signing)",
-    params(("site" = String, Path, description = "Site id")),
+    params(("site" = String, Path, description = "Site id"), ("Permo-Min-Seq" = Option<i64>, Header, description = "Highest event seq the client has seen (a non-negative integer). When this instance is behind it, it catches up from the log before answering, so the read includes a write another instance acknowledged. 400 when malformed; 422 when the log does not reach it.")),
     responses((status = 200, body = Vec<StatementView>), ReadErrors),
     security(("bearer" = [])))]
 #[allow(dead_code)]
 fn statements() {}
 
 #[utoipa::path(get, path = "/api/sites/{site}/overrides", tag = "permits", summary = "Overrides report: every override, current and past (site admins and area authorities)",
-    params(("site" = String, Path, description = "Site id")),
+    params(("site" = String, Path, description = "Site id"), ("Permo-Min-Seq" = Option<i64>, Header, description = "Highest event seq the client has seen (a non-negative integer). When this instance is behind it, it catches up from the log before answering, so the read includes a write another instance acknowledged. 400 when malformed; 422 when the log does not reach it.")),
     responses((status = 200, body = Vec<OverrideReportRow>), AdminReadErrors),
     security(("bearer" = [])))]
 #[allow(dead_code)]
 fn overrides() {}
 
 #[utoipa::path(get, path = "/api/sites/{site}/model", tag = "sites", summary = "The site's building model: every space with its shape, in id order",
-    params(("site" = String, Path, description = "Site id")),
+    params(("site" = String, Path, description = "Site id"), ("Permo-Min-Seq" = Option<i64>, Header, description = "Highest event seq the client has seen (a non-negative integer). When this instance is behind it, it catches up from the log before answering, so the read includes a write another instance acknowledged. 400 when malformed; 422 when the log does not reach it.")),
     responses((status = 200, body = SiteModelView), ReadErrors),
     security(("bearer" = [])))]
 #[allow(dead_code)]
 fn site_model() {}
 
 #[utoipa::path(get, path = "/api/sites/{site}/areas", tag = "areas", summary = "The areas closed and not yet reopened, in area-id order (an ended window is still listed; the window says when it applies)",
-    params(("site" = String, Path, description = "Site id")),
+    params(("site" = String, Path, description = "Site id"), ("Permo-Min-Seq" = Option<i64>, Header, description = "Highest event seq the client has seen (a non-negative integer). When this instance is behind it, it catches up from the log before answering, so the read includes a write another instance acknowledged. 400 when malformed; 422 when the log does not reach it.")),
     responses((status = 200, body = Vec<AreaView>), ReadErrors),
     security(("bearer" = [])))]
 #[allow(dead_code)]
@@ -446,7 +449,7 @@ fn closed_areas() {}
 
 #[utoipa::path(get, path = "/api/sites/{site}/members", tag = "roles", summary = "Actors holding a role at the site, with their roles and display names",
     description = "Every actor holding at least one role, in actor-id order. `name` is the actor's display name from the actor register; null when the actor has none or was erased.",
-    params(("site" = String, Path, description = "Site id")),
+    params(("site" = String, Path, description = "Site id"), ("Permo-Min-Seq" = Option<i64>, Header, description = "Highest event seq the client has seen (a non-negative integer). When this instance is behind it, it catches up from the log before answering, so the read includes a write another instance acknowledged. 400 when malformed; 422 when the log does not reach it.")),
     responses((status = 200, body = Vec<MemberView>), ReadErrors),
     security(("bearer" = [])))]
 #[allow(dead_code)]
@@ -454,7 +457,7 @@ fn members() {}
 
 #[utoipa::path(get, path = "/api/sites/{site}/catalog", tag = "packs", summary = "What the active packs define: work types, permit types, control kinds and override rules",
     description = "For building forms. Permit type ids are namespaced (`<pack-id>/<permit-type-id>`), as a create request names them; `approvals` maps each transition name to the roles that may apply it. `override` is null when no pack defines override rules. What a caller may do with a given permit is in its `allowed_transitions`, `can_override` and `can_confirm`.",
-    params(("site" = String, Path, description = "Site id")),
+    params(("site" = String, Path, description = "Site id"), ("Permo-Min-Seq" = Option<i64>, Header, description = "Highest event seq the client has seen (a non-negative integer). When this instance is behind it, it catches up from the log before answering, so the read includes a write another instance acknowledged. 400 when malformed; 422 when the log does not reach it.")),
     responses((status = 200, body = CatalogView), ReadErrors),
     security(("bearer" = [])))]
 #[allow(dead_code)]

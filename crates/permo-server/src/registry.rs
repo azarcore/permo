@@ -14,6 +14,14 @@
 //! restart is pending. A replay that panics while `get` opens an idle site
 //! is caught (it never unwinds into the caller) and counts as a failure too.
 //!
+//! Other server instances may write the same sites. Nothing here assumes a
+//! site is written only through its actor: the actor catches up on the
+//! events other instances recorded (on every write, every tick, and on
+//! [`SiteRegistry::catch_up`], which the `LISTEN` task calls for each
+//! notification). A site created by another instance is not known here
+//! until it is first requested: [`SiteRegistry::get`] then opens it from the
+//! database (an unknown site is never cached).
+//!
 //! The registry owns one live broadcast sender per site and hands a clone
 //! to every actor incarnation, so subscribers survive restarts. Next to it,
 //! each site has an availability signal ([`SiteRegistry::status`]): open
@@ -281,6 +289,28 @@ impl SiteRegistry {
         out
     }
 
+    /// Asks `site`'s actor to apply and publish the events other instances
+    /// recorded. A no-op for a site that is not open here (it reads the log
+    /// when it is opened); never opens one. Does not wait for the actor, nor
+    /// for a site that is being opened or restarted right now (the request
+    /// is then sent as soon as its slot is free): the `LISTEN` task calls
+    /// this and must never stall behind one slow site.
+    pub async fn catch_up(&self, site: &SiteId) {
+        let slot = self.inner.slots.lock().await.get(site).cloned();
+        if let Some(slot) = slot {
+            request_catch_up(slot);
+        }
+    }
+
+    /// [`SiteRegistry::catch_up`] for every site (after the `LISTEN`
+    /// connection was lost: notifications may have been missed).
+    pub async fn catch_up_all(&self) {
+        let slots: Vec<Arc<Slot>> = self.inner.slots.lock().await.values().cloned().collect();
+        for slot in slots {
+            request_catch_up(slot);
+        }
+    }
+
     /// Ends every live stream (now and from now on). Called when the server
     /// begins shutting down; [`SiteRegistry::shutdown`] calls it too.
     pub fn close_streams(&self) {
@@ -506,6 +536,24 @@ impl Inner {
             }
         }
     }
+}
+
+/// Sends a catch-up request to the actor of `slot`, if one is running; when
+/// the slot is busy (its site is being opened or restarted) a task of its
+/// own waits for it, so the caller never blocks.
+fn request_catch_up(slot: Arc<Slot>) {
+    if let Ok(st) = slot.state.try_lock() {
+        if let Phase::Running(handle) = &st.phase {
+            handle.request_catch_up();
+        }
+        return;
+    }
+    tokio::spawn(async move {
+        let st = slot.state.lock().await;
+        if let Phase::Running(handle) = &st.phase {
+            handle.request_catch_up();
+        }
+    });
 }
 
 /// Identifies one actor incarnation by its channel, without keeping it open.

@@ -1,27 +1,45 @@
-//! The single-writer site actor.
+//! The site actor: the one writer of a site *within this server instance*.
 //!
-//! Each open site is owned by exactly one actor task: the only code that
-//! calls [`SiteService::execute`] for that site. Requests arrive over a
-//! bounded channel and are processed strictly one at a time, in order; the
-//! actor stamps every command with the server clock
-//! (`truncate_micros(clock.now())`) — callers never choose the time.
+//! Each open site is owned by exactly one actor task per instance: the only
+//! code of the instance that calls [`SiteService::execute_now`] for that
+//! site. Requests arrive over a bounded channel and are processed strictly
+//! one at a time, in order. Other instances may write the same site: every
+//! write runs under the site's advisory lock in the database, catches up on
+//! the events other instances recorded, and takes its time from the database
+//! clock (`execute_now`, [`SiteService::execute_tick`]) — callers never
+//! choose the time. ([`EventTime::Injected`] is the test-only exception.)
 //!
-//! Every recorded event is published to the site's live broadcast channel.
-//! When the service reloads from the log (a sequence conflict, or an
-//! ambiguous append whose outcome is unknown), every event the log gained
-//! is read back and published, in order, before the caller is answered.
+//! Every event the actor learns of is published to the site's live
+//! broadcast channel exactly once and in seq order: first the events other
+//! instances recorded (caught up by a write, a tick, a
+//! [`SiteRequest::CatchUp`] or a read asking for a minimum seq), then the
+//! actor's own event. This holds after failed writes too: events a failed
+//! write caught up are published even though the command was refused. When
+//! the service reloads from the log (a sequence conflict, or an ambiguous
+//! append whose outcome is unknown), every event the log gained is read back
+//! and published, in order, before the caller is answered.
+//!
+//! The registry's listener sends [`SiteRequest::CatchUp`] when another
+//! instance announces a write (`NOTIFY`), so live streams of an instance
+//! follow the writes of every instance within milliseconds. A read that
+//! carries a minimum seq ([`SiteHandle::snapshot_at_least`]) catches up at
+//! once when the actor is behind it.
 //!
 //! The actor runs one `Command::Tick` as soon as it starts (so expiries
 //! that fell due while the site was not running are applied without
 //! waiting for a request), then one per interval; a tick that changed
 //! nothing is neither recorded nor published
-//! ([`SiteService::execute_tick`]).
+//! ([`SiteService::execute_tick`]). Two instances ticking one site record
+//! an expiry once: the second tick finds nothing left to change.
 //!
-//! Each request (and each tick) runs inside `catch_unwind`: a panic answers
-//! the caller `ActorError::Stopped` and ends the actor with
-//! `ActorExit::Failed` — its in-memory state may be inconsistent, so it is
-//! never reused; the supervisor reopens the site from the log. The command
-//! channel is closed before the panicked caller is answered.
+//! Each request (and each tick, and each catch-up) runs inside
+//! `catch_unwind`: a panic answers the caller `ActorError::Stopped` and ends
+//! the actor with `ActorExit::Failed` — its in-memory state may be
+//! inconsistent, so it is never reused; the supervisor reopens the site from
+//! the log. The command channel is closed before the panicked caller is
+//! answered. A catch-up that fails (a broken chain, a store error) is logged
+//! and leaves the state at the last verified event: later writes then fail
+//! the same way (fail-closed).
 
 use std::any::Any;
 use std::panic::AssertUnwindSafe;
@@ -31,7 +49,7 @@ use std::time::Duration;
 use futures::FutureExt;
 use permo_core::{ActorId, Clock, SiteId};
 use permo_events::{Command, CommandEnvelope, EventBody, SiteState, decode, truncate_micros};
-use permo_service::{ServiceError, SiteService};
+use permo_service::{CaughtUp, Executed, ServiceError, SiteService};
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
@@ -47,10 +65,16 @@ pub enum SiteRequest {
         command: Command,
         reply: oneshot::Sender<Result<Recorded, ActorError>>,
     },
-    /// A copy of the current state.
+    /// A copy of the current state. When `min_seq` is ahead of the actor's
+    /// state it catches up from the log first (and answers
+    /// `ActorError::BeyondHead` if the log does not reach it either).
     Snapshot {
-        reply: oneshot::Sender<SiteSnapshot>,
+        min_seq: Option<i64>,
+        reply: oneshot::Sender<Result<SiteSnapshot, ActorError>>,
     },
+    /// Applies the events other instances recorded and publishes them. Sent
+    /// by the registry's listener; no reply.
+    CatchUp,
     /// Ends the actor (`ActorExit::Shutdown`) after the requests queued
     /// before it; requests queued after it are dropped (`Stopped`). Only
     /// this crate (the registry's shutdown) can construct it.
@@ -96,6 +120,10 @@ pub enum ActorError {
     /// The actor stopped (or failed) while handling the request.
     #[error("the site actor stopped")]
     Stopped,
+    /// A read asked for a minimum seq the log does not have: the site's last
+    /// recorded event is `head`.
+    #[error("the requested sequence number is beyond the last recorded event ({head})")]
+    BeyondHead { head: i64 },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -128,6 +156,19 @@ pub enum HookAction {
 /// **Test-only** hook, called with each `Execute` command before it runs.
 pub type Hook = Arc<dyn Fn(&Command) -> HookAction + Send + Sync>;
 
+/// Where an actor takes the time of a command from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EventTime {
+    /// The database clock, read inside the site's locked write: one clock
+    /// for every instance (production).
+    #[default]
+    Database,
+    /// **Test-only**: the actor's injected clock (`truncate_micros(now)`),
+    /// so tests with a `ManualClock` control command times exactly. The
+    /// recorded events are still written under the lock with catch-up.
+    Injected,
+}
+
 #[derive(Clone)]
 pub struct ActorConfig {
     /// Bound of the command channel (default 256).
@@ -139,6 +180,8 @@ pub struct ActorConfig {
     /// **Test-only**: lets tests delay a command or make it panic. Always
     /// `None` in production.
     pub hook: Option<Hook>,
+    /// Where command times come from (default: the database clock).
+    pub event_time: EventTime,
 }
 
 impl Default for ActorConfig {
@@ -148,6 +191,17 @@ impl Default for ActorConfig {
             broadcast_capacity: 1024,
             tick_interval: Duration::from_secs(30),
             hook: None,
+            event_time: EventTime::Database,
+        }
+    }
+}
+
+impl ActorConfig {
+    /// **Test-only**: the defaults with [`EventTime::Injected`].
+    pub fn with_injected_time() -> ActorConfig {
+        ActorConfig {
+            event_time: EventTime::Injected,
+            ..ActorConfig::default()
         }
     }
 }
@@ -190,9 +244,36 @@ impl SiteHandle {
 
     /// A copy of the site state after every request queued before it.
     pub async fn snapshot(&self) -> Result<SiteSnapshot, HandleError> {
+        self.snapshot_at_least(None).await
+    }
+
+    /// [`SiteHandle::snapshot`], but when the actor's state is behind
+    /// `min_seq` it first catches up from the log (a read after a write that
+    /// another instance acknowledged). `HandleError::Actor(BeyondHead)` when
+    /// the log does not have `min_seq` either.
+    pub async fn snapshot_at_least(
+        &self,
+        min_seq: Option<i64>,
+    ) -> Result<SiteSnapshot, HandleError> {
         let (reply, rx) = oneshot::channel();
-        self.send(SiteRequest::Snapshot { reply })?;
-        Self::wait(rx).await
+        self.send(SiteRequest::Snapshot { min_seq, reply })?;
+        Self::wait(rx).await?.map_err(HandleError::Actor)
+    }
+
+    /// Queues a [`SiteRequest::CatchUp`] without waiting for the actor. When
+    /// the channel is full the request waits for space in a task of its own
+    /// (bounded by the reply timeout): a notification is never dropped, the
+    /// caller (the `LISTEN` task) never blocks.
+    pub fn request_catch_up(&self) {
+        match self.tx.try_send(SiteRequest::CatchUp) {
+            Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
+            Err(mpsc::error::TrySendError::Full(request)) => {
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    let _ = tokio::time::timeout(REPLY_TIMEOUT, tx.send(request)).await;
+                });
+            }
+        }
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<LiveEvent> {
@@ -236,10 +317,12 @@ pub fn spawn_site_actor(
         live: live.clone(),
     };
     let actor = Actor {
+        published: service.state().seq,
         service,
         clock,
         live,
         hook: cfg.hook,
+        event_time: cfg.event_time,
     };
     let join = tokio::spawn(actor.run(rx, ticker));
     (handle, join)
@@ -250,6 +333,10 @@ struct Actor {
     clock: Arc<dyn Clock>,
     live: broadcast::Sender<LiveEvent>,
     hook: Option<Hook>,
+    event_time: EventTime,
+    /// Seq of the last event published to `live` (the head when the actor
+    /// started): nothing at or below it is published again.
+    published: i64,
 }
 
 impl Actor {
@@ -315,12 +402,11 @@ impl Actor {
                     }
                 }
             }
-            SiteRequest::Snapshot { reply } => {
-                let snapshot = std::panic::catch_unwind(AssertUnwindSafe(|| SiteSnapshot {
-                    seq: self.service.state().seq,
-                    state: self.service.state().clone(),
-                }));
-                match snapshot {
+            SiteRequest::Snapshot { min_seq, reply } => {
+                let outcome = AssertUnwindSafe(self.snapshot(min_seq))
+                    .catch_unwind()
+                    .await;
+                match outcome {
                     Ok(snapshot) => {
                         let _ = reply.send(snapshot);
                         Ok(())
@@ -334,8 +420,53 @@ impl Actor {
                     }
                 }
             }
+            SiteRequest::CatchUp => {
+                match AssertUnwindSafe(self.catch_up()).catch_unwind().await {
+                    // A failed catch-up is logged inside; fail-closed.
+                    Ok(_) => Ok(()),
+                    Err(payload) => {
+                        rx.close();
+                        Err(panic_message(payload.as_ref()))
+                    }
+                }
+            }
             // Handled by `run`.
             SiteRequest::Stop(_) => Ok(()),
+        }
+    }
+
+    /// A copy of the state; behind `min_seq` it catches up first.
+    async fn snapshot(&mut self, min_seq: Option<i64>) -> Result<SiteSnapshot, ActorError> {
+        if let Some(min) = min_seq
+            && min > self.service.state().seq
+        {
+            self.catch_up().await.map_err(ActorError::Service)?;
+            let head = self.service.state().seq;
+            if min > head {
+                return Err(ActorError::BeyondHead { head });
+            }
+        }
+        Ok(SiteSnapshot {
+            seq: self.service.state().seq,
+            state: self.service.state().clone(),
+        })
+    }
+
+    /// Applies and publishes the events other instances recorded. A failure
+    /// is logged (the state stays at the last verified event, which is
+    /// published) and returned.
+    async fn catch_up(&mut self) -> Result<(), ServiceError> {
+        match self.service.catch_up().await {
+            Ok(events) => {
+                self.emit_all(events);
+                Ok(())
+            }
+            Err(error) => {
+                tracing::error!(site = %self.service.site(), %error, "catching up failed");
+                let applied = self.service.take_caught_up();
+                self.emit_all(applied);
+                Err(error)
+            }
         }
     }
 
@@ -355,55 +486,115 @@ impl Actor {
                 HookAction::Panic => std::panic::panic_any("site actor test hook panic"),
             }
         }
-        let env = CommandEnvelope {
-            actor,
-            now: truncate_micros(self.clock.now()),
-            command,
-        };
         let before = self.service.state().seq;
-        let first = self.service.execute(env.clone()).await.map(|e| e.body);
-        self.publish_reloaded(before, &first).await;
-        let body = match first {
+        let first = self.run_command(actor.clone(), command.clone()).await;
+        match self.settle(before, first).await {
             // The service was stale — an earlier ambiguous append whose
-            // reload failed, or another writer (only possible if the
-            // instance lock was lost). It has reloaded and nothing was
-            // executed, so retry once.
+            // reload failed, or another writer that slipped past the lock
+            // (a bug). It has reloaded and nothing was executed, so retry
+            // once.
             Err(ServiceError::Conflict) => {
                 let before = self.service.state().seq;
-                let retry = self.service.execute(env).await.map(|e| e.body);
-                self.publish_reloaded(before, &retry).await;
-                retry?
+                let retry = self.run_command(actor, command).await;
+                self.settle(before, retry).await
             }
-            result => result?,
-        };
-        Ok(self.publish(body))
+            result => result,
+        }
+    }
+
+    /// Runs `command` under the site lock, timed per [`EventTime`].
+    async fn run_command(
+        &mut self,
+        actor: Option<ActorId>,
+        command: Command,
+    ) -> Result<Executed, ServiceError> {
+        match self.event_time {
+            EventTime::Database => self.service.execute_now(actor, command).await,
+            EventTime::Injected => {
+                let env = CommandEnvelope {
+                    actor,
+                    now: truncate_micros(self.clock.now()),
+                    command,
+                };
+                self.service.execute(env).await
+            }
+        }
+    }
+
+    /// Publishes what a write made known — the events it caught up, then its
+    /// own — whether it succeeded or not, and returns its result.
+    async fn settle(
+        &mut self,
+        before: i64,
+        result: Result<Executed, ServiceError>,
+    ) -> Result<Recorded, ServiceError> {
+        match result {
+            Ok(executed) => {
+                self.emit_all(executed.caught_up);
+                self.emit(executed.seq, executed.body.clone());
+                Ok(Recorded {
+                    seq: executed.seq,
+                    body: executed.body,
+                })
+            }
+            Err(error) => {
+                self.settle_failure(before, &error).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// After a write that failed: publishes the events it caught up before
+    /// failing, or — when the service reloaded from the log — everything the
+    /// log gained.
+    async fn settle_failure(&mut self, before: i64, error: &ServiceError) {
+        let caught = self.service.take_caught_up();
+        if matches!(
+            error,
+            ServiceError::Conflict | ServiceError::OutcomeUnknown(_)
+        ) {
+            if let ServiceError::OutcomeUnknown(error) = error {
+                tracing::error!(site = %self.service.site(), %error, "append outcome unknown; reloaded from the log");
+            }
+            // The log read covers the caught-up events too.
+            self.publish_reloaded(before).await;
+        } else {
+            self.emit_all(caught);
+        }
     }
 
     /// Runs one tick; only a tick that changed something is recorded and
     /// published. Errors are logged; `Err` (a panic message) ends the actor.
     async fn tick(&mut self) -> Result<(), String> {
-        let now = truncate_micros(self.clock.now());
         let before = self.service.state().seq;
         let outcome = AssertUnwindSafe(async {
-            let outcome = self
-                .service
-                .execute_tick_at(now)
-                .await
-                .map(|(executed, _)| executed.map(|e| e.body));
-            self.publish_reloaded(before, &outcome).await;
-            outcome
+            let result = match self.event_time {
+                EventTime::Database => self.service.execute_tick().await,
+                EventTime::Injected => {
+                    let now = truncate_micros(self.clock.now());
+                    self.service.execute_tick_at(now).await
+                }
+            };
+            match result {
+                Ok((executed, caught_up)) => {
+                    self.emit_all(caught_up);
+                    if let Some(executed) = executed {
+                        self.emit_all(executed.caught_up);
+                        self.emit(executed.seq, executed.body);
+                    }
+                    Ok(())
+                }
+                Err(error) => {
+                    self.settle_failure(before, &error).await;
+                    Err(error)
+                }
+            }
         })
         .catch_unwind()
         .await
         .map_err(|payload| panic_message(payload.as_ref()))?;
-        match outcome {
-            Ok(Some(body)) => {
-                self.publish(body);
-            }
-            Ok(None) => {}
-            Err(error) => {
-                tracing::warn!(site = %self.service.site(), %error, "tick failed");
-            }
+        if let Err(error) = outcome {
+            tracing::warn!(site = %self.service.site(), %error, "tick failed");
         }
         Ok(())
     }
@@ -413,16 +604,7 @@ impl Actor {
     /// `(before, new head]`, in order, read back from the log. A read
     /// failure is logged; live streams then fill the gap from the log when
     /// the next event arrives.
-    async fn publish_reloaded<T>(&self, before: i64, result: &Result<T, ServiceError>) {
-        if !matches!(
-            result,
-            Err(ServiceError::Conflict | ServiceError::OutcomeUnknown(_))
-        ) {
-            return;
-        }
-        if let Err(ServiceError::OutcomeUnknown(error)) = result {
-            tracing::error!(site = %self.service.site(), %error, "append outcome unknown; reloaded from the log");
-        }
+    async fn publish_reloaded(&mut self, before: i64) {
         let head = self.service.state().seq;
         let mut next = before.saturating_add(1);
         while next <= head {
@@ -454,25 +636,31 @@ impl Actor {
                         return;
                     }
                 };
-                let _ = self.live.send(LiveEvent {
-                    site: self.service.site().clone(),
-                    seq: stored.seq,
-                    body,
-                });
+                self.emit(stored.seq, body);
                 next = next.saturating_add(1);
             }
         }
     }
 
-    /// Publishes a just-recorded event (no subscribers is fine).
-    fn publish(&self, body: EventBody) -> Recorded {
-        let seq = self.service.state().seq;
+    fn emit_all(&mut self, events: Vec<CaughtUp>) {
+        for event in events {
+            self.emit(event.seq, event.body);
+        }
+    }
+
+    /// Publishes one event unless it (or a later one) already went out, so
+    /// no subscriber ever sees a duplicate or an out-of-order event from
+    /// this actor (no subscribers is fine).
+    fn emit(&mut self, seq: i64, body: EventBody) {
+        if seq <= self.published {
+            return;
+        }
+        self.published = seq;
         let _ = self.live.send(LiveEvent {
             site: self.service.site().clone(),
             seq,
-            body: body.clone(),
+            body,
         });
-        Recorded { seq, body }
     }
 }
 

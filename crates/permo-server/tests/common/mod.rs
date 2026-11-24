@@ -19,7 +19,7 @@ use chrono::{TimeZone, Utc};
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use permo_core::{ActorId, Clock, ManualClock, Timestamp};
-use permo_server::{ServerConfig, serve_on};
+use permo_server::{EventTime, ServerConfig, serve_on_with};
 use permo_store::Store;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -53,9 +53,15 @@ impl Server {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr: SocketAddr = listener.local_addr().unwrap();
         let (stop, stopped) = oneshot::channel::<()>();
-        let task = tokio::spawn(serve_on(listener, cfg.clone(), clock, async {
-            let _ = stopped.await;
-        }));
+        let task = tokio::spawn(serve_on_with(
+            listener,
+            cfg.clone(),
+            clock,
+            EventTime::Injected,
+            async {
+                let _ = stopped.await;
+            },
+        ));
         let base = format!("http://{addr}");
         for _ in 0..250 {
             if let Ok(resp) = http.get(format!("{base}/api/health")).send().await

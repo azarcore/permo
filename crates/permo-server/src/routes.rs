@@ -26,7 +26,7 @@ use permo_events::{AREA_AUTHORITY, Command, RoleBook, SITE_ADMIN, SignatureInput
 use permo_mod_permits::{ActorContext, Permit};
 use permo_service::SiteService;
 use permo_store::throttle::{LoginAttempt, UNKNOWN_IP};
-use permo_store::{Principal, Store, StoreError};
+use permo_store::{Principal, Store, StoreError, StoreOptions};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -34,11 +34,13 @@ use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 
-use crate::actor::ActorConfig;
+use crate::actor::{ActorConfig, EventTime};
 use crate::actor::{HandleError, SiteSnapshot};
 use crate::auth::{Authenticated, AuthenticatedToken};
 use crate::config::ServerConfig;
 use crate::error::{ApiError, error_body};
+use crate::instance;
+use crate::listener::Listener;
 use crate::registry::{SiteRegistry, is_unknown_site};
 use crate::views::{
     ActivatePacksRequest, AreaView, CatalogView, CheckRequest, CloseAreaRequest,
@@ -162,6 +164,37 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for ApiQuery<T> {
             .await
             .map_err(|e| ApiError::InvalidInput(e.body_text()))?;
         Ok(ApiQuery(value))
+    }
+}
+
+/// The request header a client sends with a read to see its own writes
+/// through any instance: the highest event seq it has seen.
+pub const MIN_SEQ_HEADER: &str = "permo-min-seq";
+
+/// The optional `Permo-Min-Seq` header: a non-negative integer (ASCII
+/// digits only), else `400 bad_request`. A read that carries it is answered
+/// from state at least that recent: an instance that is behind catches up
+/// from the log first (`422` if the log does not reach that seq).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MinSeq(pub Option<i64>);
+
+impl<S: Send + Sync> FromRequestParts<S> for MinSeq {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        let mut values = parts.headers.get_all(MIN_SEQ_HEADER).iter();
+        let Some(value) = values.next() else {
+            return Ok(MinSeq(None));
+        };
+        let bad = || ApiError::BadRequest("Permo-Min-Seq must be a non-negative integer".into());
+        if values.next().is_some() {
+            return Err(bad());
+        }
+        let text = value.to_str().map_err(|_| bad())?;
+        if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(bad());
+        }
+        Ok(MinSeq(Some(text.parse().map_err(|_| bad())?)))
     }
 }
 
@@ -996,7 +1029,23 @@ pub(crate) async fn readable(
     site: &SiteId,
     principal: &Principal,
 ) -> Result<SiteSnapshot, ApiError> {
-    let snapshot = state.registry.get(site).await?.snapshot().await?;
+    readable_at(state, site, principal, MinSeq(None)).await
+}
+
+/// [`readable`], from state at least as recent as `min_seq` (an instance
+/// that is behind catches up from the log first).
+pub(crate) async fn readable_at(
+    state: &AppState,
+    site: &SiteId,
+    principal: &Principal,
+    MinSeq(min_seq): MinSeq,
+) -> Result<SiteSnapshot, ApiError> {
+    let snapshot = state
+        .registry
+        .get(site)
+        .await?
+        .snapshot_at_least(min_seq)
+        .await?;
     if snapshot.state.roles.roles_of(&principal.actor).is_empty() {
         return Err(ApiError::NotFound);
     }
@@ -1016,7 +1065,8 @@ fn roles_of_caller(snapshot: &SiteSnapshot, principal: &Principal) -> Vec<String
 /// `GET /api/sites`: the running sites where the caller holds a role (at
 /// most 200). Every site is opened at startup; a site that is not running
 /// (it failed to open, is restarting or quarantined) is left out — this
-/// endpoint never opens one.
+/// endpoint never opens one. A site another instance created since this
+/// one started is listed once a request has opened it here.
 async fn list_sites(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
@@ -1046,9 +1096,10 @@ async fn list_sites(
 async fn site_info(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
+    min_seq: MinSeq,
     Path(site): Path<SiteId>,
 ) -> Result<Json<SiteView>, ApiError> {
-    let snapshot = readable(&state, &site, &principal).await?;
+    let snapshot = readable_at(&state, &site, &principal, min_seq).await?;
     Ok(Json(SiteView {
         site,
         seq: snapshot.seq,
@@ -1085,9 +1136,10 @@ fn permit_view(
 async fn list_permits(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
+    min_seq: MinSeq,
     Path(site): Path<SiteId>,
 ) -> Result<Json<Vec<PermitView>>, ApiError> {
-    let snapshot = readable(&state, &site, &principal).await?;
+    let snapshot = readable_at(&state, &site, &principal, min_seq).await?;
     let caller = caller_context(&snapshot, &principal);
     let now = state.clock.now();
     Ok(Json(
@@ -1104,9 +1156,10 @@ async fn list_permits(
 async fn permit_info(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
+    min_seq: MinSeq,
     Path((site, permit)): Path<(SiteId, PermitId)>,
 ) -> Result<Json<PermitView>, ApiError> {
-    let snapshot = readable(&state, &site, &principal).await?;
+    let snapshot = readable_at(&state, &site, &principal, min_seq).await?;
     let caller = caller_context(&snapshot, &principal);
     let found = snapshot
         .state
@@ -1127,9 +1180,10 @@ async fn permit_info(
 async fn statements(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
+    min_seq: MinSeq,
     Path(site): Path<SiteId>,
 ) -> Result<Json<Vec<StatementView>>, ApiError> {
-    let snapshot = readable(&state, &site, &principal).await?;
+    let snapshot = readable_at(&state, &site, &principal, min_seq).await?;
     Ok(Json(
         snapshot
             .state
@@ -1149,9 +1203,10 @@ async fn statements(
 async fn overrides(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
+    min_seq: MinSeq,
     Path(site): Path<SiteId>,
 ) -> Result<Json<Vec<OverrideReportRow>>, ApiError> {
-    let snapshot = readable(&state, &site, &principal).await?;
+    let snapshot = readable_at(&state, &site, &principal, min_seq).await?;
     let roles = &snapshot.state.roles;
     if !(roles.has(&principal.actor, SITE_ADMIN) || roles.has(&principal.actor, AREA_AUTHORITY)) {
         return Err(ApiError::Forbidden);
@@ -1165,9 +1220,10 @@ async fn overrides(
 async fn site_model(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
+    min_seq: MinSeq,
     Path(site): Path<SiteId>,
 ) -> Result<Json<SiteModelView>, ApiError> {
-    let snapshot = readable(&state, &site, &principal).await?;
+    let snapshot = readable_at(&state, &site, &principal, min_seq).await?;
     let model = &snapshot.state.runtime.model;
     Ok(Json(SiteModelView {
         site,
@@ -1193,9 +1249,10 @@ async fn site_model(
 async fn closed_areas(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
+    min_seq: MinSeq,
     Path(site): Path<SiteId>,
 ) -> Result<Json<Vec<AreaView>>, ApiError> {
-    let snapshot = readable(&state, &site, &principal).await?;
+    let snapshot = readable_at(&state, &site, &principal, min_seq).await?;
     Ok(Json(
         snapshot
             .state
@@ -1218,9 +1275,10 @@ async fn closed_areas(
 async fn members(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
+    min_seq: MinSeq,
     Path(site): Path<SiteId>,
 ) -> Result<Json<Vec<MemberView>>, ApiError> {
-    let snapshot = readable(&state, &site, &principal).await?;
+    let snapshot = readable_at(&state, &site, &principal, min_seq).await?;
     let roles = &snapshot.state.roles;
     let ids: Vec<ActorId> = roles.members().map(|(actor, _)| actor.clone()).collect();
     let mut names = state.store.actor_names(&ids).await?;
@@ -1241,9 +1299,10 @@ async fn members(
 async fn catalog(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
+    min_seq: MinSeq,
     Path(site): Path<SiteId>,
 ) -> Result<Json<CatalogView>, ApiError> {
-    let snapshot = readable(&state, &site, &principal).await?;
+    let snapshot = readable_at(&state, &site, &principal, min_seq).await?;
     Ok(Json(CatalogView::new(
         snapshot.seq,
         snapshot.state.runtime.site.packs(),
@@ -1302,11 +1361,12 @@ async fn verify(
 async fn verdict_map(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
+    min_seq: MinSeq,
     Path(site): Path<SiteId>,
     ApiQuery(query): ApiQuery<VerdictMapQuery>,
 ) -> Result<Json<Vec<SpaceVerdict>>, ApiError> {
     let window = query.window()?;
-    let snapshot = readable(&state, &site, &principal).await?;
+    let snapshot = readable_at(&state, &site, &principal, min_seq).await?;
     let now = state.clock.now();
     let runtime = &snapshot.state.runtime;
     let map = runtime
@@ -1385,65 +1445,169 @@ async fn json_errors(mut req: Request, next: Next) -> Response {
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long stopping the site actors may take once connections are closed.
 const ACTOR_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long startup waits for the `LISTEN` connection's first attempt.
+const LISTENER_START_WAIT: Duration = Duration::from_secs(5);
 
-/// Runs the server on `listener` until `shutdown` completes: connects,
-/// takes the single-instance lock, migrates, opens every site, serves, then
-/// drains in-flight connections (for at most `shutdown_grace_secs`; the
-/// rest are abandoned) and stops every site actor (for at most 10 s;
-/// abandoned actors are logged, and the single-instance lock is then kept
-/// until the process exits: an abandoned actor may still write, so no
-/// second instance may start meanwhile). A client that does not finish sending its
-/// request headers within 10 s is disconnected.
+/// Runs the server on `listener` until `shutdown` completes, as one of any
+/// number of instances sharing the database.
+///
+/// Startup, in this order: connect (a main pool and a writer pool of
+/// `writer_max_connections`); take the shared instance lock (refused while
+/// an old single-instance server holds it exclusively); migrate (concurrent
+/// first starts serialise on sqlx's own lock); check the clock against the
+/// database's (refuse above 30 s, warn above 2 s, then hourly); refuse when
+/// a live peer runs another engine version; register this instance (and
+/// heartbeat every 10 s); open every site; start the `LISTEN` task; serve.
+/// Then, at shutdown: drain in-flight connections (for at most
+/// `shutdown_grace_secs`; the rest are abandoned), stop the `LISTEN` task,
+/// stop every site actor (for at most 10 s; abandoned actors are logged,
+/// and the instance lock is then kept until the process exits: an abandoned
+/// actor may still write, so no old single-instance server may start
+/// meanwhile) and deregister the instance. A client that does not finish
+/// sending its request headers within 10 s is disconnected.
 pub async fn serve_on(
     listener: tokio::net::TcpListener,
     cfg: ServerConfig,
     clock: Arc<dyn Clock>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<()> {
-    let store = Store::connect(&cfg.database_url).await?;
-    // Lock before migrating: a second instance touches nothing.
-    let lock = store.acquire_instance_lock().await?;
+    serve_on_with(listener, cfg, clock, EventTime::Database, shutdown).await
+}
+
+/// [`serve_on`] with the source of command times chosen. Production uses
+/// [`EventTime::Database`] (that is [`serve_on`]); **test-only**
+/// [`EventTime::Injected`] stamps commands from `clock` (a `ManualClock`
+/// the test moves) and skips the clock check, since such a clock is
+/// deliberately far from the database's.
+pub async fn serve_on_with(
+    listener: tokio::net::TcpListener,
+    cfg: ServerConfig,
+    clock: Arc<dyn Clock>,
+    event_time: EventTime,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> anyhow::Result<()> {
+    let store = Store::connect_with(
+        &cfg.database_url,
+        StoreOptions {
+            writer_max_connections: u32::try_from(cfg.writer_max_connections).unwrap_or(u32::MAX),
+            ..StoreOptions::default()
+        },
+    )
+    .await?;
+    // Lock before migrating: an old single-instance server touches nothing.
+    let lock = match store.acquire_instance_lock().await {
+        Ok(lock) => lock,
+        Err(error @ StoreError::InstanceLocked) => {
+            return Err(anyhow::Error::new(error).context(
+                "an old single-instance Permo server is running against this database; \
+                 stop it before starting multi-instance servers",
+            ));
+        }
+        Err(error) => return Err(error.into()),
+    };
     store.migrate().await?;
+    let check_clock = event_time == EventTime::Database;
+    if check_clock {
+        instance::check_clock_at_startup(&store, clock.as_ref()).await?;
+    }
+    instance::check_engine_versions(&store).await?;
+    let instance_id = instance::new_instance_id()?;
+    store
+        .register_instance(&instance_id, permo_events::ENGINE_VERSION)
+        .await?;
+    serve_registered(
+        listener,
+        cfg,
+        clock,
+        event_time,
+        shutdown,
+        &store,
+        &instance_id,
+        lock,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn serve_registered(
+    listener: tokio::net::TcpListener,
+    cfg: ServerConfig,
+    clock: Arc<dyn Clock>,
+    event_time: EventTime,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+    store: &Store,
+    instance_id: &str,
+    lock: permo_store::InstanceLock,
+) -> anyhow::Result<()> {
+    let (upkeep_stop, upkeep_stopped) = tokio::sync::watch::channel(false);
+    let upkeep = instance::spawn_upkeep(
+        store.clone(),
+        clock.clone(),
+        instance_id.to_string(),
+        event_time == EventTime::Database,
+        upkeep_stopped,
+    );
     let registry = SiteRegistry::new(
         store.clone(),
         clock.clone(),
         ActorConfig {
             channel_capacity: cfg.site_channel_capacity,
             tick_interval: Duration::from_secs(cfg.tick_interval_secs),
+            event_time,
             ..ActorConfig::default()
         },
     );
-    open_every_site(&store, &registry).await?;
+    let opened = open_every_site(store, &registry).await;
+    let (listening, ready) = Listener::start(cfg.listen_url().to_string(), registry.clone());
+    if opened.is_ok() {
+        // Not for long: a listener that cannot connect keeps retrying in
+        // the background (reads with `Permo-Min-Seq` and every write still
+        // catch up on their own).
+        let _ = tokio::time::timeout(LISTENER_START_WAIT, ready).await;
+    }
     let grace = Duration::from_secs(cfg.shutdown_grace_secs);
     let app = router(AppState {
-        store,
+        store: store.clone(),
         registry: registry.clone(),
         clock,
         config: cfg,
     });
-    tracing::info!(addr = ?listener.local_addr().ok(), "permo server listening");
-    // Live streams never end on their own: close them when the shutdown
-    // begins, so draining the in-flight requests can finish.
-    let streams = registry.clone();
-    let shutdown = async move {
-        shutdown.await;
-        streams.close_streams();
+    let served = match opened {
+        Ok(()) => {
+            tracing::info!(addr = ?listener.local_addr().ok(), instance = instance_id, "permo server listening");
+            // Live streams never end on their own: close them when the
+            // shutdown begins, so draining the in-flight requests can
+            // finish.
+            let streams = registry.clone();
+            let shutdown = async move {
+                shutdown.await;
+                streams.close_streams();
+            };
+            serve_connections(listener, app, grace, shutdown).await;
+            Ok(())
+        }
+        Err(error) => Err(error),
     };
-    serve_connections(listener, app, grace, shutdown).await;
+    listening.stop().await;
     let abandoned = registry.shutdown_within(ACTOR_SHUTDOWN_TIMEOUT).await;
+    upkeep_stop.send_replace(true);
+    let _ = upkeep.await;
     if abandoned.is_empty() {
+        if let Err(error) = store.deregister_instance(instance_id).await {
+            tracing::warn!(%error, "cannot deregister the instance");
+        }
         drop(lock);
     } else {
         let sites: Vec<String> = abandoned.iter().map(|s| s.as_str().to_string()).collect();
         tracing::error!(
             ?sites,
-            "site actors did not stop in time; abandoned — keeping the instance lock until the process exits"
+            "site actors did not stop in time; abandoned — keeping the instance lock and registration until the process exits"
         );
         // Never released by this process: its session ends with the process.
         std::mem::forget(lock);
     }
     tracing::info!("permo server stopped");
-    Ok(())
+    served
 }
 
 /// Accepts HTTP/1.1 connections on `listener` and serves `app` until

@@ -90,6 +90,7 @@ fn cfg() -> ActorConfig {
         broadcast_capacity: 1024,
         tick_interval: Duration::from_secs(30),
         hook: None,
+        event_time: permo_server::EventTime::Injected,
     }
 }
 
@@ -495,4 +496,166 @@ async fn cancelled_caller_still_recorded(pool: PgPool) {
     drop(handle);
     assert!(matches!(join.await.unwrap(), ActorExit::Shutdown));
     assert_eq!(store.head(&site()).await.unwrap().0, 2);
+}
+
+/// A second service/actor on the same database through its own pool, as a
+/// second server instance would have it (`handle`'s own live channel).
+async fn second_instance(
+    pool: &PgPool,
+    clock: Arc<ManualClock>,
+    cfg: ActorConfig,
+) -> (SiteHandle, JoinHandle<ActorExit>) {
+    let pool_b = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let svc = SiteService::open(Store::from_pool(pool_b), clock.clone(), site())
+        .await
+        .unwrap();
+    spawn(svc, clock, cfg)
+}
+
+/// Every event currently waiting on `live`, as seqs.
+fn drain(live: &mut broadcast::Receiver<LiveEvent>) -> Vec<i64> {
+    let mut seqs = Vec::new();
+    while let Ok(event) = live.try_recv() {
+        seqs.push(event.seq);
+    }
+    seqs
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn catch_up_publishes_other_instances_events_once_in_order(pool: PgPool) {
+    let store = store_of(pool.clone()).await;
+    let clock = Arc::new(ManualClock::new(at(7, 0)));
+    let svc = created(&store, clock.clone()).await;
+    let (a, _ja) = spawn(svc, clock.clone(), cfg());
+    let (b, _jb) = second_instance(&pool, clock, cfg()).await;
+    // B's startup tick is over (it would catch up under the lock).
+    b.snapshot().await.unwrap();
+    let mut live_b = b.subscribe();
+    for role in ["requester", "issuer", "fire-watch"] {
+        a.execute(Some(ActorId::new("root")), grant("alice", role))
+            .await
+            .unwrap();
+    }
+    // B has heard nothing until it is asked to catch up.
+    assert_eq!(b.snapshot().await.unwrap().seq, 1);
+    assert!(drain(&mut live_b).is_empty());
+    b.request_catch_up();
+    // The snapshot queues behind the catch-up.
+    assert_eq!(b.snapshot().await.unwrap().seq, 4);
+    assert_eq!(drain(&mut live_b), [2, 3, 4]);
+    // Nothing new: nothing published, and asking again repeats nothing.
+    b.request_catch_up();
+    b.snapshot().await.unwrap();
+    assert!(drain(&mut live_b).is_empty());
+    // A's next event reaches B's stream before B's own, each once.
+    a.execute(Some(ActorId::new("root")), grant("alice", "gas-tester"))
+        .await
+        .unwrap();
+    let own = b
+        .execute(
+            Some(ActorId::new("root")),
+            grant("alice", "override-authority"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(own.seq, 6);
+    assert_eq!(drain(&mut live_b), [5, 6]);
+    b.request_catch_up();
+    b.snapshot().await.unwrap();
+    assert!(drain(&mut live_b).is_empty());
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn refused_write_still_publishes_what_it_caught_up(pool: PgPool) {
+    let store = store_of(pool.clone()).await;
+    let clock = Arc::new(ManualClock::new(at(7, 0)));
+    let svc = created(&store, clock.clone()).await;
+    let (a, _ja) = spawn(svc, clock.clone(), cfg());
+    let (b, _jb) = second_instance(&pool, clock, cfg()).await;
+    b.snapshot().await.unwrap();
+    let mut live_b = b.subscribe();
+    a.execute(Some(ActorId::new("root")), grant("alice", "requester"))
+        .await
+        .unwrap();
+    // A command without an actor is refused (an `Err`, nothing recorded)...
+    let refused = b.execute(None, grant("alice", "issuer")).await;
+    assert!(
+        matches!(
+            refused,
+            Err(HandleError::Actor(ActorError::Service(
+                permo_service::ServiceError::Rejected(_)
+            )))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(store.head(&site()).await.unwrap().0, 2);
+    // ...but B learned A's event on the way, so its streams get it.
+    assert_eq!(drain(&mut live_b), [2]);
+    assert_eq!(b.snapshot().await.unwrap().seq, 2);
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn snapshot_at_least_catches_up_or_refuses(pool: PgPool) {
+    let store = store_of(pool.clone()).await;
+    let clock = Arc::new(ManualClock::new(at(7, 0)));
+    let svc = created(&store, clock.clone()).await;
+    let (a, _ja) = spawn(svc, clock.clone(), cfg());
+    let (b, _jb) = second_instance(&pool, clock, cfg()).await;
+    b.snapshot().await.unwrap();
+    let mut live_b = b.subscribe();
+    let written = a
+        .execute(Some(ActorId::new("root")), grant("alice", "requester"))
+        .await
+        .unwrap()
+        .seq;
+    // Already there: no catch-up, no store read needed.
+    assert_eq!(b.snapshot_at_least(Some(1)).await.unwrap().seq, 1);
+    assert!(drain(&mut live_b).is_empty());
+    // Behind: it catches up before answering, and publishes what it read.
+    let snap = b.snapshot_at_least(Some(written)).await.unwrap();
+    assert_eq!(snap.seq, written);
+    assert!(snap.state.roles.has(&ActorId::new("alice"), "requester"));
+    assert_eq!(drain(&mut live_b), [written]);
+    // The log does not reach it: refused with the head.
+    let beyond = b.snapshot_at_least(Some(written + 5)).await.err();
+    assert!(
+        matches!(
+            beyond,
+            Some(HandleError::Actor(ActorError::BeyondHead { head })) if head == written
+        ),
+        "{beyond:?}"
+    );
+    assert_eq!(b.snapshot_at_least(None).await.unwrap().seq, written);
+}
+
+/// With the production time source the actor ignores its clock: the event
+/// carries the database's time.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn database_time_actor_ignores_its_clock(pool: PgPool) {
+    let store = store_of(pool).await;
+    let clock = Arc::new(ManualClock::new(at(7, 0)));
+    let svc = created(&store, clock.clone()).await;
+    let (handle, _join) = spawn(
+        svc,
+        clock,
+        ActorConfig {
+            event_time: permo_server::EventTime::Database,
+            ..cfg()
+        },
+    );
+    let recorded = handle
+        .execute(Some(ActorId::new("root")), grant("alice", "requester"))
+        .await
+        .unwrap();
+    let event_time = recorded.body.now().unwrap();
+    let skew = (chrono::Utc::now() - event_time).num_seconds().abs();
+    assert!(
+        skew < 60,
+        "recorded {event_time}, the clock said {}",
+        at(7, 0)
+    );
 }

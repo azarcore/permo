@@ -65,6 +65,8 @@ const KEYS: &[&str] = &[
     "max_streams",
     "stream_reauth_secs",
     "web_root",
+    "writer_max_connections",
+    "listen_database_url",
 ];
 
 impl TomlError {
@@ -169,6 +171,28 @@ pub struct ServerConfig {
     /// `PERMO_WEB_ROOT`; default unset: the API only). When set it must be
     /// an existing directory containing `index.html`.
     pub web_root: Option<PathBuf>,
+    /// Connections of the pool that runs site writes (file key
+    /// `writer_max_connections`, env `PERMO_WRITER_MAX_CONNECTIONS`;
+    /// default 8, must be greater than zero). A write holds one while it
+    /// waits for the site lock, so writes never share the main pool: a busy
+    /// site cannot starve sign-in, reads or the throttle.
+    pub writer_max_connections: usize,
+    /// Direct PostgreSQL URL of the one connection that `LISTEN`s for other
+    /// instances' writes (file key `listen_database_url`, env
+    /// `PERMO_LISTEN_DATABASE_URL`; default unset: `database_url`). Set it
+    /// when `database_url` goes through a transaction-pooling proxy
+    /// (PgBouncer), which cannot carry `LISTEN`. Not printed by `Debug`.
+    pub listen_database_url: Option<String>,
+}
+
+impl ServerConfig {
+    /// The URL of the `LISTEN` connection: `listen_database_url`, else
+    /// `database_url`.
+    pub fn listen_url(&self) -> &str {
+        self.listen_database_url
+            .as_deref()
+            .unwrap_or(&self.database_url)
+    }
 }
 
 impl fmt::Debug for ServerConfig {
@@ -185,6 +209,11 @@ impl fmt::Debug for ServerConfig {
             .field("max_streams", &self.max_streams)
             .field("stream_reauth_interval", &self.stream_reauth_interval)
             .field("web_root", &self.web_root)
+            .field("writer_max_connections", &self.writer_max_connections)
+            .field(
+                "listen_database_url",
+                &self.listen_database_url.as_ref().map(|_| "<redacted>"),
+            )
             .finish()
     }
 }
@@ -204,6 +233,8 @@ struct FileConfig {
     max_streams: Option<usize>,
     stream_reauth_secs: Option<u64>,
     web_root: Option<PathBuf>,
+    writer_max_connections: Option<usize>,
+    listen_database_url: Option<String>,
 }
 
 /// Replaces `slot` with the parsed value of `env[var]`, if set.
@@ -295,6 +326,18 @@ impl ServerConfig {
             "number of seconds",
         )?;
         env_override(&mut file.web_root, env, "PERMO_WEB_ROOT", "path")?;
+        env_override(
+            &mut file.writer_max_connections,
+            env,
+            "PERMO_WRITER_MAX_CONNECTIONS",
+            "count",
+        )?;
+        env_override(
+            &mut file.listen_database_url,
+            env,
+            "PERMO_LISTEN_DATABASE_URL",
+            "URL",
+        )?;
         let database_url = file
             .database_url
             .filter(|u| !u.trim().is_empty())
@@ -351,6 +394,11 @@ impl ServerConfig {
                 "stream_reauth_secs",
             )?),
             web_root: file.web_root.map(web_root).transpose()?,
+            writer_max_connections: positive(
+                file.writer_max_connections.unwrap_or(8),
+                "writer_max_connections",
+            )?,
+            listen_database_url: file.listen_database_url.filter(|u| !u.trim().is_empty()),
         })
     }
 

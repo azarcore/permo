@@ -1330,7 +1330,10 @@ export interface operations {
     site_info: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Highest event seq the client has seen (a non-negative integer). When this instance is behind it, it catches up from the log before answering, so the read includes a write another instance acknowledged. 400 when malformed; 422 when the log does not reach it. */
+                "Permo-Min-Seq"?: number | null;
+            };
             path: {
                 /** @description Site id */
                 site: string;
@@ -1347,7 +1350,7 @@ export interface operations {
                     "application/json": components["schemas"]["SiteView"];
                 };
             };
-            /** @description bad_request (a request the server cannot parse) */
+            /** @description bad_request (a request the server cannot parse, e.g. a malformed Permo-Min-Seq header) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -1392,7 +1395,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description invalid_input */
+            /** @description invalid_input (also a Permo-Min-Seq beyond the site's last recorded event) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -1424,7 +1427,10 @@ export interface operations {
     closed_areas: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Highest event seq the client has seen (a non-negative integer). When this instance is behind it, it catches up from the log before answering, so the read includes a write another instance acknowledged. 400 when malformed; 422 when the log does not reach it. */
+                "Permo-Min-Seq"?: number | null;
+            };
             path: {
                 /** @description Site id */
                 site: string;
@@ -1441,7 +1447,7 @@ export interface operations {
                     "application/json": components["schemas"]["AreaView"][];
                 };
             };
-            /** @description bad_request (a request the server cannot parse) */
+            /** @description bad_request (a request the server cannot parse, e.g. a malformed Permo-Min-Seq header) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -1486,7 +1492,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description invalid_input */
+            /** @description invalid_input (also a Permo-Min-Seq beyond the site's last recorded event) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -1621,7 +1627,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy, site_stopped, timeout, outcome_unknown, quarantined or shutting_down; for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined or shutting_down; for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -1736,7 +1742,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy, site_stopped, timeout, outcome_unknown, quarantined or shutting_down; for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined or shutting_down; for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -1750,7 +1756,10 @@ export interface operations {
     catalog: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Highest event seq the client has seen (a non-negative integer). When this instance is behind it, it catches up from the log before answering, so the read includes a write another instance acknowledged. 400 when malformed; 422 when the log does not reach it. */
+                "Permo-Min-Seq"?: number | null;
+            };
             path: {
                 /** @description Site id */
                 site: string;
@@ -1767,7 +1776,7 @@ export interface operations {
                     "application/json": components["schemas"]["CatalogView"];
                 };
             };
-            /** @description bad_request (a request the server cannot parse) */
+            /** @description bad_request (a request the server cannot parse, e.g. a malformed Permo-Min-Seq header) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -1812,7 +1821,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description invalid_input */
+            /** @description invalid_input (also a Permo-Min-Seq beyond the site's last recorded event) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -1947,7 +1956,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy, site_stopped, timeout, outcome_unknown, quarantined or shutting_down; for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined or shutting_down; for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -1983,7 +1992,7 @@ export interface operations {
                     "application/json": components["schemas"]["EventView"][];
                 };
             };
-            /** @description bad_request (a request the server cannot parse) */
+            /** @description bad_request (a request the server cannot parse, e.g. a malformed Permo-Min-Seq header) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -2028,7 +2037,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description invalid_input */
+            /** @description invalid_input (also a Permo-Min-Seq beyond the site's last recorded event) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -2060,7 +2069,10 @@ export interface operations {
     members: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Highest event seq the client has seen (a non-negative integer). When this instance is behind it, it catches up from the log before answering, so the read includes a write another instance acknowledged. 400 when malformed; 422 when the log does not reach it. */
+                "Permo-Min-Seq"?: number | null;
+            };
             path: {
                 /** @description Site id */
                 site: string;
@@ -2077,7 +2089,7 @@ export interface operations {
                     "application/json": components["schemas"]["MemberView"][];
                 };
             };
-            /** @description bad_request (a request the server cannot parse) */
+            /** @description bad_request (a request the server cannot parse, e.g. a malformed Permo-Min-Seq header) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -2122,7 +2134,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description invalid_input */
+            /** @description invalid_input (also a Permo-Min-Seq beyond the site's last recorded event) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -2154,7 +2166,10 @@ export interface operations {
     site_model: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Highest event seq the client has seen (a non-negative integer). When this instance is behind it, it catches up from the log before answering, so the read includes a write another instance acknowledged. 400 when malformed; 422 when the log does not reach it. */
+                "Permo-Min-Seq"?: number | null;
+            };
             path: {
                 /** @description Site id */
                 site: string;
@@ -2171,7 +2186,7 @@ export interface operations {
                     "application/json": components["schemas"]["SiteModelView"];
                 };
             };
-            /** @description bad_request (a request the server cannot parse) */
+            /** @description bad_request (a request the server cannot parse, e.g. a malformed Permo-Min-Seq header) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -2216,7 +2231,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description invalid_input */
+            /** @description invalid_input (also a Permo-Min-Seq beyond the site's last recorded event) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -2248,7 +2263,10 @@ export interface operations {
     overrides: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Highest event seq the client has seen (a non-negative integer). When this instance is behind it, it catches up from the log before answering, so the read includes a write another instance acknowledged. 400 when malformed; 422 when the log does not reach it. */
+                "Permo-Min-Seq"?: number | null;
+            };
             path: {
                 /** @description Site id */
                 site: string;
@@ -2265,7 +2283,7 @@ export interface operations {
                     "application/json": components["schemas"]["OverrideReportRow"][];
                 };
             };
-            /** @description bad_request (a request the server cannot parse) */
+            /** @description bad_request (a request the server cannot parse, e.g. a malformed Permo-Min-Seq header) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -2445,7 +2463,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy, site_stopped, timeout, outcome_unknown, quarantined or shutting_down; for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined or shutting_down; for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -2459,7 +2477,10 @@ export interface operations {
     list_permits: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Highest event seq the client has seen (a non-negative integer). When this instance is behind it, it catches up from the log before answering, so the read includes a write another instance acknowledged. 400 when malformed; 422 when the log does not reach it. */
+                "Permo-Min-Seq"?: number | null;
+            };
             path: {
                 /** @description Site id */
                 site: string;
@@ -2476,7 +2497,7 @@ export interface operations {
                     "application/json": components["schemas"]["PermitView"][];
                 };
             };
-            /** @description bad_request (a request the server cannot parse) */
+            /** @description bad_request (a request the server cannot parse, e.g. a malformed Permo-Min-Seq header) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -2521,7 +2542,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description invalid_input */
+            /** @description invalid_input (also a Permo-Min-Seq beyond the site's last recorded event) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -2656,7 +2677,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy, site_stopped, timeout, outcome_unknown, quarantined or shutting_down; for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined or shutting_down; for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -2670,7 +2691,10 @@ export interface operations {
     permit_info: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Highest event seq the client has seen (a non-negative integer). When this instance is behind it, it catches up from the log before answering, so the read includes a write another instance acknowledged. 400 when malformed; 422 when the log does not reach it. */
+                "Permo-Min-Seq"?: number | null;
+            };
             path: {
                 /** @description Site id */
                 site: string;
@@ -2689,7 +2713,7 @@ export interface operations {
                     "application/json": components["schemas"]["PermitView"];
                 };
             };
-            /** @description bad_request (a request the server cannot parse) */
+            /** @description bad_request (a request the server cannot parse, e.g. a malformed Permo-Min-Seq header) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -2734,7 +2758,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description invalid_input */
+            /** @description invalid_input (also a Permo-Min-Seq beyond the site's last recorded event) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -2871,7 +2895,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy, site_stopped, timeout, outcome_unknown, quarantined or shutting_down; for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined or shutting_down; for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -2990,7 +3014,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy, site_stopped, timeout, outcome_unknown, quarantined or shutting_down; for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined or shutting_down; for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -3109,7 +3133,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy, site_stopped, timeout, outcome_unknown, quarantined or shutting_down; for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined or shutting_down; for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -3139,7 +3163,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description bad_request (a request the server cannot parse) */
+            /** @description bad_request (a request the server cannot parse, e.g. a malformed Permo-Min-Seq header) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -3319,7 +3343,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy, site_stopped, timeout, outcome_unknown, quarantined or shutting_down; for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined or shutting_down; for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -3436,7 +3460,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy, site_stopped, timeout, outcome_unknown, quarantined or shutting_down; for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined or shutting_down; for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -3450,7 +3474,10 @@ export interface operations {
     statements: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Highest event seq the client has seen (a non-negative integer). When this instance is behind it, it catches up from the log before answering, so the read includes a write another instance acknowledged. 400 when malformed; 422 when the log does not reach it. */
+                "Permo-Min-Seq"?: number | null;
+            };
             path: {
                 /** @description Site id */
                 site: string;
@@ -3467,7 +3494,7 @@ export interface operations {
                     "application/json": components["schemas"]["StatementView"][];
                 };
             };
-            /** @description bad_request (a request the server cannot parse) */
+            /** @description bad_request (a request the server cannot parse, e.g. a malformed Permo-Min-Seq header) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -3512,7 +3539,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description invalid_input */
+            /** @description invalid_input (also a Permo-Min-Seq beyond the site's last recorded event) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -3565,7 +3592,7 @@ export interface operations {
                     "text/event-stream": string;
                 };
             };
-            /** @description bad_request (a request the server cannot parse) */
+            /** @description bad_request (a request the server cannot parse, e.g. a malformed Permo-Min-Seq header) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -3610,7 +3637,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description invalid_input */
+            /** @description invalid_input (also a Permo-Min-Seq beyond the site's last recorded event) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -3649,7 +3676,10 @@ export interface operations {
                 /** @description RFC 3339 timestamp with Z */
                 end?: string;
             };
-            header?: never;
+            header?: {
+                /** @description Highest event seq the client has seen (a non-negative integer). When this instance is behind it, it catches up from the log before answering, so the read includes a write another instance acknowledged. 400 when malformed; 422 when the log does not reach it. */
+                "Permo-Min-Seq"?: number | null;
+            };
             path: {
                 /** @description Site id */
                 site: string;
@@ -3666,7 +3696,7 @@ export interface operations {
                     "application/json": components["schemas"]["SpaceVerdict"][];
                 };
             };
-            /** @description bad_request (a request the server cannot parse) */
+            /** @description bad_request (a request the server cannot parse, e.g. a malformed Permo-Min-Seq header) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -3711,7 +3741,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description invalid_input */
+            /** @description invalid_input (also a Permo-Min-Seq beyond the site's last recorded event) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -3760,7 +3790,7 @@ export interface operations {
                     "application/json": components["schemas"]["VerifyView"];
                 };
             };
-            /** @description bad_request (a request the server cannot parse) */
+            /** @description bad_request (a request the server cannot parse, e.g. a malformed Permo-Min-Seq header) */
             400: {
                 headers: {
                     [name: string]: unknown;

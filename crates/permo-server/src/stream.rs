@@ -9,8 +9,12 @@
 //!    reads anything, so every event recorded afterwards reaches the
 //!    subscription.
 //! 2. With `from`, the stored events with `seq > from` are replayed from the
-//!    log page by page; without it the stream starts live at the head seen
-//!    right after subscribing.
+//!    log page by page (an instance that is behind `from` catches up from
+//!    the log first; `from` beyond the log is `422`); without it the stream
+//!    starts live at the head seen right after subscribing.
+//!    The live broadcast carries the events of **every** instance, each once
+//!    and in seq order (the site's actor publishes what it catches up before
+//!    its own event, see [`crate::actor`]).
 //! 3. Live events with `seq` ≤ the last one sent are dropped (they were
 //!    replayed — the seam). A live event further ahead than the next seq
 //!    (an event recorded but never broadcast, e.g. when an actor failed
@@ -67,7 +71,7 @@ use crate::actor::LiveEvent;
 use crate::auth::AuthenticatedToken;
 use crate::error::ApiError;
 use crate::registry::{SiteRegistry, SlotStatus};
-use crate::routes::{ApiQuery, AppState, readable};
+use crate::routes::{ApiQuery, AppState, MinSeq, readable_at};
 
 /// Interval of the keep-alive comment.
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
@@ -95,15 +99,12 @@ pub async fn stream(
     // Subscribe first: everything recorded from here on is broadcast to us.
     let live = state.registry.get(&site).await?.subscribe();
     let status = state.registry.status(&site).await;
-    let snapshot = readable(&state, &site, &principal).await?;
+    // A `from` this instance has not seen yet (the client read it from
+    // another instance) makes the actor catch up from the log first; `422`
+    // when the log does not reach it either.
+    let snapshot = readable_at(&state, &site, &principal, MinSeq(query.from)).await?;
     let (last_sent, replaying) = match query.from {
         None => (snapshot.seq, false),
-        Some(from) if from > snapshot.seq => {
-            return Err(ApiError::InvalidInput(format!(
-                "from is beyond the last recorded event ({})",
-                snapshot.seq
-            )));
-        }
         Some(from) => (from, true),
     };
     let period = state.config.stream_reauth_interval;

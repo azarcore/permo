@@ -17,8 +17,8 @@ use chrono::{TimeZone, Utc};
 use permo_core::{ActorId, Clock, ManualClock, Timestamp};
 use permo_events::CommandRejected;
 use permo_server::{
-    ActorConfig, ApiError, AppState, ConfigError, HandleError, ServerConfig, SiteRegistry, router,
-    serve_on,
+    ActorConfig, ApiError, AppState, ConfigError, EventTime, HandleError, ServerConfig,
+    SiteRegistry, router, serve_on_with,
 };
 use permo_store::Store;
 use serde_json::{Value, json};
@@ -61,7 +61,11 @@ fn config() -> ServerConfig {
 async fn app(pool: PgPool) -> Router {
     let store = store_of(pool).await;
     let clock: Arc<dyn Clock> = Arc::new(ManualClock::new(at(7, 0)));
-    let registry = SiteRegistry::new(store.clone(), clock.clone(), ActorConfig::default());
+    let registry = SiteRegistry::new(
+        store.clone(),
+        clock.clone(),
+        ActorConfig::with_injected_time(),
+    );
     router(AppState {
         store,
         registry,
@@ -326,6 +330,76 @@ async fn api_error_status_mapping() {
 }
 
 #[test]
+fn config_multi_instance_keys() {
+    let from = |file: &str, env: &[(&str, &str)]| {
+        let env: BTreeMap<String, String> = env
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        ServerConfig::from_toml(file, &env)
+    };
+    // Defaults: 8 writer connections, the listener uses the main URL.
+    let cfg = from("database_url = \"postgres://main/db\"", &[]).unwrap();
+    assert_eq!(cfg.writer_max_connections, 8);
+    assert_eq!(cfg.listen_database_url, None);
+    assert_eq!(cfg.listen_url(), "postgres://main/db");
+    // File keys.
+    let cfg = from(
+        "database_url = \"postgres://main/db\"\n\
+         writer_max_connections = 3\n\
+         listen_database_url = \"postgres://direct/db\"",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(cfg.writer_max_connections, 3);
+    assert_eq!(cfg.listen_url(), "postgres://direct/db");
+    // Environment overrides the file.
+    let cfg = from(
+        "database_url = \"postgres://main/db\"\nwriter_max_connections = 3",
+        &[
+            ("PERMO_WRITER_MAX_CONNECTIONS", "5"),
+            ("PERMO_LISTEN_DATABASE_URL", "postgres://env-direct/db"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(cfg.writer_max_connections, 5);
+    assert_eq!(cfg.listen_url(), "postgres://env-direct/db");
+    // An empty listen URL means "unset".
+    let cfg = from(
+        "database_url = \"postgres://main/db\"",
+        &[("PERMO_LISTEN_DATABASE_URL", "  ")],
+    )
+    .unwrap();
+    assert_eq!(cfg.listen_url(), "postgres://main/db");
+    // Invalid values.
+    assert!(matches!(
+        from("database_url = \"x\"\nwriter_max_connections = 0", &[]),
+        Err(ConfigError::Invalid {
+            field: "writer_max_connections",
+            ..
+        })
+    ));
+    assert!(matches!(
+        from(
+            "database_url = \"x\"",
+            &[("PERMO_WRITER_MAX_CONNECTIONS", "many")]
+        ),
+        Err(ConfigError::Env { .. })
+    ));
+    // Neither database password is ever printed.
+    let cfg = from(
+        "database_url = \"postgres://u:main-secret@h/db\"\n\
+         listen_database_url = \"postgres://u:listen-secret@h/db\"",
+        &[],
+    )
+    .unwrap();
+    let shown = format!("{cfg:?}");
+    assert!(!shown.contains("main-secret"), "{shown}");
+    assert!(!shown.contains("listen-secret"), "{shown}");
+    assert!(shown.contains("writer_max_connections"), "{shown}");
+}
+
+#[test]
 fn config_env_overrides_file() {
     let file = r#"
         bind = "0.0.0.0:9000"
@@ -509,9 +583,15 @@ async fn serve_on_serves_and_refuses_an_exclusive_holder(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(serve_on(listener, cfg.clone(), clock.clone(), async {
-        let _ = stopped.await;
-    }));
+    let server = tokio::spawn(serve_on_with(
+        listener,
+        cfg.clone(),
+        clock.clone(),
+        EventTime::Injected,
+        async {
+            let _ = stopped.await;
+        },
+    ));
 
     let mut response = String::new();
     for _ in 0..100 {
@@ -551,7 +631,14 @@ async fn serve_on_serves_and_refuses_an_exclusive_holder(
     }
     assert!(got, "the instance lock was never released");
     let second = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let refused = serve_on(second, cfg, clock, std::future::pending()).await;
+    let refused = serve_on_with(
+        second,
+        cfg,
+        clock,
+        EventTime::Injected,
+        std::future::pending(),
+    )
+    .await;
     let err = refused.unwrap_err();
     assert!(
         matches!(
@@ -774,7 +861,7 @@ fn ts(v: &Value) -> Timestamp {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn sr_srv_003_client_cannot_choose_actor_or_time(pool: PgPool) {
-    let w = world(pool, ActorConfig::default()).await;
+    let w = world(pool, ActorConfig::with_injected_time()).await;
     w.site("demo").await;
 
     // Bodies never carry an actor, roles or a time.
@@ -864,7 +951,7 @@ async fn sr_srv_003_client_cannot_choose_actor_or_time(pool: PgPool) {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn gas_leak_flow_over_http(pool: PgPool) {
-    let w = world(pool, ActorConfig::default()).await;
+    let w = world(pool, ActorConfig::with_injected_time()).await;
     w.site("demo").await;
 
     let plant_room = boxed([0.0, 0.0, 4.0], [10.0, 10.0, 8.0]);
@@ -945,7 +1032,7 @@ async fn gas_leak_flow_over_http(pool: PgPool) {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn forbidden_actions_recorded(pool: PgPool) {
-    let w = world(pool, ActorConfig::default()).await;
+    let w = world(pool, ActorConfig::with_injected_time()).await;
     w.site("demo").await;
 
     // Alice is a member (requester) without the site-admin role.
@@ -1037,7 +1124,7 @@ async fn forbidden_actions_recorded(pool: PgPool) {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn create_site_requires_admin_and_is_unique(pool: PgPool) {
-    let w = world(pool, ActorConfig::default()).await;
+    let w = world(pool, ActorConfig::with_injected_time()).await;
     // The caller must be one of the admins.
     let (status, resp) = w.post("alice", "/api/sites", &w.site_body("demo")).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{resp}");
@@ -1079,7 +1166,7 @@ async fn full_site_channel_answers_503(pool: PgPool) {
             ActorConfig {
                 channel_capacity: 1,
                 hook: Some(hook),
-                ..ActorConfig::default()
+                ..ActorConfig::with_injected_time()
             },
         )
         .await,
@@ -1159,7 +1246,7 @@ async fn full_site_channel_answers_503(pool: PgPool) {
 /// and a retry is a new command recorded after it.
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn sr_srv_006_ambiguous_commit_reloads_and_publishes(pool: PgPool) {
-    let w = world(pool, ActorConfig::default()).await;
+    let w = world(pool, ActorConfig::with_injected_time()).await;
     w.site("demo").await;
     let demo = permo_core::SiteId::new("demo");
     let mut live = w.registry.get(&demo).await.unwrap().subscribe();
@@ -1199,7 +1286,7 @@ async fn sr_srv_006_ambiguous_commit_reloads_and_publishes(pool: PgPool) {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn future_time_impossible(pool: PgPool) {
-    let w = world(pool, ActorConfig::default()).await;
+    let w = world(pool, ActorConfig::with_injected_time()).await;
     w.site("demo").await;
     // A time in the body is refused outright …
     let mut body = hot_work_check();
@@ -1263,7 +1350,7 @@ async fn gas_active(w: &World) {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn permit_view_matches_state(pool: PgPool) {
-    let w = world(pool, ActorConfig::default()).await;
+    let w = world(pool, ActorConfig::with_injected_time()).await;
     w.site("demo").await;
     gas_active(&w).await;
 
@@ -1312,7 +1399,7 @@ async fn permit_view_matches_state(pool: PgPool) {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn events_paging(pool: PgPool) {
-    let w = world(pool, ActorConfig::default()).await;
+    let w = world(pool, ActorConfig::with_injected_time()).await;
     w.site("demo").await; // seq 1..=4
     let seqs = |v: &Value| -> Vec<i64> {
         v.as_array()
@@ -1355,7 +1442,7 @@ async fn events_paging(pool: PgPool) {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn read_requires_role_404_otherwise(pool: PgPool) {
-    let w = world(pool, ActorConfig::default()).await;
+    let w = world(pool, ActorConfig::with_injected_time()).await;
     w.site("demo").await;
 
     let (status, unknown) = w.get("mallory", "/api/sites/nowhere").await;
@@ -1400,7 +1487,7 @@ async fn read_requires_role_404_otherwise(pool: PgPool) {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn verify_admin_only(pool: PgPool) {
-    let w = world(pool, ActorConfig::default()).await;
+    let w = world(pool, ActorConfig::with_injected_time()).await;
     w.site("demo").await;
     let (status, report) = w.get("root", "/api/sites/demo/verify").await;
     assert_eq!(status, StatusCode::OK, "{report}");
@@ -1417,7 +1504,7 @@ async fn verify_admin_only(pool: PgPool) {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn verdict_map_colours_and_logs_view(pool: PgPool) {
-    let w = world(pool, ActorConfig::default()).await;
+    let w = world(pool, ActorConfig::with_injected_time()).await;
     w.site("demo").await;
     gas_active(&w).await;
     let (_, before) = w.get("root", "/api/sites/demo/verify").await;
@@ -1479,7 +1566,7 @@ async fn verdict_map_colours_and_logs_view(pool: PgPool) {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn site_list_only_my_sites(pool: PgPool) {
-    let w = world(pool, ActorConfig::default()).await;
+    let w = world(pool, ActorConfig::with_injected_time()).await;
     w.site("demo").await;
     w.site("other").await;
     // `hidden`: only root holds a role.
@@ -1508,7 +1595,7 @@ async fn site_list_only_my_sites(pool: PgPool) {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn non_member_commands_404(pool: PgPool) {
-    let w = world(pool, ActorConfig::default()).await;
+    let w = world(pool, ActorConfig::with_injected_time()).await;
     w.site("demo").await;
     let unknown = w
         .post("mallory", "/api/sites/nowhere/checks", &hot_work_check())
@@ -1576,7 +1663,7 @@ async fn non_member_commands_404(pool: PgPool) {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn verify_reports_tamper_as_chain_broken(pool: PgPool) {
-    let w = world(pool.clone(), ActorConfig::default()).await;
+    let w = world(pool.clone(), ActorConfig::with_injected_time()).await;
     w.site("demo").await;
     let (status, _) = w.get("root", "/api/sites/demo/verify").await;
     assert_eq!(status, StatusCode::OK);
@@ -1857,9 +1944,15 @@ async fn start_server(
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(serve_on(listener, cfg.clone(), clock, async {
-        let _ = stopped.await;
-    }));
+    let server = tokio::spawn(serve_on_with(
+        listener,
+        cfg.clone(),
+        clock,
+        EventTime::Injected,
+        async {
+            let _ = stopped.await;
+        },
+    ));
     for _ in 0..250 {
         let response = raw_http(
             addr,
@@ -1994,7 +2087,7 @@ async fn timeouts_and_concurrency_limit(pool: PgPool) {
         pool,
         ActorConfig {
             hook: Some(hook),
-            ..ActorConfig::default()
+            ..ActorConfig::with_injected_time()
         },
     )
     .await;
@@ -2118,7 +2211,7 @@ async fn timeouts_and_concurrency_limit(pool: PgPool) {
 /// that cannot be opened is not touched (and does not fail the list).
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn site_list_never_opens_sites(pool: PgPool) {
-    let w = world(pool.clone(), ActorConfig::default()).await;
+    let w = world(pool.clone(), ActorConfig::with_injected_time()).await;
     w.site("demo").await;
     w.site("broken").await;
     // `broken` no longer opens (a tampered event).
@@ -2135,7 +2228,11 @@ async fn site_list_never_opens_sites(pool: PgPool) {
         .await
         .unwrap();
     // A fresh server process: nothing is running yet.
-    let registry = SiteRegistry::new(w.store.clone(), w.clock.clone(), ActorConfig::default());
+    let registry = SiteRegistry::new(
+        w.store.clone(),
+        w.clock.clone(),
+        ActorConfig::with_injected_time(),
+    );
     let clock: Arc<dyn Clock> = w.clock.clone();
     let app = router(AppState {
         store: w.store.clone(),
@@ -2171,7 +2268,7 @@ async fn site_list_never_opens_sites(pool: PgPool) {
 /// Client mistakes in `POST /api/sites` are `422 invalid_input`, not `500`.
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn create_site_client_mistakes_422(pool: PgPool) {
-    let w = world(pool, ActorConfig::default()).await;
+    let w = world(pool, ActorConfig::with_injected_time()).await;
     let mut bad_toml = w.site_body("s1");
     bad_toml["site_model_toml"] = json!("this is = = not toml");
     let mut other_id = w.site_body("s2");
@@ -2235,7 +2332,7 @@ async fn token_label_validated(pool: PgPool) {
 /// `POST /api/sites/{site}/release`: site admins only.
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn release_is_site_admin_only(pool: PgPool) {
-    let w = world(pool, ActorConfig::default()).await;
+    let w = world(pool, ActorConfig::with_injected_time()).await;
     w.site("demo").await;
     let (status, body) = w
         .post("mallory", "/api/sites/demo/release", &json!({}))
@@ -2260,7 +2357,7 @@ async fn release_is_site_admin_only(pool: PgPool) {
 /// replays the log only for a site that is not running.
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn release_role_check_uses_snapshot(pool: PgPool) {
-    let w = world(pool, ActorConfig::default()).await;
+    let w = world(pool, ActorConfig::with_injected_time()).await;
     w.site("release-from-snapshot").await;
     w.site("release-by-replay").await;
     permo_store::Store::panic_reading_events_of(&permo_core::SiteId::new("release-from-snapshot"));
@@ -2287,7 +2384,11 @@ async fn release_role_check_uses_snapshot(pool: PgPool) {
     let clock: Arc<dyn Clock> = w.clock.clone();
     let idle = router(AppState {
         store: w.store.clone(),
-        registry: SiteRegistry::new(w.store.clone(), clock.clone(), ActorConfig::default()),
+        registry: SiteRegistry::new(
+            w.store.clone(),
+            clock.clone(),
+            ActorConfig::with_injected_time(),
+        ),
         clock,
         config: config(),
     });
@@ -2434,7 +2535,7 @@ const P1_TRANSITIONS: &str = "/api/sites/demo/permits/P1/transitions";
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn transition_without_ticket_401_no_event(pool: PgPool) {
-    let w = world(pool, ActorConfig::default()).await;
+    let w = world(pool, ActorConfig::with_injected_time()).await;
     w.site("demo").await;
     draft_p1(&w).await;
     let before = head(&w).await;
@@ -2512,7 +2613,7 @@ async fn transition_without_ticket_401_no_event(pool: PgPool) {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn ticket_from_other_actor_401(pool: PgPool) {
-    let w = world(pool, ActorConfig::default()).await;
+    let w = world(pool, ActorConfig::with_injected_time()).await;
     w.site("demo").await;
     draft_p1(&w).await;
     let before = head(&w).await;
@@ -2532,7 +2633,7 @@ async fn ticket_from_other_actor_401(pool: PgPool) {
 /// the actor is a member.
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn non_member_valid_ticket_not_consumed(pool: PgPool) {
-    let w = world(pool, ActorConfig::default()).await;
+    let w = world(pool, ActorConfig::with_injected_time()).await;
     w.site("demo").await;
     draft_p1(&w).await;
     // A site alice is not a member of.
@@ -2567,7 +2668,7 @@ async fn non_member_valid_ticket_not_consumed(pool: PgPool) {
 /// unchanged; a malformed hash is `422` and consumes nothing.
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn stale_statement_hash_recorded_as_mismatch(pool: PgPool) {
-    let w = world(pool, ActorConfig::default()).await;
+    let w = world(pool, ActorConfig::with_injected_time()).await;
     w.site("demo").await;
     draft_p1(&w).await;
     let before = head(&w).await;
@@ -2604,7 +2705,7 @@ async fn stale_statement_hash_recorded_as_mismatch(pool: PgPool) {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn signed_transition_records_statement_hash(pool: PgPool) {
-    let w = world(pool, ActorConfig::default()).await;
+    let w = world(pool, ActorConfig::with_injected_time()).await;
     w.site("demo").await;
     draft_p1(&w).await;
     let ticket = w.ticket("alice").await;
@@ -2707,7 +2808,7 @@ const HOT_OVERRIDE: &str = "/api/sites/demo/permits/HOT/override";
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn override_over_http_and_report(pool: PgPool) {
-    let w = world(pool, ActorConfig::default()).await;
+    let w = world(pool, ActorConfig::with_injected_time()).await;
     w.site("demo").await;
     grant(&w, "ivan", "override-authority").await;
     hot_blocked_next_to_gas(&w).await;
@@ -2831,7 +2932,7 @@ async fn override_over_http_and_report(pool: PgPool) {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn handover_over_http_two_parties(pool: PgPool) {
-    let w = world(pool, ActorConfig::default()).await;
+    let w = world(pool, ActorConfig::with_injected_time()).await;
     w.site("demo").await;
     grant(&w, "ivan", "requester").await;
     gas_active(&w).await;
@@ -2923,7 +3024,7 @@ async fn handover_over_http_two_parties(pool: PgPool) {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn statements_endpoint_lists_text(pool: PgPool) {
-    let w = world(pool, ActorConfig::default()).await;
+    let w = world(pool, ActorConfig::with_injected_time()).await;
     w.site("demo").await;
     let pack = facility_pack();
 
@@ -2970,7 +3071,11 @@ async fn statements_endpoint_lists_text(pool: PgPool) {
 fn throttled_app(store: Store) -> (Router, Arc<ManualClock>) {
     let clock = Arc::new(ManualClock::new(at(7, 0)));
     let dyn_clock: Arc<dyn Clock> = clock.clone();
-    let registry = SiteRegistry::new(store.clone(), dyn_clock.clone(), ActorConfig::default());
+    let registry = SiteRegistry::new(
+        store.clone(),
+        dyn_clock.clone(),
+        ActorConfig::with_injected_time(),
+    );
     let app = router(AppState {
         store,
         registry,
@@ -3216,9 +3321,15 @@ async fn throttle_uses_the_connection_peer_address(_pool: PgPoolOptions, opts: P
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(serve_on(listener, cfg, clock, async {
-        let _ = stopped.await;
-    }));
+    let server = tokio::spawn(serve_on_with(
+        listener,
+        cfg,
+        clock,
+        EventTime::Injected,
+        async {
+            let _ = stopped.await;
+        },
+    ));
     let attempt = |user: &str| {
         let body =
             json!({"username": user, "password": "wrong password!!", "label": "x"}).to_string();

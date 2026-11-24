@@ -511,9 +511,11 @@ function LabelProjector({
       // useFrame runs before the render that refreshes the view matrix, so
       // without this the labels would use the previous frame's camera.
       cam.updateMatrixWorld();
-      for (const l of labels) {
+      // Read every width first, then write styles, so layout is not redone per label.
+      const widths = labels.map((l) => elements.current.get(l.key)?.offsetWidth ?? 0);
+      labels.forEach((l, i) => {
         const el = elements.current.get(l.key);
-        if (el === undefined) continue;
+        if (el === undefined) return;
         const best = labelPoint(
           l.corners.map((c) => {
             point.copy(c).project(cam);
@@ -523,15 +525,15 @@ function LabelProjector({
           height,
         );
         el.style.visibility = best === null ? "hidden" : "visible";
-        if (best === null) continue;
+        if (best === null) return;
         if (l.centred === true) {
           el.style.transform = `translate(${best.x.toFixed(1)}px, ${best.y.toFixed(1)}px) translate(-50%, -50%)`;
         } else {
           // Right edge at the slab's corner, but never cut off by the canvas's left edge.
-          const at = labelAnchor(best, el.offsetWidth);
+          const at = labelAnchor(best, widths[i] ?? 0);
           el.style.transform = `translate(${at.x.toFixed(1)}px, ${at.y.toFixed(1)}px) translate(-100%, -50%)`;
         }
-      }
+      });
     },
     [labels, elements, point],
   );
@@ -592,7 +594,8 @@ function Segments({
   }, [points]);
   useEffect(() => () => geometry.dispose(), [geometry]);
   return (
-    <lineSegments geometry={geometry} ref={measure}>
+    // Keyed by geometry: a new geometry remounts, so measure() runs for it too.
+    <lineSegments key={geometry.uuid} geometry={geometry} ref={measure}>
       {dashed === undefined ? (
         <lineBasicMaterial color={colour} />
       ) : (

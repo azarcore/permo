@@ -122,42 +122,61 @@ async function request<T>(
   body: unknown,
   opts: RequestOptions = {},
 ): Promise<T> {
-  const headers: Record<string, string> = { Accept: "application/json" };
   const token = config.getToken();
-  if (token !== null) headers.Authorization = `Bearer ${token}`;
-  if (body !== undefined) headers["Content-Type"] = "application/json";
   const site = siteOf(path);
-  if (method === "GET" && site !== null) {
-    const min = highestSeq.get(site);
-    if (min !== undefined) headers["Permo-Min-Seq"] = String(min);
-  }
 
-  let res: Response;
-  try {
-    res = await fetch(path, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: opts.signal,
-      credentials: "same-origin",
-    });
-  } catch (e) {
-    if (e instanceof DOMException && e.name === "AbortError") throw e;
-    throw new ApiError(0, copy.errors.network, "network");
-  }
+  // One retry at most, and only when a stale Permo-Min-Seq was refused (422).
+  for (let attempt = 0; ; attempt++) {
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (token !== null) headers.Authorization = `Bearer ${token}`;
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    let sentMin = false;
+    if (method === "GET" && site !== null) {
+      const min = highestSeq.get(site);
+      if (min !== undefined) {
+        headers["Permo-Min-Seq"] = String(min);
+        sentMin = true;
+      }
+    }
 
-  if (!res.ok) {
-    const err = await errorFrom(res);
-    if (isSessionEnding(res.status, err.code)) config.onUnauthorized(token);
-    throw err;
+    let res: Response;
+    try {
+      res = await fetch(path, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: opts.signal,
+        credentials: "same-origin",
+      });
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") throw e;
+      throw new ApiError(0, copy.errors.network, "network");
+    }
+
+    if (!res.ok) {
+      const err = await errorFrom(res);
+      if (res.status === 422 && sentMin && site !== null && attempt === 0) {
+        // The seq is beyond the log (database restored, site re-created):
+        // forget it and read again without the header.
+        highestSeq.delete(site);
+        continue;
+      }
+      if (isSessionEnding(res.status, err.code)) config.onUnauthorized(token);
+      throw err;
+    }
+    if (res.status === 204) return undefined as T;
+    const answer = (await res.json()) as T;
+    const noted =
+      site ??
+      (method === "POST" && path === "/api/sites" && typeof body === "object" && body !== null
+        ? ((body as { site?: unknown }).site as string | undefined) ?? null
+        : null);
+    if (noted !== null && typeof answer === "object" && answer !== null) {
+      const seq = (answer as { seq?: unknown }).seq;
+      if (typeof seq === "number") noteSeq(noted, seq);
+    }
+    return answer;
   }
-  if (res.status === 204) return undefined as T;
-  const answer = (await res.json()) as T;
-  if (site !== null && typeof answer === "object" && answer !== null) {
-    const seq = (answer as { seq?: unknown }).seq;
-    if (typeof seq === "number") noteSeq(site, seq);
-  }
-  return answer;
 }
 
 /** Plain words for a failed request, for screens that only report it. */

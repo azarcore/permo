@@ -219,12 +219,38 @@ describe("Permo-Min-Seq", () => {
     expect(seen[1]?.headers.get("Permo-Min-Seq")).toBeNull();
   });
 
-  it("beyond_head_is_an_error_not_a_retry", async () => {
+  it("stale_seq_is_forgotten_and_read_retried_once", async () => {
     configure("t");
     noteSeq("s1", 999);
-    const { seen } = mockFetch(() => json(422, { error: "invalid_input", message: "beyond" }));
+    const { seen } = mockFetch((req) =>
+      req.headers.get("Permo-Min-Seq") !== null
+        ? json(422, { error: "invalid_input", message: "beyond" })
+        : json(200, { ok: true }),
+    );
+    await expect(api.get("/api/sites/s1")).resolves.toEqual({ ok: true });
+    expect(seen).toHaveLength(2);
+    expect(seen[0]?.headers.get("Permo-Min-Seq")).toBe("999");
+    expect(seen[1]?.headers.get("Permo-Min-Seq")).toBeNull();
+    await api.get("/api/sites/s1");
+    expect(seen[2]?.headers.get("Permo-Min-Seq")).toBeNull();
+  });
+
+  it("a_second_422_surfaces_without_looping", async () => {
+    configure("t");
+    noteSeq("s1", 999);
+    const { seen } = mockFetch(() => json(422, { error: "invalid_input", message: "bad" }));
     const err = await caught(api.get("/api/sites/s1"));
     expect(err.status).toBe(422);
-    expect(seen).toHaveLength(1);
+    expect(seen).toHaveLength(2);
+  });
+
+  it("created_sites_seq_is_noted", async () => {
+    configure("t");
+    const { seen } = mockFetch((req) =>
+      req.method === "POST" ? json(201, { seq: 1 }) : json(200, {}),
+    );
+    await api.post("/api/sites", { site: "new site" });
+    await api.get("/api/sites/new%20site");
+    expect(seen[1]?.headers.get("Permo-Min-Seq")).toBe("1");
   });
 });

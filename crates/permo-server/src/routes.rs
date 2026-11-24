@@ -35,7 +35,7 @@ use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
 
 use crate::actor::{ActorConfig, EventTime};
-use crate::actor::{HandleError, SiteSnapshot};
+use crate::actor::{ActorError, HandleError, SiteSnapshot};
 use crate::auth::{Authenticated, AuthenticatedToken};
 use crate::config::ServerConfig;
 use crate::error::{ApiError, error_body};
@@ -690,10 +690,23 @@ async fn issue_signing_ticket(
         .await?
         .ok_or(ApiError::Unauthorized)?;
     let attempt = retry_after(state.store.begin_reauth(&username, &peer, now).await?)?;
-    let issued = state
-        .store
-        .issue_signing_ticket(&principal, &req.password, now)
-        .await?;
+    // Database-stamped unless the test-only injected clock is in use: the
+    // signature must not be later than the (database-time) command.
+    let issued = match state.registry.event_time() {
+        EventTime::Database => {
+            state
+                .store
+                .issue_signing_ticket_db(&principal, &req.password)
+                .await?
+        }
+        #[cfg(feature = "test-seams")]
+        EventTime::Injected => {
+            state
+                .store
+                .issue_signing_ticket(&principal, &req.password, now)
+                .await?
+        }
+    };
     state.store.finish_login(attempt, issued.is_some()).await?;
     let (ticket, expires_at) = issued.ok_or(ApiError::InvalidCredentials)?;
     Ok((
@@ -892,11 +905,22 @@ async fn execute_signed(
         ));
     }
     let snapshot = readable(state, site, &principal).await?;
-    let reauth = state
-        .store
-        .consume_signing_ticket(&principal.actor, &signing.ticket, state.clock.now())
-        .await?
-        .ok_or(ApiError::ReauthenticationRequired)?;
+    let consumed = match state.registry.event_time() {
+        EventTime::Database => {
+            state
+                .store
+                .consume_signing_ticket_db(&principal.actor, &signing.ticket)
+                .await?
+        }
+        #[cfg(feature = "test-seams")]
+        EventTime::Injected => {
+            state
+                .store
+                .consume_signing_ticket(&principal.actor, &signing.ticket, state.clock.now())
+                .await?
+        }
+    };
+    let reauth = consumed.ok_or(ApiError::ReauthenticationRequired)?;
     let sig = command
         .signable_action()
         .and_then(|action| snapshot.state.runtime.site.packs().statement(action))
@@ -1040,12 +1064,22 @@ pub(crate) async fn readable_at(
     principal: &Principal,
     MinSeq(min_seq): MinSeq,
 ) -> Result<SiteSnapshot, ApiError> {
-    let snapshot = state
-        .registry
-        .get(site)
-        .await?
-        .snapshot_at_least(min_seq)
-        .await?;
+    let handle = state.registry.get(site).await?;
+    let mut snapshot = handle.snapshot_at_least(min_seq).await?;
+    if snapshot.state.roles.roles_of(&principal.actor).is_empty() {
+        // A role granted through another instance a moment ago may not have
+        // reached this one: catch up once and look again before answering
+        // "not found".
+        snapshot = match handle
+            .snapshot_at_least(Some(snapshot.seq.saturating_add(1)))
+            .await
+        {
+            Ok(fresh) => fresh,
+            // Nothing newer in the log: the state is current.
+            Err(HandleError::Actor(ActorError::BeyondHead { .. })) => handle.snapshot().await?,
+            Err(e) => return Err(e.into()),
+        };
+    }
     if snapshot.state.roles.roles_of(&principal.actor).is_empty() {
         return Err(ApiError::NotFound);
     }
@@ -1066,7 +1100,8 @@ fn roles_of_caller(snapshot: &SiteSnapshot, principal: &Principal) -> Vec<String
 /// most 200). Every site is opened at startup; a site that is not running
 /// (it failed to open, is restarting or quarantined) is left out — this
 /// endpoint never opens one. A site another instance created since this
-/// one started is listed once a request has opened it here.
+/// one started is opened by the registry when the creation notification (or
+/// the listener's reconciliation) arrives, and listed from then on.
 async fn list_sites(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
@@ -1471,15 +1506,27 @@ pub async fn serve_on(
     clock: Arc<dyn Clock>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<()> {
-    serve_on_with(listener, cfg, clock, EventTime::Database, shutdown).await
+    serve_inner(listener, cfg, clock, EventTime::Database, shutdown).await
 }
 
-/// [`serve_on`] with the source of command times chosen. Production uses
-/// [`EventTime::Database`] (that is [`serve_on`]); **test-only**
-/// [`EventTime::Injected`] stamps commands from `clock` (a `ManualClock`
+/// [`serve_on`] with the source of command times chosen (feature
+/// `test-seams`, enabled only by dev-dependencies: production builds do not
+/// have it). Production is `EventTime::Database` (that is [`serve_on`]);
+/// **test-only** `EventTime::Injected` stamps commands from `clock` (a `ManualClock`
 /// the test moves) and skips the clock check, since such a clock is
 /// deliberately far from the database's.
+#[cfg(feature = "test-seams")]
 pub async fn serve_on_with(
+    listener: tokio::net::TcpListener,
+    cfg: ServerConfig,
+    clock: Arc<dyn Clock>,
+    event_time: EventTime,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> anyhow::Result<()> {
+    serve_inner(listener, cfg, clock, event_time, shutdown).await
+}
+
+async fn serve_inner(
     listener: tokio::net::TcpListener,
     cfg: ServerConfig,
     clock: Arc<dyn Clock>,
@@ -1510,11 +1557,8 @@ pub async fn serve_on_with(
     if check_clock {
         instance::check_clock_at_startup(&store, clock.as_ref()).await?;
     }
-    instance::check_engine_versions(&store).await?;
     let instance_id = instance::new_instance_id()?;
-    store
-        .register_instance(&instance_id, permo_events::ENGINE_VERSION)
-        .await?;
+    instance::register_checked(&store, &instance_id).await?;
     serve_registered(
         listener,
         cfg,

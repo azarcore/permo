@@ -7,7 +7,7 @@
 //! write runs under the site's advisory lock in the database, catches up on
 //! the events other instances recorded, and takes its time from the database
 //! clock (`execute_now`, [`SiteService::execute_tick`]) — callers never
-//! choose the time. ([`EventTime::Injected`] is the test-only exception.)
+//! choose the time. (`EventTime::Injected`, behind the `test-seams` feature, is the test-only exception.)
 //!
 //! Every event the actor learns of is published to the site's live
 //! broadcast channel exactly once and in seq order: first the events other
@@ -19,7 +19,8 @@
 //! append whose outcome is unknown), every event the log gained is read back
 //! and published, in order, before the caller is answered.
 //!
-//! The registry's listener sends [`SiteRequest::CatchUp`] when another
+//! The registry's listener asks for a catch-up ([`SiteHandle::request_catch_up`],
+//! coalesced: one pending request however many notifications arrive) when another
 //! instance announces a write (`NOTIFY`), so live streams of an instance
 //! follow the writes of every instance within milliseconds. A read that
 //! carries a minimum seq ([`SiteHandle::snapshot_at_least`]) catches up at
@@ -44,11 +45,14 @@
 use std::any::Any;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures::FutureExt;
 use permo_core::{ActorId, Clock, SiteId};
-use permo_events::{Command, CommandEnvelope, EventBody, SiteState, decode, truncate_micros};
+use permo_events::{Command, EventBody, SiteState, decode};
+#[cfg(feature = "test-seams")]
+use permo_events::{CommandEnvelope, truncate_micros};
 use permo_service::{CaughtUp, Executed, ServiceError, SiteService};
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -163,9 +167,10 @@ pub enum EventTime {
     /// for every instance (production).
     #[default]
     Database,
-    /// **Test-only**: the actor's injected clock (`truncate_micros(now)`),
+    /// **Test-only** (feature `test-seams`): the actor's injected clock (`truncate_micros(now)`),
     /// so tests with a `ManualClock` control command times exactly. The
     /// recorded events are still written under the lock with catch-up.
+    #[cfg(feature = "test-seams")]
     Injected,
 }
 
@@ -197,7 +202,9 @@ impl Default for ActorConfig {
 }
 
 impl ActorConfig {
-    /// **Test-only**: the defaults with [`EventTime::Injected`].
+    /// **Test-only** (feature `test-seams`): the defaults with
+    /// `EventTime::Injected`.
+    #[cfg(feature = "test-seams")]
     pub fn with_injected_time() -> ActorConfig {
         ActorConfig {
             event_time: EventTime::Injected,
@@ -221,6 +228,9 @@ pub struct SiteHandle {
     pub site: SiteId,
     pub tx: mpsc::Sender<SiteRequest>,
     pub live: broadcast::Sender<LiveEvent>,
+    /// A catch-up is wanted and not started yet; shared with the actor,
+    /// which clears it when it starts one. Coalesces notification floods.
+    catch_up_pending: Arc<AtomicBool>,
 }
 
 impl SiteHandle {
@@ -260,19 +270,15 @@ impl SiteHandle {
         Self::wait(rx).await?.map_err(HandleError::Actor)
     }
 
-    /// Queues a [`SiteRequest::CatchUp`] without waiting for the actor. When
-    /// the channel is full the request waits for space in a task of its own
-    /// (bounded by the reply timeout): a notification is never dropped, the
-    /// caller (the `LISTEN` task) never blocks.
+    /// Asks the actor to catch up, without waiting. Requests coalesce: while
+    /// one is pending (not started yet) further ones add nothing, so a flood
+    /// of notifications costs one catch-up and no task. When the command
+    /// channel is full the wake-up is skipped on purpose: the flag stays
+    /// set and the actor checks it after every request it handles.
     pub fn request_catch_up(&self) {
-        match self.tx.try_send(SiteRequest::CatchUp) {
-            Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
-            Err(mpsc::error::TrySendError::Full(request)) => {
-                let tx = self.tx.clone();
-                tokio::spawn(async move {
-                    let _ = tokio::time::timeout(REPLY_TIMEOUT, tx.send(request)).await;
-                });
-            }
+        if !self.catch_up_pending.swap(true, Ordering::AcqRel) {
+            // Full or closed: see above (a closed actor needs nothing).
+            let _ = self.tx.try_send(SiteRequest::CatchUp);
         }
     }
 
@@ -311,10 +317,12 @@ pub fn spawn_site_actor(
     // task, so the first interval tick is due one period after spawning.
     let mut ticker = tokio::time::interval_at(Instant::now() + period, period);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let catch_up_pending = Arc::new(AtomicBool::new(false));
     let handle = SiteHandle {
         site: service.site().clone(),
         tx,
         live: live.clone(),
+        catch_up_pending: catch_up_pending.clone(),
     };
     let actor = Actor {
         published: service.state().seq,
@@ -323,6 +331,7 @@ pub fn spawn_site_actor(
         live,
         hook: cfg.hook,
         event_time: cfg.event_time,
+        catch_up_pending,
     };
     let join = tokio::spawn(actor.run(rx, ticker));
     (handle, join)
@@ -330,10 +339,14 @@ pub fn spawn_site_actor(
 
 struct Actor {
     service: SiteService,
+    /// Used only by `EventTime::Injected`.
+    #[cfg_attr(not(feature = "test-seams"), allow(dead_code))]
     clock: Arc<dyn Clock>,
     live: broadcast::Sender<LiveEvent>,
     hook: Option<Hook>,
     event_time: EventTime,
+    /// See `SiteHandle::catch_up_pending`.
+    catch_up_pending: Arc<AtomicBool>,
     /// Seq of the last event published to `live` (the head when the actor
     /// started): nothing at or below it is published again.
     published: i64,
@@ -360,6 +373,11 @@ impl Actor {
                     Some(request) => self.handle(request, &mut rx).await,
                 },
                 _ = ticker.tick() => self.tick().await,
+            };
+            // Requests that could not be queued (channel full) wait here.
+            let step = match step {
+                Ok(()) => self.catch_up_if_requested(&mut rx).await,
+                err => err,
             };
             if let Err(message) = step {
                 // Queued requests are dropped (their callers see `Stopped`).
@@ -420,18 +438,28 @@ impl Actor {
                     }
                 }
             }
-            SiteRequest::CatchUp => {
-                match AssertUnwindSafe(self.catch_up()).catch_unwind().await {
-                    // A failed catch-up is logged inside; fail-closed.
-                    Ok(_) => Ok(()),
-                    Err(payload) => {
-                        rx.close();
-                        Err(panic_message(payload.as_ref()))
-                    }
-                }
-            }
+            SiteRequest::CatchUp => self.catch_up_if_requested(rx).await,
             // Handled by `run`.
             SiteRequest::Stop(_) => Ok(()),
+        }
+    }
+
+    /// Catches up when a catch-up is pending (and clears the flag first, so
+    /// a request arriving meanwhile is not lost). `Err` (a panic message)
+    /// ends the actor; a failed catch-up is logged inside (fail-closed).
+    async fn catch_up_if_requested(
+        &mut self,
+        rx: &mut mpsc::Receiver<SiteRequest>,
+    ) -> Result<(), String> {
+        if !self.catch_up_pending.swap(false, Ordering::AcqRel) {
+            return Ok(());
+        }
+        match AssertUnwindSafe(self.catch_up()).catch_unwind().await {
+            Ok(_) => Ok(()),
+            Err(payload) => {
+                rx.close();
+                Err(panic_message(payload.as_ref()))
+            }
         }
     }
 
@@ -510,6 +538,7 @@ impl Actor {
     ) -> Result<Executed, ServiceError> {
         match self.event_time {
             EventTime::Database => self.service.execute_now(actor, command).await,
+            #[cfg(feature = "test-seams")]
             EventTime::Injected => {
                 let env = CommandEnvelope {
                     actor,
@@ -556,8 +585,11 @@ impl Actor {
             if let ServiceError::OutcomeUnknown(error) = error {
                 tracing::error!(site = %self.service.site(), %error, "append outcome unknown; reloaded from the log");
             }
-            // The log read covers the caught-up events too.
-            self.publish_reloaded(before).await;
+            // The log read covers the caught-up events too; when it fails,
+            // what the failed write caught up is still published.
+            if !self.publish_reloaded(before).await {
+                self.emit_all(caught);
+            }
         } else {
             self.emit_all(caught);
         }
@@ -570,6 +602,7 @@ impl Actor {
         let outcome = AssertUnwindSafe(async {
             let result = match self.event_time {
                 EventTime::Database => self.service.execute_tick().await,
+                #[cfg(feature = "test-seams")]
                 EventTime::Injected => {
                     let now = truncate_micros(self.clock.now());
                     self.service.execute_tick_at(now).await
@@ -603,8 +636,8 @@ impl Actor {
     /// `OutcomeUnknown`): publishes every event with a seq in
     /// `(before, new head]`, in order, read back from the log. A read
     /// failure is logged; live streams then fill the gap from the log when
-    /// the next event arrives.
-    async fn publish_reloaded(&mut self, before: i64) {
+    /// the next event arrives. Returns whether the whole range was published.
+    async fn publish_reloaded(&mut self, before: i64) -> bool {
         let head = self.service.state().seq;
         let mut next = before.saturating_add(1);
         while next <= head {
@@ -618,28 +651,29 @@ impl Actor {
                 Ok(page) if !page.is_empty() => page,
                 Ok(_) => {
                     tracing::error!(site = %self.service.site(), seq = next, "reloaded event missing from the log");
-                    return;
+                    return false;
                 }
                 Err(error) => {
                     tracing::error!(site = %self.service.site(), %error, "cannot read back reloaded events");
-                    return;
+                    return false;
                 }
             };
             for stored in page {
                 if stored.seq != next || stored.seq > head {
-                    return;
+                    return false;
                 }
                 let body = match decode(&stored.payload) {
                     Ok(body) => body,
                     Err(error) => {
                         tracing::error!(site = %self.service.site(), seq = stored.seq, %error, "reloaded event undecodable");
-                        return;
+                        return false;
                     }
                 };
                 self.emit(stored.seq, body);
                 next = next.saturating_add(1);
             }
         }
+        true
     }
 
     fn emit_all(&mut self, events: Vec<CaughtUp>) {

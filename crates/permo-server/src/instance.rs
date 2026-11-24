@@ -91,18 +91,20 @@ pub async fn check_clock_at_startup(store: &Store, clock: &dyn Clock) -> anyhow:
     }
 }
 
-/// Refuses when a live peer runs another engine version.
-pub async fn check_engine_versions(store: &Store) -> anyhow::Result<()> {
-    for peer in store.live_instances(LIVE_WITHIN_SECS).await? {
-        if peer.engine_version != ENGINE_VERSION {
-            bail!(
-                "instance {} runs engine version {}, this build runs {ENGINE_VERSION}; \
-                 instances of different engine versions never run together: \
-                 stop every instance, then start them all on one version",
-                peer.instance,
-                peer.engine_version
-            );
-        }
+/// Registers this instance, atomically with the engine-version check:
+/// refuses when a live peer runs another engine version.
+pub async fn register_checked(store: &Store, instance: &str) -> anyhow::Result<()> {
+    if let Some(peer) = store
+        .register_instance_if_compatible(instance, ENGINE_VERSION, LIVE_WITHIN_SECS)
+        .await?
+    {
+        bail!(
+            "instance {} runs engine version {}, this build runs {ENGINE_VERSION}; \
+             instances of different engine versions never run together: \
+             stop every instance, then start them all on one version",
+            peer.instance,
+            peer.engine_version
+        );
     }
     Ok(())
 }

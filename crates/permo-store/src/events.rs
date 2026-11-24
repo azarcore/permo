@@ -229,6 +229,13 @@ impl Store {
             return Err(StoreError::SiteExists);
         }
         insert(&mut tx, site, &stored).await?;
+        // Other instances learn of the new site (they open it on hearing).
+        let payload = crate::write::notify_payload(site, stored.seq)?;
+        sqlx::query("SELECT pg_notify($1, $2)")
+            .bind(crate::write::EVENTS_CHANNEL)
+            .bind(payload)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(stored)
     }

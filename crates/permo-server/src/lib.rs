@@ -31,7 +31,8 @@ pub use config::{ConfigError, ServerConfig, TomlError};
 pub use error::ApiError;
 pub use listener::Listener;
 pub use registry::{RegistryError, SiteRegistry, SlotStatus};
+#[cfg(feature = "test-seams")]
+pub use routes::serve_on_with;
 pub use routes::{
     ApiJson, ApiQuery, AppState, MIN_SEQ_HEADER, MinSeq, StrictJson, router, serve, serve_on,
-    serve_on_with,
 };

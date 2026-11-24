@@ -659,3 +659,117 @@ async fn database_time_actor_ignores_its_clock(pool: PgPool) {
         at(7, 0)
     );
 }
+
+/// A catch-up that fails midway: the events before the bad one are applied
+/// and published, the state stays there, and the next write fails closed
+/// without recording anything.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn catch_up_failing_midway_publishes_the_good_part_and_fails_closed(pool: PgPool) {
+    let store = store_of(pool.clone()).await;
+    let clock = Arc::new(ManualClock::new(at(7, 0)));
+    let svc = created(&store, clock.clone()).await;
+    let (a, _ja) = spawn(svc, clock.clone(), cfg());
+    let (b, _jb) = second_instance(&pool, clock, cfg()).await;
+    b.snapshot().await.unwrap();
+    let mut live_b = b.subscribe();
+    for role in ["requester", "issuer", "fire-watch"] {
+        a.execute(Some(ActorId::new("root")), grant("alice", role))
+            .await
+            .unwrap();
+    }
+    // Event 3 is tampered with after the fact.
+    sqlx::query("ALTER TABLE events DISABLE TRIGGER ALL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE events SET payload = payload || ' ' WHERE site_id = 'demo' AND seq = 3")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE events ENABLE TRIGGER ALL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    b.request_catch_up();
+    // Queued behind the catch-up: only event 2 was applied.
+    assert_eq!(b.snapshot().await.unwrap().seq, 2);
+    assert_eq!(drain(&mut live_b), [2]);
+    // Writing now fails (the bad event is met again) and records nothing.
+    let refused = b
+        .execute(Some(ActorId::new("root")), grant("alice", "gas-tester"))
+        .await;
+    assert!(
+        matches!(
+            refused,
+            Err(HandleError::Actor(ActorError::Service(
+                permo_service::ServiceError::Chain(_)
+            )))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(store.head(&site()).await.unwrap().0, 4);
+    assert_eq!(b.snapshot().await.unwrap().seq, 2);
+    assert!(drain(&mut live_b).is_empty());
+}
+
+/// A flood of catch-up requests coalesces (no task per request) and still
+/// catches up, also while the command channel is full.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn catch_up_requests_coalesce_and_survive_a_full_channel(pool: PgPool) {
+    let store = store_of(pool.clone()).await;
+    let clock = Arc::new(ManualClock::new(at(7, 0)));
+    let svc = created(&store, clock.clone()).await;
+    let (a, _ja) = spawn(svc, clock.clone(), cfg());
+    // B's channel holds one request; its first (hooked) command waits.
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let (hook_started, hook_release) = (started.clone(), release.clone());
+    let first = Arc::new(AtomicUsize::new(0));
+    let cfg_b = ActorConfig {
+        channel_capacity: 1,
+        hook: Some(Arc::new(move |_: &Command| {
+            if first.fetch_add(1, Ordering::SeqCst) == 0 {
+                hook_started.notify_one();
+                HookAction::Wait(hook_release.clone())
+            } else {
+                HookAction::Proceed
+            }
+        })),
+        ..cfg()
+    };
+    let (b, _jb) = second_instance(&pool, clock, cfg_b).await;
+    b.snapshot().await.unwrap();
+    let mut live_b = b.subscribe();
+    let slow = tokio::spawn({
+        let b = b.clone();
+        async move { b.execute(Some(ActorId::new("root")), check()).await }
+    });
+    started.notified().await;
+    // Fill the channel, then flood: nothing can be queued any more.
+    let queued = tokio::spawn({
+        let b = b.clone();
+        async move { b.snapshot().await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while b.tx.capacity() > 0 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("the channel never filled");
+    a.execute(Some(ActorId::new("root")), grant("alice", "requester"))
+        .await
+        .unwrap();
+    for _ in 0..5000 {
+        b.request_catch_up();
+    }
+    release.notify_one();
+    slow.await.unwrap().unwrap();
+    // The write seen by the slow command's own catch-up, and the pending
+    // request is satisfied afterwards: each event is published once.
+    let snap = queued.await.unwrap().unwrap();
+    assert_eq!(snap.seq, 3);
+    assert_eq!(drain(&mut live_b), [2, 3]);
+    b.snapshot().await.unwrap();
+    assert!(drain(&mut live_b).is_empty());
+}

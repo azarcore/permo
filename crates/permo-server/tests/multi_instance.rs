@@ -243,26 +243,74 @@ async fn two_instances_conflicting_approvals_over_http(
         assert_eq!(status, StatusCode::CREATED, "{body}");
         seq = body["seq"].as_i64().unwrap();
     }
-    // The area authority approves one permit through each instance at once.
-    let approve = json!({"transition": {"name": "approve"}});
-    let (ra, rb) = tokio::join!(
-        w.client.post_signed(
-            &a,
-            "bob",
-            "/api/sites/demo/permits/hot/transitions",
-            &approve,
-        ),
-        w.client.post_signed(
-            &b,
-            "bob",
-            "/api/sites/demo/permits/gas/transitions",
-            &approve,
-        ),
-    );
-    for (status, body) in [&ra, &rb] {
+    // B opens the site now: its state is about to go stale.
+    assert_eq!(site_seq(&w, &b, None).await, seq);
+    // Tickets and statement hashes first, so the two approvals reach the
+    // actors without delay.
+    let mut approvals = Vec::new();
+    for (server, id) in [(&a, "hot"), (&b, "gas")] {
+        let path = format!("/api/sites/demo/permits/{id}/transitions");
+        let (status, ticket) = w
+            .client
+            .post(
+                server,
+                "bob",
+                "/api/auth/signing-ticket",
+                &json!({"password": common::PASSWORD}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{ticket}");
+        let (_, statements) = w
+            .client
+            .get(server, "bob", "/api/sites/demo/statements")
+            .await;
+        let body = json!({
+            "transition": {"name": "approve"},
+            "signing_ticket": ticket["ticket"],
+            "statement_hash": common::statement_hash_for(&statements, &path, &json!({"transition": {"name": "approve"}})),
+        });
+        approvals.push((server, path, body));
+    }
+    // Something holds the site's write lock while both approvals arrive, so
+    // both actors wait for it with state that does not have the other's
+    // approval; released once both are waiting.
+    let demo = SiteId::new("demo");
+    let holder = Store::connect(opts.to_url_lossy().as_ref()).await.unwrap();
+    let held = holder.begin_site_write(&demo).await.unwrap();
+    let posts = approvals.iter().map(|(server, path, body)| {
+        let w = &w;
+        async move { w.client.post(server, "bob", path, body).await }
+    });
+    let release = async {
+        let admin = PgPool::connect_with(opts.clone()).await.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+            )
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+            if waiting >= 2 {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "only {waiting} writer(s) waiting"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        drop(held);
+    };
+    let (results, ()) = tokio::join!(futures::future::join_all(posts), release);
+    for (status, body) in &results {
+        // Neither is a conflict: each caught up under the lock.
         assert_eq!(*status, StatusCode::CREATED, "{body}");
     }
-    let outcomes = [&ra.1, &rb.1].map(|body| body["event"]["outcome"].clone());
+    let outcomes: Vec<Value> = results
+        .iter()
+        .map(|(_, body)| body["event"]["outcome"].clone())
+        .collect();
     let approved = json!({"result": "state", "state": "approved"});
     assert_eq!(
         outcomes.iter().filter(|o| **o == approved).count(),
@@ -271,11 +319,13 @@ async fn two_instances_conflicting_approvals_over_http(
     );
     let loser = outcomes.iter().find(|o| **o != approved).unwrap();
     assert_eq!(loser["result"], "error", "{loser}");
-    let head = ra.1["seq"]
-        .as_i64()
-        .unwrap()
-        .max(rb.1["seq"].as_i64().unwrap());
-    assert!(head > seq);
+    assert_eq!(loser["error"], "Blocked", "{loser}");
+    let head = results
+        .iter()
+        .map(|(_, body)| body["seq"].as_i64().unwrap())
+        .max()
+        .unwrap();
+    assert_eq!(head, seq + 2);
     // Both instances agree: one approved, one still requested.
     for server in [&a, &b] {
         let states = permit_states(&w, server, head).await;
@@ -283,7 +333,7 @@ async fn two_instances_conflicting_approvals_over_http(
         got.sort_unstable();
         assert_eq!(got, ["approved", "requested"], "{states:?}");
     }
-    w.store.verify_chain(&SiteId::new("demo")).await.unwrap();
+    w.store.verify_chain(&demo).await.unwrap();
     a.stop().await;
     b.stop().await;
 }
@@ -404,53 +454,109 @@ async fn min_seq_read_sees_write_from_other_instance(_pool: PgPoolOptions, opts:
     b.stop().await;
 }
 
-/// Backends currently running `LISTEN` in the test database.
-async fn listener_pids(pool: &PgPool) -> Vec<i32> {
-    sqlx::query_scalar(
-        "SELECT pid FROM pg_stat_activity \
-         WHERE datname = current_database() AND query LIKE 'LISTEN %' ORDER BY pid",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap()
+/// A TCP forwarder in front of the database that a test can cut (open
+/// connections die, new ones are dropped at once) and restore.
+struct Proxy {
+    addr: std::net::SocketAddr,
+    cut: Arc<std::sync::atomic::AtomicBool>,
+    conns: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+    accept: tokio::task::JoinHandle<()>,
+}
+
+impl Proxy {
+    async fn start(target: std::net::SocketAddr) -> Proxy {
+        use std::sync::atomic::Ordering;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let cut = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let conns = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (cut2, conns2) = (cut.clone(), conns.clone());
+        let accept = tokio::spawn(async move {
+            loop {
+                let Ok((mut inbound, _)) = listener.accept().await else {
+                    return;
+                };
+                if cut2.load(Ordering::SeqCst) {
+                    continue; // dropped: the client sees a closed connection
+                }
+                let conn = tokio::spawn(async move {
+                    if let Ok(mut outbound) = tokio::net::TcpStream::connect(target).await {
+                        let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                    }
+                });
+                conns2.lock().unwrap().push(conn);
+            }
+        });
+        Proxy {
+            addr,
+            cut,
+            conns,
+            accept,
+        }
+    }
+
+    /// Kills every open connection and refuses new ones.
+    fn cut(&self) {
+        self.cut.store(true, std::sync::atomic::Ordering::SeqCst);
+        for conn in self.conns.lock().unwrap().drain(..) {
+            conn.abort();
+        }
+    }
+
+    fn restore(&self) {
+        self.cut.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        self.accept.abort();
+        self.cut();
+    }
 }
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn listener_reconnect_catches_up(_pool: PgPoolOptions, opts: PgConnectOptions) {
-    let (w, a, b) = two_instances(&opts).await;
+    let w = World::new(&opts, NAMES).await;
+    let a = start(&w.cfg, &w.client.http).await;
+    // B's `LISTEN` connection goes through a forwarder the test can cut.
+    let proxy = Proxy::start(([127, 0, 0, 1], opts.get_port()).into()).await;
+    let via_proxy = opts
+        .clone()
+        .host("127.0.0.1")
+        .port(proxy.addr.port())
+        .to_url_lossy()
+        .to_string();
+    let b_cfg = config(&opts, &[("PERMO_LISTEN_DATABASE_URL", &via_proxy)]);
+    let b = start(&b_cfg, &w.client.http).await;
     w.demo_site(&a, &[("alice", "requester")]).await;
     let mut feed = w.client.stream(&b, "alice", "/api/sites/demo/stream").await;
     let head = site_seq(&w, &b, None).await;
-    let admin = PgPool::connect_with(opts.clone()).await.unwrap();
-    let old = listener_pids(&admin).await;
-    assert_eq!(old.len(), 2, "one LISTEN connection per instance: {old:?}");
-    for pid in &old {
-        let (killed,): (bool,) = sqlx::query_as("SELECT pg_terminate_backend($1)")
-            .bind(pid)
-            .fetch_one(&admin)
-            .await
-            .unwrap();
-        assert!(killed);
-    }
-    // Written while no instance listens: B hears nothing of it.
-    let written = grant(&w, &a, "carol", "requester").await;
-    assert_eq!(written, head + 1);
-    // B's listener reconnects and every open site catches up: its stream
-    // and its reads (no header) see the write.
-    assert_eq!(next_ids(&mut feed, 1).await, [written]);
+    // The first notification still flows through the forwarder.
+    let first = grant(&w, &a, "carol", "requester").await;
+    assert_eq!(next_ids(&mut feed, 1).await, [first]);
+    // Cut: B hears nothing of the next write...
+    proxy.cut();
+    let missed = grant(&w, &a, "carol", "issuer").await;
+    assert_eq!(missed, first + 1);
+    assert!(missed > head);
+    assert_quiet(&mut feed).await;
+    assert_eq!(
+        site_seq(&w, &b, None).await,
+        first,
+        "B must still be behind"
+    );
+    // ...restored: the listener reconnects and every open site catches up,
+    // so B's stream and its header-less reads see it.
+    proxy.restore();
+    assert_eq!(next_ids(&mut feed, 1).await, [missed]);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while site_seq(&w, &b, None).await != written {
+    while site_seq(&w, &b, None).await != missed {
         assert!(Instant::now() < deadline, "B never caught up");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let mut renewed = listener_pids(&admin).await;
-    while renewed.len() != 2 || renewed.iter().any(|pid| old.contains(pid)) {
-        assert!(Instant::now() < deadline, "listeners never reconnected");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        renewed = listener_pids(&admin).await;
-    }
     // And notifications flow again.
-    let next = grant(&w, &a, "carol", "issuer").await;
+    let next = grant(&w, &a, "carol", "fire-watch").await;
     assert_eq!(next_ids(&mut feed, 1).await, [next]);
     a.stop().await;
     b.stop().await;
@@ -465,6 +571,8 @@ async fn lock_timeout_answers_503_and_records_nothing(
     w.demo_site(&a, &[("alice", "requester")]).await;
     let demo = SiteId::new("demo");
     let before = w.store.head(&demo).await.unwrap().0;
+    // B has the site open (so only the lock wait is timed below).
+    assert_eq!(site_seq(&w, &b, None).await, before);
     // Something else holds the site's write lock (a stuck writer).
     let holder = Store::connect(opts.to_url_lossy().as_ref()).await.unwrap();
     let held = holder.begin_site_write(&demo).await.unwrap();
@@ -481,8 +589,8 @@ async fn lock_timeout_answers_503_and_records_nothing(
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(body["error"], "busy", "{body}");
     assert!(
-        started.elapsed() >= Duration::from_secs(3),
-        "answered before the lock timeout: {:?}",
+        (Duration::from_secs(3)..Duration::from_secs(5)).contains(&started.elapsed()),
+        "the 4 s lock timeout answers first: {:?}",
         started.elapsed()
     );
     assert_eq!(w.store.head(&demo).await.unwrap().0, before);
@@ -711,5 +819,358 @@ async fn min_seq_header_rejects_garbage(_pool: PgPoolOptions, opts: PgConnectOpt
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    a.stop().await;
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn site_created_on_a_listed_on_b(_pool: PgPoolOptions, opts: PgConnectOptions) {
+    let (w, a, b) = two_instances(&opts).await;
+    w.demo_site(&a, &[("alice", "requester")]).await;
+    // B is never asked about the site: the creation notification makes it
+    // open the site, and the list shows it.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let (status, list) = get_at(&w, &b, "alice", "/api/sites", None).await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        if list.as_array().unwrap().iter().any(|s| s["site"] == "demo") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "B never listed the site: {list}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    a.stop().await;
+    b.stop().await;
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn site_created_while_listener_down_is_reconciled(
+    _pool: PgPoolOptions,
+    opts: PgConnectOptions,
+) {
+    let w = World::new(&opts, NAMES).await;
+    let a = start(&w.cfg, &w.client.http).await;
+    let proxy = Proxy::start(([127, 0, 0, 1], opts.get_port()).into()).await;
+    let via_proxy = opts
+        .clone()
+        .host("127.0.0.1")
+        .port(proxy.addr.port())
+        .to_url_lossy()
+        .to_string();
+    let b = start(
+        &config(&opts, &[("PERMO_LISTEN_DATABASE_URL", &via_proxy)]),
+        &w.client.http,
+    )
+    .await;
+    proxy.cut();
+    w.demo_site(&a, &[("alice", "requester")]).await;
+    let (_, list) = get_at(&w, &b, "alice", "/api/sites", None).await;
+    assert_eq!(list, json!([]), "B heard nothing yet");
+    // On reconnect the listener reconciles the site ids with the database.
+    proxy.restore();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let (_, list) = get_at(&w, &b, "alice", "/api/sites", None).await;
+        if list.as_array().unwrap().iter().any(|s| s["site"] == "demo") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "B never reconciled: {list}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    a.stop().await;
+    b.stop().await;
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn role_granted_on_a_works_at_once_on_b(_pool: PgPoolOptions, opts: PgConnectOptions) {
+    let w = World::new(&opts, NAMES).await;
+    let a = start(&w.cfg, &w.client.http).await;
+    let blind = config(
+        &opts,
+        &[(
+            "PERMO_LISTEN_DATABASE_URL",
+            "postgres://nobody:x@127.0.0.1:1/none",
+        )],
+    );
+    let b = start(&blind, &w.client.http).await;
+    w.demo_site(&a, &[("alice", "requester")]).await;
+    // B opens the site; carol is nobody there yet.
+    let (status, _) = get_at(&w, &b, "carol", "/api/sites/demo", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    grant(&w, &a, "carol", "requester").await;
+    // B was told nothing, yet the gate re-checks against the log before it
+    // answers "not found": reads and commands both work at once.
+    let (status, body) = get_at(&w, &b, "carol", "/api/sites/demo", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["roles_of_caller"], json!(["requester"]), "{body}");
+    // A non-member stays a 404 after the re-check.
+    let (status, _) = get_at(&w, &b, "ivan", "/api/sites/demo", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    a.stop().await;
+    b.stop().await;
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn command_by_new_member_works_at_once_on_b(_pool: PgPoolOptions, opts: PgConnectOptions) {
+    let w = World::new(&opts, NAMES).await;
+    let a = start(&w.cfg, &w.client.http).await;
+    let blind = config(
+        &opts,
+        &[(
+            "PERMO_LISTEN_DATABASE_URL",
+            "postgres://nobody:x@127.0.0.1:1/none",
+        )],
+    );
+    let b = start(&blind, &w.client.http).await;
+    w.demo_site(&a, &[("alice", "requester")]).await;
+    assert_eq!(site_seq(&w, &b, None).await, 2);
+    grant(&w, &a, "carol", "requester").await;
+    let (status, body) = w
+        .client
+        .post(
+            &b,
+            "carol",
+            "/api/sites/demo/permits",
+            &json!({
+                "permit": "mine",
+                "permit_type": "facility-maintenance/hot-work",
+                "holder": w.actors["carol"],
+                "volume": boxed([22.0, 2.0, 4.0], [30.0, 10.0, 8.0]),
+                "window": window_from_now(60, 120),
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["event"]["outcome"], json!({"result": "ok"}), "{body}");
+    a.stop().await;
+    b.stop().await;
+}
+
+/// Signed commands survive instance clocks that are a second off, and a
+/// ticket issued by one instance is good on another: tickets are stamped
+/// with the database clock, like the commands they sign.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn signed_commands_survive_clock_skew_between_instances(
+    _pool: PgPoolOptions,
+    opts: PgConnectOptions,
+) {
+    let w = World::new(&opts, NAMES).await;
+    let http = &w.client.http;
+    let a = try_start(&w.cfg, Arc::new(Skewed(TimeDelta::seconds(1))), http)
+        .await
+        .unwrap();
+    let b = try_start(&w.cfg, Arc::new(Skewed(TimeDelta::seconds(-1))), http)
+        .await
+        .unwrap();
+    w.demo_site(
+        &a,
+        &[
+            ("alice", "requester"),
+            ("bob", "area-authority"),
+            ("ivan", "issuer"),
+        ],
+    )
+    .await;
+    let (status, body) = w
+        .client
+        .post(
+            &a,
+            "alice",
+            "/api/sites/demo/permits",
+            &json!({
+                "permit": "hot",
+                "permit_type": "facility-maintenance/hot-work",
+                "holder": w.actors["alice"],
+                "volume": boxed([22.0, 2.0, 4.0], [30.0, 10.0, 8.0]),
+                "window": window_from_now(60, 300),
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    // Signed on the instance 1 s ahead...
+    let (status, body) = w
+        .client
+        .post_signed(
+            &a,
+            "alice",
+            "/api/sites/demo/permits/hot/transitions",
+            &json!({"transition": {"name": "request"}}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(
+        body["event"]["outcome"],
+        json!({"result": "state", "state": "requested"}),
+        "{body}"
+    );
+    // ...and on the one 1 s behind.
+    let (status, body) = w
+        .client
+        .post_signed(
+            &b,
+            "bob",
+            "/api/sites/demo/permits/hot/transitions",
+            &json!({"transition": {"name": "approve"}}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(
+        body["event"]["outcome"],
+        json!({"result": "state", "state": "approved"}),
+        "{body}"
+    );
+    // A ticket issued on A is used on B (and the other way round).
+    for (issue_on, use_on, who, name, state) in [(&a, &b, "ivan", "issue", "active")] {
+        let path = "/api/sites/demo/permits/hot/transitions";
+        let (status, ticket) = w
+            .client
+            .post(
+                issue_on,
+                who,
+                "/api/auth/signing-ticket",
+                &json!({"password": common::PASSWORD}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{ticket}");
+        let shown = json!({"transition": {"name": name}});
+        let (_, statements) = w
+            .client
+            .get(use_on, who, "/api/sites/demo/statements")
+            .await;
+        let mut body = shown.clone();
+        body["signing_ticket"] = ticket["ticket"].clone();
+        body["statement_hash"] = json!(common::statement_hash_for(&statements, path, &shown));
+        let (status, resp) = w.client.post(use_on, who, path, &body).await;
+        assert_eq!(status, StatusCode::CREATED, "{resp}");
+        assert_eq!(
+            resp["event"]["outcome"],
+            json!({"result": "state", "state": state}),
+            "{resp}"
+        );
+    }
+    a.stop().await;
+    b.stop().await;
+}
+
+/// SR-SRV-003 with the production time source: the recorded time is the
+/// database's (not the instance clock's, not the client's).
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn sr_srv_003_database_time_ignores_client_and_instance_clock(
+    _pool: PgPoolOptions,
+    opts: PgConnectOptions,
+) {
+    let w = World::new(&opts, NAMES).await;
+    // 20 s off: inside the 30 s limit, far from the database's time.
+    let a = try_start(
+        &w.cfg,
+        Arc::new(Skewed(TimeDelta::seconds(20))),
+        &w.client.http,
+    )
+    .await
+    .unwrap();
+    w.demo_site(&a, &[("alice", "requester")]).await;
+    // A client-supplied time is refused.
+    let (status, body) = w
+        .client
+        .post(
+            &a,
+            "root",
+            "/api/sites/demo/roles",
+            &json!({"actor": w.actors["carol"], "role": "issuer", "now": "2020-01-01T00:00:00Z"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let seq = grant(&w, &a, "carol", "issuer").await;
+    let (status, events) = w
+        .client
+        .get(
+            &a,
+            "root",
+            &format!("/api/sites/demo/events?from={seq}&limit=1"),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{events}");
+    let recorded: Timestamp = events[0]["recorded_at"].as_str().unwrap().parse().unwrap();
+    let in_event: Timestamp = events[0]["event"]["now"].as_str().unwrap().parse().unwrap();
+    let database: Timestamp = sqlx::query_scalar("SELECT now()")
+        .fetch_one(&PgPool::connect_with(opts.clone()).await.unwrap())
+        .await
+        .unwrap();
+    for t in [recorded, in_event] {
+        assert!(
+            (database - t).num_seconds().abs() < 5,
+            "{t} is not the database time {database}"
+        );
+    }
+    a.stop().await;
+}
+
+/// An active permit expires on a tick of an instance with the production
+/// time source (no clock moved by hand): the window really ends.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn database_time_expiry_is_recorded_by_the_tick(
+    _pool: PgPoolOptions,
+    opts: PgConnectOptions,
+) {
+    let w = World::new(&opts, NAMES).await;
+    let cfg = config(&opts, &[("PERMO_TICK_INTERVAL_SECS", "1")]);
+    let a = start(&cfg, &w.client.http).await;
+    w.demo_site(
+        &a,
+        &[
+            ("alice", "requester"),
+            ("bob", "area-authority"),
+            ("ivan", "issuer"),
+        ],
+    )
+    .await;
+    // The window is open now and ends a few seconds from now.
+    let (status, body) = w
+        .client
+        .post(
+            &a,
+            "alice",
+            "/api/sites/demo/permits",
+            &json!({
+                "permit": "hot",
+                "permit_type": "facility-maintenance/hot-work",
+                "holder": w.actors["alice"],
+                "volume": boxed([22.0, 2.0, 4.0], [30.0, 10.0, 8.0]),
+                "window": {
+                    "start": chrono::Utc::now(),
+                    "end": chrono::Utc::now() + TimeDelta::seconds(12),
+                },
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    for (who, name) in [("alice", "request"), ("bob", "approve"), ("ivan", "issue")] {
+        let (status, body) = w
+            .client
+            .post_signed(
+                &a,
+                who,
+                "/api/sites/demo/permits/hot/transitions",
+                &json!({"transition": {"name": name}}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let (_, view) = w
+        .client
+        .get(&a, "alice", "/api/sites/demo/permits/hot")
+        .await;
+    assert_eq!(view["state"], "active", "{view}");
+    let deadline = Instant::now() + Duration::from_secs(25);
+    loop {
+        let (_, view) = w
+            .client
+            .get(&a, "alice", "/api/sites/demo/permits/hot")
+            .await;
+        if view["state"] == "expired" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "never expired: {view}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
     a.stop().await;
 }

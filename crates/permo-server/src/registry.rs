@@ -18,9 +18,11 @@
 //! site is written only through its actor: the actor catches up on the
 //! events other instances recorded (on every write, every tick, and on
 //! [`SiteRegistry::catch_up`], which the `LISTEN` task calls for each
-//! notification). A site created by another instance is not known here
-//! until it is first requested: [`SiteRegistry::get`] then opens it from the
-//! database (an unknown site is never cached).
+//! notification). A site created by another instance is announced by a
+//! notification (and reconciled from the database whenever the listener
+//! connects): it is opened here at once, or on the first request for it
+//! ([`SiteRegistry::get`] opens it from the database; an unknown site is
+//! never cached).
 //!
 //! The registry owns one live broadcast sender per site and hands a clone
 //! to every actor incarnation, so subscribers survive restarts. Next to it,
@@ -100,6 +102,8 @@ struct Inner {
     /// One supervisor per started actor (restarts stay in the same task).
     watchers: Mutex<Vec<(SiteId, JoinHandle<()>)>>,
     closed: AtomicBool,
+    /// Sites being opened in the background after a notification.
+    opening: std::sync::Mutex<std::collections::BTreeSet<SiteId>>,
     /// Becomes `true` when live streams must end.
     streams_closing: watch::Sender<bool>,
 }
@@ -113,6 +117,8 @@ struct Slot {
     state: Mutex<SlotState>,
     /// Signalled (under the state lock) whenever the phase changes.
     changed: Notify,
+    /// A task is waiting for the state lock to send a catch-up.
+    catch_up_waiting: AtomicBool,
 }
 
 struct SlotState {
@@ -142,6 +148,7 @@ impl SiteRegistry {
                 slots: Mutex::new(BTreeMap::new()),
                 watchers: Mutex::new(Vec::new()),
                 closed: AtomicBool::new(false),
+                opening: std::sync::Mutex::new(std::collections::BTreeSet::new()),
                 streams_closing: watch::Sender::new(false),
             }),
         }
@@ -289,26 +296,102 @@ impl SiteRegistry {
         out
     }
 
-    /// Asks `site`'s actor to apply and publish the events other instances
-    /// recorded. A no-op for a site that is not open here (it reads the log
-    /// when it is opened); never opens one. Does not wait for the actor, nor
-    /// for a site that is being opened or restarted right now (the request
-    /// is then sent as soon as its slot is free): the `LISTEN` task calls
-    /// this and must never stall behind one slow site.
+    /// Reacts to another instance's write to `site` (the `LISTEN` task calls
+    /// this for every notification, so it never waits on a site):
+    /// - the site is running here: its actor is asked to apply and publish
+    ///   the new events (requests coalesce, see
+    ///   [`SiteHandle::request_catch_up`]);
+    /// - the site is not known here (another instance created it) or sits
+    ///   idle after a failed open: it is opened in the background, from the
+    ///   log (a failed open is retried only on the next notification);
+    /// - it is being opened or restarted, or quarantined: nothing (the open
+    ///   reads the log; quarantine is released explicitly).
     pub async fn catch_up(&self, site: &SiteId) {
         let slot = self.inner.slots.lock().await.get(site).cloned();
-        if let Some(slot) = slot {
-            request_catch_up(slot);
+        match slot {
+            Some(slot) => self.catch_up_slot(slot, true),
+            None => self.open_in_background(site.clone()),
         }
     }
 
-    /// [`SiteRegistry::catch_up`] for every site (after the `LISTEN`
-    /// connection was lost: notifications may have been missed).
+    /// [`SiteRegistry::catch_up`] for every running site (an idle slot is not
+    /// retried), and a reconciliation with
+    /// the database: every site in it that this instance does not know yet
+    /// is opened (after the `LISTEN` connection was lost or established:
+    /// notifications, including a site's creation, may have been missed).
     pub async fn catch_up_all(&self) {
         let slots: Vec<Arc<Slot>> = self.inner.slots.lock().await.values().cloned().collect();
         for slot in slots {
-            request_catch_up(slot);
+            self.catch_up_slot(slot, false);
         }
+        match self.inner.store.list_sites().await {
+            Ok(sites) => {
+                for site in sites {
+                    let known = self.inner.slots.lock().await.contains_key(&site);
+                    if !known {
+                        self.open_in_background(site);
+                    }
+                }
+            }
+            Err(error) => tracing::warn!(%error, "cannot list sites to reconcile"),
+        }
+    }
+
+    fn catch_up_slot(&self, slot: Arc<Slot>, open_idle: bool) {
+        if let Ok(st) = slot.state.try_lock() {
+            self.react(&slot, &st.phase, open_idle);
+            return;
+        }
+        // Busy (being opened or restarted): wait for it in one task per
+        // slot, however many notifications arrive meanwhile.
+        if slot.catch_up_waiting.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let registry = self.clone();
+        tokio::spawn(async move {
+            let st = slot.state.lock().await;
+            slot.catch_up_waiting.store(false, Ordering::Release);
+            registry.react(&slot, &st.phase, open_idle);
+        });
+    }
+
+    fn react(&self, slot: &Slot, phase: &Phase, open_idle: bool) {
+        match phase {
+            Phase::Running(handle) => handle.request_catch_up(),
+            Phase::Idle if open_idle => self.open_in_background(slot.site.clone()),
+            Phase::Idle => {}
+            Phase::Restarting | Phase::Quarantined => {}
+        }
+    }
+
+    /// Opens `site` in a task of its own (at most one per site at a time).
+    fn open_in_background(&self, site: SiteId) {
+        if self.inner.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        let first = self
+            .inner
+            .opening
+            .lock()
+            .map(|mut set| set.insert(site.clone()))
+            .unwrap_or(false);
+        if !first {
+            return;
+        }
+        let registry = self.clone();
+        tokio::spawn(async move {
+            if let Err(error) = registry.get(&site).await {
+                tracing::warn!(site = %site, %error, "cannot open a site another instance wrote");
+            }
+            if let Ok(mut set) = registry.inner.opening.lock() {
+                set.remove(&site);
+            }
+        });
+    }
+
+    /// Where command times come from (also what signing tickets follow).
+    pub fn event_time(&self) -> crate::actor::EventTime {
+        self.inner.cfg.event_time
     }
 
     /// Ends every live stream (now and from now on). Called when the server
@@ -402,6 +485,7 @@ impl Inner {
                         removed: false,
                     }),
                     changed: Notify::new(),
+                    catch_up_waiting: AtomicBool::new(false),
                 })
             })
             .clone()
@@ -536,24 +620,6 @@ impl Inner {
             }
         }
     }
-}
-
-/// Sends a catch-up request to the actor of `slot`, if one is running; when
-/// the slot is busy (its site is being opened or restarted) a task of its
-/// own waits for it, so the caller never blocks.
-fn request_catch_up(slot: Arc<Slot>) {
-    if let Ok(st) = slot.state.try_lock() {
-        if let Phase::Running(handle) = &st.phase {
-            handle.request_catch_up();
-        }
-        return;
-    }
-    tokio::spawn(async move {
-        let st = slot.state.lock().await;
-        if let Phase::Running(handle) = &st.phase {
-            handle.request_catch_up();
-        }
-    });
 }
 
 /// Identifies one actor incarnation by its channel, without keeping it open.

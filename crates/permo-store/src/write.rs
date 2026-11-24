@@ -58,7 +58,7 @@ fn map_lock_error(e: sqlx::Error) -> StoreError {
 const MAX_NOTIFY_PAYLOAD: usize = 8000;
 
 /// The `NOTIFY` payload for a new head; fail-closed when it cannot be sent.
-fn notify_payload(site: &SiteId, head: i64) -> Result<String, StoreError> {
+pub(crate) fn notify_payload(site: &SiteId, head: i64) -> Result<String, StoreError> {
     let payload = format!("{} {head}", site.as_str());
     if payload.len() >= MAX_NOTIFY_PAYLOAD {
         return Err(StoreError::NotifyTooLarge);

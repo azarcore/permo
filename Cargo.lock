@@ -1483,6 +1483,7 @@ dependencies = [
  "permo-mod-permits",
  "permo-mod-zones",
  "permo-pack",
+ "permo-server",
  "permo-service",
  "permo-spatial",
  "permo-store",

@@ -594,7 +594,7 @@ async fn abandoned_actor_keeps_instance_lock(pool_opts: PgPoolOptions, opts: PgC
 /// listener asks this one to catch up, which publishes what the other
 /// recorded; a site that is not open here is never opened by it.
 #[sqlx::test(migrations = "../permo-store/migrations")]
-async fn catch_up_follows_other_registries_and_never_opens_sites(pool: PgPool) {
+async fn catch_up_follows_other_registries_and_opens_only_sites_that_exist(pool: PgPool) {
     let store = store_of(pool).await;
     let a = registry(&store, cfg());
     let a_handle = create(&a, &store, demo()).await;
@@ -607,7 +607,7 @@ async fn catch_up_follows_other_registries_and_never_opens_sites(pool: PgPool) {
         .execute(root(), grant("alice", "requester"))
         .await
         .unwrap();
-    // Not open here: nothing happens, and nothing is opened.
+    // Not open here and not in the database: nothing to open.
     b.catch_up(&other()).await;
     assert!(b.running(&other()).await.is_none());
     // Open here: the actor catches up and publishes the event once.

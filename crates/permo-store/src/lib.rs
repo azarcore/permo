@@ -89,6 +89,10 @@ pub enum StoreError {
     /// An old single-instance binary holds the instance lock exclusively.
     #[error("another permo server instance is running against this database")]
     InstanceLocked,
+    /// The `NOTIFY` payload would exceed PostgreSQL's 8000-byte limit; the
+    /// write is refused and nothing is committed.
+    #[error("event notification payload too large")]
+    NotifyTooLarge,
     /// The per-site write lock was not granted within the lock timeout.
     #[error("timed out waiting for the site write lock")]
     LockTimeout,

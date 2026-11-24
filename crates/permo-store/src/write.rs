@@ -54,6 +54,18 @@ fn map_lock_error(e: sqlx::Error) -> StoreError {
     }
 }
 
+/// PostgreSQL rejects a `NOTIFY` payload of 8000 bytes or more.
+const MAX_NOTIFY_PAYLOAD: usize = 8000;
+
+/// The `NOTIFY` payload for a new head; fail-closed when it cannot be sent.
+fn notify_payload(site: &SiteId, head: i64) -> Result<String, StoreError> {
+    let payload = format!("{} {head}", site.as_str());
+    if payload.len() >= MAX_NOTIFY_PAYLOAD {
+        return Err(StoreError::NotifyTooLarge);
+    }
+    Ok(payload)
+}
+
 /// Parses an [`EVENTS_CHANNEL`] payload (`<site> <seq>`); the split is at the
 /// last space, so site ids may contain spaces.
 pub fn parse_notification(payload: &str) -> Option<(SiteId, i64)> {
@@ -150,6 +162,11 @@ impl SiteWrite {
         if crate::faults::contains(&crate::faults::HANG_ON_APPEND, &self.site) {
             std::future::pending::<()>().await;
         }
+        // Checked before anything is written.
+        notify_payload(
+            &self.site,
+            self.head_seq.saturating_add(events.len() as i64),
+        )?;
         let (out, (head_seq, head_hash)) = append_chained(
             &mut self.tx,
             &self.site,
@@ -162,7 +179,7 @@ impl SiteWrite {
         if !out.is_empty() {
             sqlx::query("SELECT pg_notify($1, $2)")
                 .bind(EVENTS_CHANNEL)
-                .bind(format!("{} {head_seq}", self.site.as_str()))
+                .bind(notify_payload(&self.site, head_seq)?)
                 .execute(&mut *self.tx)
                 .await?;
             self.appended = true;
@@ -187,5 +204,20 @@ impl SiteWrite {
             ))));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_notify_payload_is_refused() {
+        assert_eq!(notify_payload(&SiteId::new("a"), 5).unwrap(), "a 5");
+        let long = SiteId::new("x".repeat(8000));
+        assert!(matches!(
+            notify_payload(&long, 1),
+            Err(StoreError::NotifyTooLarge)
+        ));
     }
 }

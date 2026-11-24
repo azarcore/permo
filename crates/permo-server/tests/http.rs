@@ -537,8 +537,9 @@ async fn serve_on_serves_and_refuses_an_exclusive_holder(
 
     // An old single-instance binary (exclusive holder) makes startup refuse.
     let mut old = opts.connect().await.unwrap();
+    let mut got = false;
     for _ in 0..100 {
-        let (got,): (bool,) = sqlx::query_as("SELECT pg_try_advisory_lock($1)")
+        (got,) = sqlx::query_as("SELECT pg_try_advisory_lock($1)")
             .bind(0x0050_4552_4D4F_i64)
             .fetch_one(&mut old)
             .await
@@ -548,6 +549,7 @@ async fn serve_on_serves_and_refuses_an_exclusive_holder(
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    assert!(got, "the instance lock was never released");
     let second = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let refused = serve_on(second, cfg, clock, std::future::pending()).await;
     let err = refused.unwrap_err();

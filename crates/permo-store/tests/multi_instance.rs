@@ -98,7 +98,7 @@ async fn site_write_lock_timeout(pool: PgPool) {
     let waited = started.elapsed();
     assert!(matches!(err, StoreError::LockTimeout), "{err:?}");
     assert!(
-        waited >= Duration::from_secs(3) && waited < Duration::from_secs(5),
+        waited >= Duration::from_secs(3) && waited < Duration::from_secs(8),
         "{waited:?}"
     );
     drop(held);

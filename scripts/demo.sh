@@ -3,7 +3,11 @@
 # building (people, roles, gas-line work active in the level 2 plant room)
 # and serves it at http://127.0.0.1:8080 until Ctrl-C.
 #
-#   scripts/demo.sh [--db <postgres url>] [--bind <host:port>]
+#   scripts/demo.sh [--db <postgres url>] [--bind <host:port>] [--instances N]
+#
+# --instances N starts N servers on one database, on consecutive ports from
+# the bind port (8080, 8081, ...), and prints every URL; any of them accepts
+# writes and the others follow (see docs/operations.md). Default 1.
 #
 # Default database: postgres://postgres:permo@localhost:55432/permo_demo (the
 # scripts/test-db.sh container); it is created if absent and reused on a
@@ -16,13 +20,20 @@ export PATH="$HOME/.cargo/bin:$PATH"
 
 DB=postgres://postgres:permo@localhost:55432/permo_demo
 BIND=127.0.0.1:8080
+INSTANCES=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --db) DB="$2"; shift 2 ;;
     --bind) BIND="$2"; shift 2 ;;
-    *) echo "usage: $0 [--db <url>] [--bind <host:port>]" >&2; exit 2 ;;
+    --instances) INSTANCES="$2"; shift 2 ;;
+    *) echo "usage: $0 [--db <url>] [--bind <host:port>] [--instances N]" >&2; exit 2 ;;
   esac
 done
+case "$INSTANCES" in
+  ''|*[!0-9]*|0) echo "error: --instances must be a positive number" >&2; exit 2 ;;
+esac
+HOST="${BIND%:*}"
+FIRST_PORT="${BIND##*:}"
 
 DB_NAME="${DB##*/}"
 DB_NAME="${DB_NAME%%\?*}"
@@ -47,45 +58,60 @@ fi
 echo "== people and pack"
 node scripts/demo-seed.mjs accounts --permo "$PERMO" --db "$DB"
 
-CONFIG="$(mktemp -t permo-demo.XXXXXX)"
-cat >"$CONFIG" <<EOF
-bind = "$BIND"
-web_root = "$(pwd)/web/dist"
-tick_interval_secs = 10
-EOF
-
-SERVER=""
+SERVERS=()
+CONFIGS=()
 cleanup() {
-  if [ -n "$SERVER" ] && kill -0 "$SERVER" 2>/dev/null; then
-    kill -TERM "$SERVER" 2>/dev/null || true
-    wait "$SERVER" 2>/dev/null || true
-  fi
-  rm -f "$CONFIG"
+  for pid in ${SERVERS[@]+"${SERVERS[@]}"}; do
+    if kill -0 "$pid" 2>/dev/null; then
+      kill -TERM "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    fi
+  done
+  rm -f ${CONFIGS[@]+"${CONFIGS[@]}"}
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-echo "== starting the server on $BIND"
-PERMO_DATABASE_URL="$DB" RUST_LOG="${RUST_LOG:-warn}" "$PERMO" serve --config "$CONFIG" &
-SERVER=$!
-for _ in $(seq 1 100); do
-  if curl -sf "http://$BIND/api/health" >/dev/null; then break; fi
-  if ! kill -0 "$SERVER" 2>/dev/null; then
-    echo "error: the server did not start" >&2
-    exit 1
-  fi
-  sleep 0.2
+# The first instance starts (and migrates) before the others.
+URLS=()
+for n in $(seq 0 $((INSTANCES - 1))); do
+  addr="$HOST:$((FIRST_PORT + n))"
+  config="$(mktemp -t permo-demo.XXXXXX)"
+  CONFIGS+=("$config")
+  cat >"$config" <<TOML
+bind = "$addr"
+web_root = "$(pwd)/web/dist"
+tick_interval_secs = 10
+TOML
+  echo "== starting the server on $addr"
+  PERMO_DATABASE_URL="$DB" RUST_LOG="${RUST_LOG:-warn}" "$PERMO" serve --config "$config" &
+  pid=$!
+  SERVERS+=("$pid")
+  URLS+=("http://$addr")
+  for _ in $(seq 1 100); do
+    if curl -sf "http://$addr/api/health" >/dev/null; then break; fi
+    if ! kill -0 "$pid" 2>/dev/null; then
+      echo "error: the server on $addr did not start" >&2
+      exit 1
+    fi
+    sleep 0.2
+  done
 done
 
 echo "== demo site and starting scenario"
-node scripts/demo-seed.mjs scenario --permo "$PERMO" --db "$DB" --base "http://$BIND"
+node scripts/demo-seed.mjs scenario --permo "$PERMO" --db "$DB" --base "${URLS[0]}"
 
+echo
+if [ "$INSTANCES" -eq 1 ]; then
+  echo "Permo demo running: ${URLS[0]}"
+else
+  echo "Permo demo running on $INSTANCES instances of one database (any of them accepts writes):"
+  for u in "${URLS[@]}"; do echo "  $u"; done
+fi
 cat <<EOF
-
-Permo demo running: http://$BIND
 Sign in as alice (requester), bob (area authority), ivan (issuer),
 olga (override authority), fiona (fire watch), gary (gas tester) or root
 (site admin). Password: see DEMO_PASSWORD in scripts/demo-seed.mjs
-(test-only). Ctrl-C stops the server.
+(test-only). Ctrl-C stops the server(s).
 EOF
-wait "$SERVER"
+wait "${SERVERS[0]}"

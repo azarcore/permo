@@ -205,6 +205,9 @@ does not exist, seeds it and serves the app until Ctrl-C. A re-run reuses the
 database (every seed step skips what exists). To start over, drop it:
 `psql postgres://postgres:permo@localhost:55432/postgres -c 'DROP DATABASE permo_demo'`.
 
+`scripts/demo.sh --instances 2` starts two servers on one database (ports 8080 and
+8081) and prints both URLs; see `docs/operations.md`.
+
 The seed (`scripts/demo-seed.mjs`) creates the demo building
 (`scenarios/sites/demo-building.toml`) with the facility-maintenance pack, and
 these people:

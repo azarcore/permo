@@ -13,6 +13,7 @@ import {
   addSecondSite,
   apiAs,
   baseUrl,
+  baseUrlB,
   contextAs,
   expect,
   hotWorkPermit,
@@ -562,4 +563,36 @@ test("phone_check_shows_word", async ({ browser }) => {
   // The Overview's targets are 44 px too (hero buttons, "All permits", rows).
   await assertPhoneLayout(page);
   await context.close();
+});
+
+// Two server instances share the database (scripts/e2e.sh): a permit
+// requested and approved through instance A shows on a map that is open on
+// instance B, with no reload. Earlier tests leave other permits about, so
+// the proof is the new permit among the answer's reasons for the roof access,
+// not a colour. (Only an approved permit takes part in the verdicts.)
+test("map_on_b_updates_when_permit_requested_on_a", async ({ browser }) => {
+  const b = baseUrlB();
+  test.skip(b === undefined, "needs a second instance (PERMO_E2E_BASE_URL_B, set by scripts/e2e.sh)");
+
+  const watcher = await contextAs(browser, "fiona", { baseURL: b });
+  const { page } = watcher;
+  await waitLive(page);
+  await chooseWork(page, "Hot work");
+  await space(page, "L3-roof-access").click();
+  const panel = page.locator("section.answer");
+  await expect(panel.getByRole("heading", { name: "Level 3 roof access" })).toBeVisible();
+  await expect(panel).not.toContainText("HOT-MULTI");
+
+  // Hot work over the roof access, requested and approved through A's API.
+  const alice = await apiAs("alice");
+  await hotWorkPermit(alice, "HOT-MULTI", await spaceShape(alice, "L3-roof-access"));
+  await alice.transitionOk(SITE, "HOT-MULTI", "request");
+  await alice.signOut();
+  const bob = await apiAs("bob");
+  await bob.transitionOk(SITE, "HOT-MULTI", "approve");
+  await bob.signOut();
+
+  // B's open map changes by itself: the new permit is now a reason.
+  await expect(panel).toContainText("HOT-MULTI", { timeout: 10_000 });
+  await watcher.context.close();
 });

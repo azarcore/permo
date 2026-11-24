@@ -33,6 +33,14 @@ export function baseUrl(): string {
   return process.env.PERMO_E2E_BASE_URL ?? "http://127.0.0.1:8080";
 }
 
+/**
+ * The second server instance on the same database (scripts/e2e.sh), or
+ * undefined when the run has only one.
+ */
+export function baseUrlB(): string | undefined {
+  return process.env.PERMO_E2E_BASE_URL_B;
+}
+
 /** Signs `who` in through the sign-in screen; lands on the demo site's map. */
 export async function signIn(page: Page, who: Person): Promise<void> {
   await page.goto("/sign-in");

@@ -116,6 +116,35 @@ The owner found the merged result too generic ("looks like an example Bootstrap 
      - "Today on site": the latest 6 site-log events in plain words, each with an avatar of the actor's initials. Avatar colours are drawn from a fixed non-safety palette (violet, sky, indigo, fuchsia, slate) by actor.
 5. **Every other screen** takes the same type, surfaces, radii, pills and buttons: the map, permits, check here, dialogs, sign in, the site picker, areas, the overrides report and Me.
 
+## 2c. The 3D view as a cyanotype blueprint (owner's choice, 2026-11-24)
+
+The owner asked for a 3D view "more like a blueprint". They were shown two takes (classic cyanotype, and blue line work on pale drafting paper) and chose **A, cyanotype**. Only the 3D view changes: plan sheets, the mini-map and the rest of the app keep §2b.
+
+1. **The sheet.** The canvas is deep blueprint blue with white line work. The ground grid is a drafting grid of fine minor and stronger major lines. The tokens:
+
+   | Token | Value | Use |
+   |---|---|---|
+   | `--bp-sheet` | `#0F3E7C` | canvas background, permit block edges, legend permit swatch border |
+   | `--bp-ink` | `#EAF2FF` | slab edges, level names, dimension lines, north arrow |
+   | `--bp-ink-2` | `#ADC0DA` | datums, dimension text |
+   | `--bp-line` | `#728FB7` | column lines, closed-area dashes, extension lines |
+   | `--bp-grid-major` | `#2C558C` | ground grid major lines |
+   | `--bp-grid-minor` | `#1B4883` | ground grid minor lines |
+   | `--bp-slab` | `#1D4A84` | slab top and sides |
+
+   Blueprint blue is a drawing colour, not a verdict and not an action.
+2. **Rooms keep their verdicts exactly:** the pale verdict fills, the patterns (stripes, cross-hatch, dots) and the edge styles, so they stand out on the blue. A room with no current verdict is still grey and dotted.
+3. **Permits** are solid white blocks with `--bp-sheet` edges. The legend reads "Work under a permit (white block)", and its swatch is white with a `--bp-sheet` border.
+4. **Closed areas** are dashed in `--bp-line`.
+5. **The selection** is a white halo (5 px) under a dark `#14172B` line (2 px), so it shows on the blue and on pale rooms.
+6. **Drawing details:**
+   - Each level's label (name, then datum) is white on the blue and always stays inside the canvas. Today it is cut off at the left edge.
+   - The lowest shown level carries two dimension lines along its front edges, giving its bounding width and depth in metres to one decimal ("24.0 m").
+   - With two or more levels shown, dashed column lines join the four corners of the levels' combined footprint, from the lowest slab to the highest.
+   - A north arrow in the canvas's top-left corner turns with the model. North is server +y, the direction the plan sheets draw as up.
+   - The "Reset view" button turns translucent white on the blue.
+7. **Not included:** the mockup's title block. It repeated the page header and the sidebar site card.
+
 ## 3. Non-goals
 
 - No change to data, live updates, signing, permissions or any server code.

@@ -86,6 +86,36 @@ async function errorFrom(res: Response): Promise<ApiError> {
   return new ApiError(res.status, message, code, parseRetryAfter(res.headers.get("Retry-After")));
 }
 
+// Highest event seq seen per site (command answers, GET bodies carrying a
+// seq, stream ids). Sent as `Permo-Min-Seq` on a site's GETs so a read that
+// lands on another server instance never shows state older than our own write.
+const highestSeq = new Map<string, number>();
+
+/** Records a seq seen for `site`; only the highest is kept. */
+export function noteSeq(site: string, seq: number): void {
+  if (!Number.isSafeInteger(seq) || seq < 0) return;
+  const known = highestSeq.get(site);
+  if (known === undefined || seq > known) highestSeq.set(site, seq);
+}
+
+/** Forgets every seen seq (sign-out: nothing carries to the next session). */
+export function resetSeqs(): void {
+  highestSeq.clear();
+}
+
+const SITE_PATH = /^\/api\/sites\/([^/?#]+)(?:[/?#]|$)/;
+
+/** The decoded site id of a `/api/sites/{site}/...` path (null: not a site route). */
+function siteOf(path: string): string | null {
+  const m = SITE_PATH.exec(path);
+  if (m === null || m[1] === undefined) return null;
+  try {
+    return decodeURIComponent(m[1]);
+  } catch {
+    return null;
+  }
+}
+
 async function request<T>(
   method: string,
   path: string,
@@ -96,6 +126,11 @@ async function request<T>(
   const token = config.getToken();
   if (token !== null) headers.Authorization = `Bearer ${token}`;
   if (body !== undefined) headers["Content-Type"] = "application/json";
+  const site = siteOf(path);
+  if (method === "GET" && site !== null) {
+    const min = highestSeq.get(site);
+    if (min !== undefined) headers["Permo-Min-Seq"] = String(min);
+  }
 
   let res: Response;
   try {
@@ -117,7 +152,12 @@ async function request<T>(
     throw err;
   }
   if (res.status === 204) return undefined as T;
-  return (await res.json()) as T;
+  const answer = (await res.json()) as T;
+  if (site !== null && typeof answer === "object" && answer !== null) {
+    const seq = (answer as { seq?: unknown }).seq;
+    if (typeof seq === "number") noteSeq(site, seq);
+  }
+  return answer;
 }
 
 /** Plain words for a failed request, for screens that only report it. */

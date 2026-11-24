@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { json, mockFetch } from "../test/harness";
-import { api, ApiError, configureApi, userMessage } from "./client";
+import { api, ApiError, configureApi, noteSeq, resetSeqs, userMessage } from "./client";
+import { openSiteStream } from "../live/stream";
 
 function configure(token: string | null, onUnauthorized = vi.fn()) {
   configureApi({ getToken: () => token, onUnauthorized });
@@ -138,5 +139,92 @@ describe("userMessage", () => {
     expect(userMessage(new ApiError(422, "label is too long", "invalid_input"))).toBe(
       "label is too long",
     );
+  });
+});
+
+describe("Permo-Min-Seq", () => {
+  afterEach(() => {
+    resetSeqs();
+    configure(null);
+    vi.unstubAllGlobals();
+  });
+
+  it("no_header_before_any_seq", async () => {
+    configure("t");
+    const { seen } = mockFetch(() => json(200, {}));
+    await api.get("/api/sites/s1/permits");
+    expect(seen[0]?.headers.get("Permo-Min-Seq")).toBeNull();
+  });
+
+  it("sends_min_seq_after_a_write", async () => {
+    configure("t");
+    const { seen } = mockFetch(
+      (req) => (req.method === "POST" ? json(201, { seq: 41, event: {} }) : json(200, {})),
+    );
+    await api.post("/api/sites/s1/permits", { a: 1 });
+    await api.get("/api/sites/s1/permits");
+    expect(seen[0]?.headers.get("Permo-Min-Seq")).toBeNull();
+    expect(seen[1]?.headers.get("Permo-Min-Seq")).toBe("41");
+    // Only the highest is kept; a late lower answer never lowers it.
+    noteSeq("s1", 10);
+    await api.get("/api/sites/s1/permits");
+    expect(seen[2]?.headers.get("Permo-Min-Seq")).toBe("41");
+  });
+
+  it("min_seq_tracks_stream_ids", async () => {
+    configure("t");
+    const enc = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(enc.encode('id: 57\nevent: ticked\ndata: {"kind":"ticked"}\n\n'));
+        c.close();
+      },
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(body, { status: 200 })));
+    await openSiteStream({
+      site: "s1",
+      token: "t",
+      signal: new AbortController().signal,
+      onEvent: () => undefined,
+      onControl: () => undefined,
+      onFrame: () => undefined,
+    });
+    vi.unstubAllGlobals();
+    const { seen } = mockFetch(() => json(200, {}));
+    await api.get("/api/sites/s1");
+    expect(seen[0]?.headers.get("Permo-Min-Seq")).toBe("57");
+  });
+
+  it("min_seq_is_per_site", async () => {
+    configure("t");
+    noteSeq("s1", 5);
+    noteSeq("s2", 9);
+    const { seen } = mockFetch(() => json(200, {}));
+    await api.get("/api/sites/s1/areas");
+    await api.get("/api/sites/s2/areas");
+    await api.get("/api/sites/s3/areas");
+    await api.get("/api/sites");
+    await api.get("/api/whoami");
+    expect(seen.map((r) => r.headers.get("Permo-Min-Seq"))).toEqual(["5", "9", null, null, null]);
+  });
+
+  it("never_sends_on_posts_and_forgets_on_reset", async () => {
+    configure("t");
+    noteSeq("s1", 5);
+    const { seen } = mockFetch(() => json(200, {}));
+    await api.post("/api/sites/s1/permits", {});
+    expect(seen[0]?.headers.get("Permo-Min-Seq")).toBeNull();
+    resetSeqs();
+    await api.get("/api/sites/s1");
+    expect(seen[1]?.headers.get("Permo-Min-Seq")).toBeNull();
+  });
+
+  it("beyond_head_is_an_error_not_a_retry", async () => {
+    configure("t");
+    noteSeq("s1", 999);
+    const { seen } = mockFetch(() => json(422, { error: "invalid_input", message: "beyond" }));
+    const err = await caught(api.get("/api/sites/s1"));
+    expect(err.status).toBe(422);
+    expect(seen).toHaveLength(1);
   });
 });

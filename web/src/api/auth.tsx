@@ -15,7 +15,7 @@ import {
 } from "react";
 import { useNavigate } from "react-router";
 
-import { api, configureApi, type TokenResponse, type WhoamiResponse } from "./client";
+import { api, configureApi, resetSeqs, type TokenResponse, type WhoamiResponse } from "./client";
 
 export const TOKEN_KEY = "permo.token";
 /** Shown in the server's token list; never personal data. */
@@ -67,6 +67,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setActor(null);
       setNotice(why);
       queryClient.clear();
+      resetSeqs();
     },
     [queryClient],
   );

@@ -3,7 +3,7 @@
 // `from` (the server ignores Last-Event-ID). Frames are `id: <seq>`,
 // `event: <kind>`, `data: <json>`; comments (`:`) are keep-alives.
 
-import { ApiError, apiPath } from "../api/client";
+import { ApiError, apiPath, noteSeq } from "../api/client";
 import { copy } from "../copy";
 
 export interface StreamEvent {
@@ -166,6 +166,7 @@ export async function openSiteStream(opts: SiteStreamOptions): Promise<void> {
       if (frame.id === null || frame.id === "" || !Number.isSafeInteger(seq) || seq < 0) {
         throw new Error(`stream event "${frame.event}" has no valid id`);
       }
+      noteSeq(opts.site, seq);
       opts.onEvent({ seq, kind: frame.event, data });
     },
     () => {

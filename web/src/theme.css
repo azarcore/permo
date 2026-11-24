@@ -17,6 +17,14 @@
   --line: #c9d1d8;
   --draw: #7e8c99;
   --act: var(--primary);
+  /* The 3D view's cyanotype sheet: drawing colours, not verdicts or actions. */
+  --bp-sheet: #0f3e7c;
+  --bp-ink: #eaf2ff;
+  --bp-ink-2: #adc0da;
+  --bp-line: #728fb7;
+  --bp-grid-major: #2c558c;
+  --bp-grid-minor: #1b4883;
+  --bp-slab: #1d4a84;
   --r-s: 4px;
   --r-m: 10px;
   --space-3: 0.75rem;
@@ -28,10 +36,10 @@
 }
 .scene__canvas {
   height: min(65vh, 36rem);
-  border: 1px solid var(--line);
+  border: 1px solid var(--bp-sheet);
   border-radius: var(--r-m);
   overflow: hidden;
-  background: var(--paper);
+  background: var(--bp-sheet);
   touch-action: none;
 }
 .scene__labels {
@@ -52,14 +60,39 @@
   font-variant-numeric: tabular-nums;
   line-height: 1.2;
   white-space: nowrap;
-  color: var(--ink);
+  color: var(--bp-ink);
+}
+.scene__label--centred {
+  padding-right: 0;
 }
 .scene__level {
   font-weight: 700;
 }
 .scene__datum {
-  color: var(--ink-2);
+  color: var(--bp-ink-2);
   font-size: 0.8125rem;
+}
+.scene__dim {
+  padding: 0 0.25rem;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--bp-sheet) 80%, transparent);
+  color: var(--bp-ink-2);
+  font-size: 0.8125rem;
+}
+/* The north arrow: top left of the canvas, turned each frame by the scene. */
+.scene__north {
+  position: absolute;
+  top: 0.75rem;
+  left: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  color: var(--bp-ink);
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1;
+  transform-origin: 50% 50%;
 }
 .swatch {
   display: inline-block;
@@ -89,8 +122,8 @@
   background: radial-gradient(circle, var(--swatch) 1.5px, var(--unk-bg) 2px) 0 0 / 5px 5px;
 }
 .swatch--permit {
-  --swatch: var(--ink);
-  background: var(--ink);
+  --swatch: var(--bp-sheet);
+  background: #ffffff;
 }
 .swatch--area {
   --swatch: var(--ink-2);

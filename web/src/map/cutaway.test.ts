@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Shape } from "../api/events";
 import {
   cutawayLayout,
+  labelAnchor,
   labelPoint,
   slabCorners,
   toThree,
@@ -192,5 +193,15 @@ describe("labelPoint", () => {
     expect(p).toEqual({ x: 200, y: 100 });
     expect(labelPoint([{ x: 0, y: 0, z: 2 }], 800, 400)).toBeNull();
     expect(labelPoint([{ x: -1, y: -1, z: 0 }], 800, 400)).toEqual({ x: 0, y: 400 });
+  });
+});
+
+describe("labelAnchor", () => {
+  it("label_anchor_stays_inside_canvas", () => {
+    // Fits: the right edge sits at the point.
+    expect(labelAnchor({ x: 300, y: 40 }, 100)).toEqual({ x: 300, y: 40 });
+    // Would start under the 8 px pad: pushed right.
+    expect(labelAnchor({ x: 50, y: 40 }, 100)).toEqual({ x: 108, y: 40 });
+    expect(labelAnchor({ x: 20, y: 5 }, 60, 12)).toEqual({ x: 72, y: 5 });
   });
 });

@@ -197,3 +197,16 @@ export function labelPoint(
   }
   return best;
 }
+
+/**
+ * Where a label goes so it stays inside the canvas: its right edge sits at
+ * the point, unless that would put its left edge under `pad` px, in which
+ * case it moves right until it clears the pad.
+ */
+export function labelAnchor(
+  point: { x: number; y: number },
+  labelWidth: number,
+  pad = 8,
+): { x: number; y: number } {
+  return { x: Math.max(point.x, labelWidth + pad), y: point.y };
+}

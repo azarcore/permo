@@ -3,7 +3,9 @@
 // opaque slab, pulled apart from the next by levelGap (which scales with the
 // building); rooms are solid volumes in their verdict's fill, pattern and edge style (colour is never the only
 // signal; a room with no current verdict is grey "not current"); work under
-// a permit is a dark block and closed areas have dashed edges.
+// a permit is a white block and closed areas have dashed edges. The sheet is
+// a cyanotype blueprint (spec §2c): blue ground, white line work, a drafting
+// grid, dimension lines, column lines and a north arrow.
 // No workers, fonts or network assets (strict CSP): level names and datums
 // are an HTML overlay placed by projecting points through the camera.
 
@@ -17,6 +19,8 @@ import {
   Color,
   DoubleSide,
   EdgesGeometry,
+  BufferGeometry,
+  Float32BufferAttribute,
   PerspectiveCamera,
   RepeatWrapping,
   SRGBColorSpace,
@@ -35,7 +39,8 @@ import { Label } from "@/components/ui/label";
 import type { Shape } from "../api/events";
 import { copy } from "../copy";
 import { shownVerdict, verdictLabel, type VerdictShown } from "../verdict/Verdict";
-import { cutawayLayout, labelPoint, offsetForVolume, toThree } from "./cutaway";
+import { columnLines, dimensionLines, footprintOf, screenAngle } from "./blueprint";
+import { cutawayLayout, labelAnchor, labelPoint, offsetForVolume, toThree } from "./cutaway";
 import { bounds3, zOnSheet } from "./plan";
 import { applyWorldUVs, shapeToGeometry, VERDICT_STYLES, type FillPattern } from "./shapes";
 import type { MapViewProps } from "./view";
@@ -48,10 +53,21 @@ const EDGE_THRESHOLD_DEG = 30;
 /** From the target towards the camera, in three's frame (x, up, toward the viewer). */
 const CAMERA_DIRECTION = [0.7, 0.55, 1] as const;
 const ROOM_OPACITY = 0.9;
-const SELECTED_WIDTH_PX = 3;
-/** Draw order among see-through things: rooms, then permits, then the selection. */
+/** The selection: a white halo under a dark line, so it shows on the blue and on pale rooms. */
+const HALO_WIDTH_PX = 5;
+const SELECTED_WIDTH_PX = 2;
+const SELECTION_INK = "#14172B";
+const HALO_INK = "#FFFFFF";
+/** Draw order among see-through things: rooms, then permits, then the selection (halo, then line). */
 const ORDER_PERMIT = 2;
-const ORDER_SELECTION = 3;
+const ORDER_HALO = 3;
+const ORDER_SELECTION = 4;
+/** How far the dimension lines stand off the slab: the larger of this and a share of its larger side. */
+const DIMENSION_OFFSET_M = 1.5;
+const DIMENSION_OFFSET_SHARE = 0.08;
+
+/** Server +y (north) in three's frame. */
+const NORTH_THREE = new Vector3(0, 0, -1);
 
 const VERDICTS = ["green", "conditional", "red", "unknown"] as const;
 
@@ -62,6 +78,12 @@ interface Palette {
   ink2: string;
   line: string;
   draw: string;
+  bpSheet: string;
+  bpInk: string;
+  bpLine: string;
+  bpGridMajor: string;
+  bpGridMinor: string;
+  bpSlab: string;
   fill: Record<VerdictShown, string>;
   edge: Record<VerdictShown, string>;
 }
@@ -85,6 +107,13 @@ const TOKEN_FALLBACK: Record<string, string> = {
   "--no-bg": "#FBE5E2",
   "--unk": "#7D8790",
   "--unk-bg": "#ECEEF0",
+  "--bp-sheet": "#0F3E7C",
+  "--bp-ink": "#EAF2FF",
+  "--bp-ink-2": "#ADC0DA",
+  "--bp-line": "#728FB7",
+  "--bp-grid-major": "#2C558C",
+  "--bp-grid-minor": "#1B4883",
+  "--bp-slab": "#1D4A84",
 };
 
 function readPalette(): Palette {
@@ -99,6 +128,12 @@ function readPalette(): Palette {
     ink2: v("--ink-2"),
     line: v("--line"),
     draw: v("--draw"),
+    bpSheet: v("--bp-sheet"),
+    bpInk: v("--bp-ink"),
+    bpLine: v("--bp-line"),
+    bpGridMajor: v("--bp-grid-major"),
+    bpGridMinor: v("--bp-grid-minor"),
+    bpSlab: v("--bp-slab"),
     fill: per((s) => s.fill),
     edge: per((s) => s.line),
   };
@@ -201,19 +236,29 @@ function measure(line: LineSegments | null) {
 }
 
 /** Thick edges (WebGL lines are one pixel wide): the selection. */
-function WideEdges({ edges, colour }: { edges: readonly EdgesGeometry[]; colour: string }) {
+function WideEdges({
+  edges,
+  colour,
+  widthPx,
+  order,
+}: {
+  edges: readonly EdgesGeometry[];
+  colour: string;
+  widthPx: number;
+  order: number;
+}) {
   const size = useThree((s) => s.size);
   const lines = useMemo(
     () =>
       edges.map((e) => {
         const line = new LineSegments2(
           new LineSegmentsGeometry().fromEdgesGeometry(e),
-          new LineMaterial({ color: new Color(colour), linewidth: SELECTED_WIDTH_PX }),
+          new LineMaterial({ color: new Color(colour), linewidth: widthPx }),
         );
-        line.renderOrder = ORDER_SELECTION;
+        line.renderOrder = order;
         return line;
       }),
-    [edges, colour],
+    [edges, colour, widthPx, order],
   );
   useEffect(() => {
     for (const l of lines) l.material.resolution.set(size.width, size.height);
@@ -232,6 +277,16 @@ function WideEdges({ edges, colour }: { edges: readonly EdgesGeometry[]; colour:
       {lines.map((l, i) => (
         <primitive key={i} object={l} />
       ))}
+    </>
+  );
+}
+
+/** The selection outline: a white halo with the dark line over it. */
+function Selection({ edges }: { edges: readonly EdgesGeometry[] }) {
+  return (
+    <>
+      <WideEdges edges={edges} colour={HALO_INK} widthPx={HALO_WIDTH_PX} order={ORDER_HALO} />
+      <WideEdges edges={edges} colour={SELECTION_INK} widthPx={SELECTED_WIDTH_PX} order={ORDER_SELECTION} />
     </>
   );
 }
@@ -271,7 +326,7 @@ function Room({
   const style = VERDICT_STYLES[verdict];
   const map = fills[verdict];
   // A container is not a room: its edges are the neutral drawing colour, not a verdict's.
-  const edge = edgesOnly ? palette.draw : palette.edge[verdict];
+  const edge = edgesOnly ? palette.bpLine : palette.edge[verdict];
   const onClick = clickTo(id, onSelect);
   return (
     <group>
@@ -299,7 +354,7 @@ function Room({
           )}
         </lineSegments>
       ))}
-      {selected && <WideEdges edges={edges} colour={palette.ink} />}
+      {selected && <Selection edges={edges} />}
     </group>
   );
 }
@@ -324,28 +379,34 @@ function Slab({
     <group>
       {geoms.map((g, i) => (
         <mesh key={i} geometry={g} onClick={onClick}>
-          <meshLambertMaterial color={palette.sheet} />
+          <meshLambertMaterial color={palette.bpSlab} />
         </mesh>
       ))}
       {edges.map((e, i) => (
         <lineSegments key={i} geometry={e}>
-          <lineBasicMaterial color={palette.draw} />
+          <lineBasicMaterial color={palette.bpInk} />
         </lineSegments>
       ))}
-      {selected && <WideEdges edges={edges} colour={palette.ink} />}
+      {selected && <Selection edges={edges} />}
     </group>
   );
 }
 
-/** Work under a permit: a solid dark block, drawn over the rooms it is in. */
+/** Work under a permit: a solid white block with sheet-blue edges, drawn over the rooms it is in. */
 function PermitBlock({ shape, palette }: { shape: Shape; palette: Palette }) {
-  const { geoms } = useShapeGeometry(shape, false);
+  const { geoms, edges } = useShapeGeometry(shape, false);
   return (
     <group>
       {geoms.map((g, i) => (
         <mesh key={i} geometry={g} renderOrder={ORDER_PERMIT}>
-          <meshLambertMaterial color={palette.ink} transparent opacity={1} />
+          {/* Unlit, so the block is white from every side. */}
+          <meshBasicMaterial color="#ffffff" transparent opacity={1} />
         </mesh>
+      ))}
+      {edges.map((e, i) => (
+        <lineSegments key={i} geometry={e} renderOrder={ORDER_PERMIT}>
+          <lineBasicMaterial color={palette.bpSheet} />
+        </lineSegments>
       ))}
     </group>
   );
@@ -358,7 +419,7 @@ function AreaOutline({ shape, palette }: { shape: Shape; palette: Palette }) {
     <group>
       {edges.map((e, i) => (
         <lineSegments key={i} geometry={e} ref={measure}>
-          <lineDashedMaterial color={palette.ink2} dashSize={0.6} gapSize={0.4} />
+          <lineDashedMaterial color={palette.bpLine} dashSize={0.6} gapSize={0.4} />
         </lineSegments>
       ))}
     </group>
@@ -404,12 +465,20 @@ function Ground({ bounds, palette }: { bounds: Box3; palette: Palette }) {
   const size = bounds.getSize(new Vector3());
   const span = Math.ceil(Math.max(size.x, size.z) * 1.4);
   const divisions = Math.max(1, Math.round(span / 5));
+  // A drafting grid: a fine line every metre, a stronger one every 5 m (a little above the fine ones).
   return (
-    <gridHelper
-      key={`${span}-${palette.line}`}
-      args={[span, divisions, palette.line, palette.line]}
-      position={[center.x, bounds.min.y - 0.01, center.z]}
-    />
+    <>
+      <gridHelper
+        key={`minor-${span}-${palette.bpGridMinor}`}
+        args={[span, span, palette.bpGridMinor, palette.bpGridMinor]}
+        position={[center.x, bounds.min.y - 0.02, center.z]}
+      />
+      <gridHelper
+        key={`major-${span}-${palette.bpGridMajor}`}
+        args={[span, divisions, palette.bpGridMajor, palette.bpGridMajor]}
+        position={[center.x, bounds.min.y - 0.01, center.z]}
+      />
+    </>
   );
 }
 
@@ -419,6 +488,8 @@ interface Label {
   name: string;
   datum: string;
   corners: Vector3[];
+  /** A dimension text: centred on its point, not beside the slab. */
+  centred?: boolean;
 }
 
 /**
@@ -452,8 +523,13 @@ function LabelProjector({
           height,
         );
         el.style.visibility = best === null ? "hidden" : "visible";
-        if (best !== null) {
-          el.style.transform = `translate(${best.x.toFixed(1)}px, ${best.y.toFixed(1)}px) translate(-100%, -50%)`;
+        if (best === null) continue;
+        if (l.centred === true) {
+          el.style.transform = `translate(${best.x.toFixed(1)}px, ${best.y.toFixed(1)}px) translate(-50%, -50%)`;
+        } else {
+          // Right edge at the slab's corner, but never cut off by the canvas's left edge.
+          const at = labelAnchor(best, el.offsetWidth);
+          el.style.transform = `translate(${at.x.toFixed(1)}px, ${at.y.toFixed(1)}px) translate(-100%, -50%)`;
         }
       }
     },
@@ -466,6 +542,104 @@ function LabelProjector({
     invalidate();
   }, [place, camera, size, invalidate]);
   return null;
+}
+
+/**
+ * Turns the north arrow with the model: the angle on screen of one metre of
+ * server +y (three's -z) at the middle of the model. Written to the element
+ * directly, as the labels are, so no React state changes per frame.
+ */
+function NorthProjector({ bounds, element }: { bounds: Box3; element: RefObject<HTMLElement | null> }) {
+  const { camera, size, invalidate } = useThree();
+  const from = useMemo(() => new Vector3(), []);
+  const to = useMemo(() => new Vector3(), []);
+  const turn = useCallback(
+    (cam: Camera, width: number, height: number) => {
+      const el = element.current;
+      if (el === null) return;
+      cam.updateMatrixWorld();
+      bounds.getCenter(from); // the origin when empty
+      to.copy(from).add(NORTH_THREE);
+      from.project(cam);
+      to.project(cam);
+      const px = (p: Vector3) => ({ x: ((p.x + 1) / 2) * width, y: ((1 - p.y) / 2) * height });
+      el.style.transform = `rotate(${screenAngle(px(from), px(to)).toFixed(1)}deg)`;
+    },
+    [bounds, element, from, to],
+  );
+  useFrame((state) => turn(state.camera, state.size.width, state.size.height));
+  useEffect(() => {
+    turn(camera, size.width, size.height);
+    invalidate();
+  }, [turn, camera, size, invalidate]);
+  return null;
+}
+
+/** Line segments between pairs of points (three's frame). */
+function Segments({
+  points,
+  colour,
+  dashed,
+}: {
+  points: readonly Vector3[];
+  colour: string;
+  dashed?: { dash: number; gap: number };
+}) {
+  const geometry = useMemo(() => {
+    const g = new BufferGeometry();
+    g.setAttribute("position", new Float32BufferAttribute(points.flatMap((p) => p.toArray()), 3));
+    return g;
+  }, [points]);
+  useEffect(() => () => geometry.dispose(), [geometry]);
+  return (
+    <lineSegments geometry={geometry} ref={measure}>
+      {dashed === undefined ? (
+        <lineBasicMaterial color={colour} />
+      ) : (
+        <lineDashedMaterial color={colour} dashSize={dashed.dash} gapSize={dashed.gap} />
+      )}
+    </lineSegments>
+  );
+}
+
+/** The drawing details, in three's frame, built from the shown levels. */
+interface Drawing {
+  dimensions: Vector3[];
+  extensions: Vector3[];
+  columns: Vector3[];
+  /** Dimension texts, as labels placed by the projector. */
+  labels: Label[];
+}
+
+function buildDrawing(slabs: ReturnType<typeof cutawayLayout>["slabs"]): Drawing {
+  const out: Drawing = { dimensions: [], extensions: [], columns: [], labels: [] };
+  const lowest = slabs.at(-1);
+  const highest = slabs[0];
+  if (lowest === undefined || highest === undefined) return out;
+  const v = (p: readonly [number, number, number]) => new Vector3(...toThree(p));
+  const zLow = lowest.corners[0]?.[2] ?? 0;
+  const zHigh = highest.corners[0]?.[2] ?? zLow;
+  const own = footprintOf([lowest.shape]);
+  if (own !== null) {
+    const off = Math.max(DIMENSION_OFFSET_M, DIMENSION_OFFSET_SHARE * Math.max(own.maxX - own.minX, own.maxY - own.minY));
+    // Width stands off the front edge (south), depth the right edge (east).
+    const shifts: [number, number][] = [
+      [0, -off],
+      [off, 0],
+    ];
+    dimensionLines(own, zLow).forEach((d, i) => {
+      const [dx, dy] = shifts[i] ?? [0, 0];
+      const a: [number, number, number] = [d.from[0] + dx, d.from[1] + dy, d.from[2]];
+      const b: [number, number, number] = [d.to[0] + dx, d.to[1] + dy, d.to[2]];
+      out.dimensions.push(v(a), v(b));
+      out.extensions.push(v(d.from), v(a), v(d.to), v(b));
+      const mid: [number, number, number] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, a[2]];
+      out.labels.push({ key: `dim-${i}`, name: d.label, datum: "", corners: [v(mid)], centred: true });
+    });
+  }
+  const all = footprintOf(slabs.map((s) => s.shape));
+  if (all !== null) for (const c of columnLines(all, zLow, zHigh, slabs.length)) out.columns.push(v(c.from), v(c.to));
+  return out;
 }
 
 /** Server (x, y, z) bounds, lifted by `dz`, into three's frame (x, z, -y). */
@@ -507,6 +681,7 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
   const [showAreas, setShowAreas] = useState(true);
   const [reset, setReset] = useState(0);
   const labelElements = useRef(new Map<string, HTMLElement>());
+  const northElement = useRef<HTMLDivElement>(null);
 
   const layout = useMemo(() => cutawayLayout(spaces, level), [spaces, level]);
   const onShown = (shape: Shape) => {
@@ -534,29 +709,38 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
     return n.length === 6 ? new Box3(new Vector3(x0, y0, z0), new Vector3(x1, y1, z1)) : new Box3();
   }, [boundsKey]);
 
-  // Levels only: "Other" has no slab and no label.
+  const drawing = useMemo(() => buildDrawing(layout.slabs), [layout]);
+  // Levels only: "Other" has no slab and no label. Then the dimension texts.
   const labels: Label[] = useMemo(
-    () =>
-      layout.slabs.map((slab) => ({
+    () => [
+      ...layout.slabs.map((slab) => ({
         key: slab.id,
         name: slab.name,
         datum: slab.datum,
         corners: slab.corners.map((c) => new Vector3(...toThree(c))),
       })),
-    [layout],
+      ...drawing.labels,
+    ],
+    [layout, drawing],
   );
 
   return (
     <div className="scene">
       <div className="scene__stage">
-        <div className="scene__canvas rounded-2xl border-hairline bg-tile" aria-hidden="true">
+        <div className="scene__canvas rounded-2xl" aria-hidden="true">
           <Canvas frameloop="demand" flat dpr={[1, 2]} camera={{ fov: 40 }}>
-            <color attach="background" args={[palette.paper]} />
+            <color attach="background" args={[palette.bpSheet]} />
             <ambientLight intensity={2.2} />
             <directionalLight position={[1, 2, 1.5]} intensity={1} />
             <CameraRig bounds={bounds} reset={reset} />
             <Ground bounds={bounds} palette={palette} />
             <LabelProjector labels={labels} elements={labelElements} />
+            <NorthProjector bounds={bounds} element={northElement} />
+            {drawing.extensions.length > 0 && <Segments points={drawing.extensions} colour={palette.bpLine} />}
+            {drawing.dimensions.length > 0 && <Segments points={drawing.dimensions} colour={palette.bpInk} />}
+            {drawing.columns.length > 0 && (
+              <Segments points={drawing.columns} colour={palette.bpLine} dashed={{ dash: 0.6, gap: 0.4 }} />
+            )}
             {layout.slabs.map((slab) => (
               <group key={slab.id} position={[0, slab.dz, 0]}>
                 <Slab
@@ -600,21 +784,34 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
           {labels.map((l) => (
             <div
               key={l.key}
-              className="scene__label"
+              className={l.centred === true ? "scene__label scene__label--centred" : "scene__label"}
               ref={(el) => {
                 if (el === null) labelElements.current.delete(l.key);
                 else labelElements.current.set(l.key, el);
               }}
             >
-              <span className="scene__level">{l.name}</span>
-              <span className="scene__datum">{l.datum}</span>
+              {l.centred === true ? (
+                <span className="scene__dim">{l.name}</span>
+              ) : (
+                <>
+                  <span className="scene__level">{l.name}</span>
+                  <span className="scene__datum">{l.datum}</span>
+                </>
+              )}
             </div>
           ))}
+          <div className="scene__north" ref={northElement}>
+            <svg viewBox="0 0 24 32" width="24" height="32" aria-hidden="true">
+              <path d="M12 2 L20 22 L12 17 L4 22 Z" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+              <path d="M12 2 L12 17 L4 22 Z" fill="currentColor" />
+            </svg>
+            <span>N</span>
+          </div>
         </div>
         <Button
           variant="outline"
           size="sm"
-          className="absolute top-3 right-3 border-hairline bg-background/90 font-bold backdrop-blur"
+          className="absolute top-3 right-3 border-white/40 bg-white/20 font-bold text-[var(--bp-ink)] backdrop-blur hover:bg-white/30 hover:text-[var(--bp-ink)]"
           onClick={() => setReset((n) => n + 1)}
         >
           <RotateCcwIcon aria-hidden="true" />

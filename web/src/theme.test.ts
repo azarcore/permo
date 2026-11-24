@@ -31,6 +31,17 @@ const TOKENS: Record<string, string> = {
   "r-s": "4px",
   "r-m": "10px",
 };
+
+// The 3D view's blueprint sheet (spec §2c): drawing colours, not safety colours.
+const BLUEPRINT: Record<string, string> = {
+  "bp-sheet": "#0F3E7C",
+  "bp-ink": "#EAF2FF",
+  "bp-ink-2": "#ADC0DA",
+  "bp-line": "#728FB7",
+  "bp-grid-major": "#2C558C",
+  "bp-grid-minor": "#1B4883",
+  "bp-slab": "#1D4A84",
+};
 const SAFETY = ["ok", "ok-bg", "ctl", "ctl-bg", "no", "no-bg"];
 const SAFETY_HEXES = SAFETY.map((n) => (TOKENS[n] ?? "").toLowerCase());
 const ALLOWED = /verdict|override|emergency|room--|:root/;
@@ -100,6 +111,20 @@ function safetyProps(): Set<string> {
 }
 
 describe("theme tokens", () => {
+  it("blueprint_tokens_defined", () => {
+    const rootBody = rootRules.map((r) => r.body).join("\n");
+    for (const [name, value] of Object.entries(BLUEPRINT)) {
+      const m = new RegExp(`--${name}:\\s*([^;]+);`).exec(rootBody);
+      expect(m, `--${name} missing from :root`).not.toBeNull();
+      expect((m?.[1] ?? "").trim().toLowerCase(), `--${name}`).toBe(value.toLowerCase());
+    }
+    // The scene's fallbacks carry the same values.
+    const src = readFileSync(resolve(__dirname, "map/Scene3D.tsx"), "utf8");
+    for (const [name, value] of Object.entries(BLUEPRINT)) {
+      expect(src.toLowerCase(), `--${name} fallback`).toContain(`"--${name}": "${value.toLowerCase()}"`);
+    }
+  });
+
   it("defines_every_token", () => {
     const rootBody = rootRules.map((r) => r.body).join("\n");
     for (const [name, value] of Object.entries(TOKENS)) {
@@ -147,7 +172,7 @@ describe("theme tokens", () => {
     const block = /TOKEN_FALLBACK[^{]*\{([^}]*)\}/.exec(src)?.[1] ?? "";
     const pairs = [...block.matchAll(/"--([\w-]+)":\s*"(#[0-9A-Fa-f]{6})"/g)];
     expect(pairs.length).toBeGreaterThan(0);
-    for (const m of pairs) expect((m[2] ?? "").toLowerCase(), `--${m[1]}`).toBe((TOKENS[m[1] ?? ""] ?? "").toLowerCase());
+    for (const m of pairs) expect((m[2] ?? "").toLowerCase(), `--${m[1]}`).toBe(((TOKENS[m[1] ?? ""] ?? BLUEPRINT[m[1] ?? ""]) ?? "").toLowerCase());
   });
 
   it("hero_gradient_is_tokens", () => {

@@ -253,7 +253,7 @@ export const copy = {
     showPermits: "Permit volumes",
     showAreas: "Closed areas",
     resetView: "Reset view",
-    legendPermit: "Work under a permit (dark block)",
+    legendPermit: "Work under a permit (white block)",
     legendArea: "Closed area (dashed outline)",
     patternConditional: "striped",
     patternRed: "cross-hatched",

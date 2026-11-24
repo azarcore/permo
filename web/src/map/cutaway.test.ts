@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Shape } from "../api/events";
 import {
   cutawayLayout,
+  centredLabelShown,
   centredLabelX,
   labelAnchor,
   labelPoint,
@@ -204,6 +205,15 @@ describe("labelAnchor", () => {
     // Would start under the 8 px pad: pushed right.
     expect(labelAnchor({ x: 50, y: 40 }, 100)).toEqual({ x: 108, y: 40 });
     expect(labelAnchor({ x: 20, y: 5 }, 60, 12)).toEqual({ x: 72, y: 5 });
+    // With a frame: y stays inside the canvas (label 40 px tall, 8 px pad).
+    const frame = { height: 300, labelHeight: 40 };
+    expect(labelAnchor({ x: 300, y: 2 }, 100, 8, frame)).toEqual({ x: 300, y: 28 });
+    expect(labelAnchor({ x: 300, y: 299 }, 100, 8, frame)).toEqual({ x: 300, y: 272 });
+    // And clear of a box in the top-left (north arrow, 60 x 70): pushed below it.
+    const avoid = { ...frame, avoid: { w: 60, h: 70 } };
+    expect(labelAnchor({ x: 90, y: 40 }, 80, 8, avoid)).toEqual({ x: 90, y: 90 });
+    // Not overlapping horizontally: left alone.
+    expect(labelAnchor({ x: 300, y: 40 }, 80, 8, avoid)).toEqual({ x: 300, y: 40 });
   });
 });
 
@@ -217,5 +227,14 @@ describe("centredLabelX", () => {
     expect(centredLabelX(5, 60, 400)).toBe(38);
     // Wider than the canvas: centred.
     expect(centredLabelX(10, 500, 400)).toBe(200);
+  });
+});
+
+describe("centredLabelShown", () => {
+  it("centred_label_hidden_when_its_point_is_far_outside", () => {
+    expect(centredLabelShown(200, 60, 400)).toBe(true);
+    expect(centredLabelShown(-20, 60, 400)).toBe(true); // within half a width outside
+    expect(centredLabelShown(-31, 60, 400)).toBe(false);
+    expect(centredLabelShown(431, 60, 400)).toBe(false);
   });
 });

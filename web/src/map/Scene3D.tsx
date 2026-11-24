@@ -40,7 +40,7 @@ import type { Shape } from "../api/events";
 import { copy } from "../copy";
 import { shownVerdict, verdictLabel, type VerdictShown } from "../verdict/Verdict";
 import { columnLines, dimensionLines, footprintOf, screenAngle } from "./blueprint";
-import { centredLabelX, cutawayLayout, labelAnchor, labelPoint, offsetForVolume, toThree } from "./cutaway";
+import { centredLabelShown, centredLabelX, cutawayLayout, labelAnchor, labelPoint, offsetForVolume, toThree } from "./cutaway";
 import { bounds3, zOnSheet } from "./plan";
 import { applyWorldUVs, shapeToGeometry, VERDICT_STYLES, type FillPattern } from "./shapes";
 import type { MapViewProps } from "./view";
@@ -427,7 +427,15 @@ function AreaOutline({ shape, palette }: { shape: Shape; palette: Palette }) {
 }
 
 /** Frames `bounds` and lets the user orbit, pan and zoom around it. */
-function CameraRig({ bounds, reset }: { bounds: Box3; reset: number }) {
+function CameraRig({
+  bounds,
+  reset,
+  controlsRef,
+}: {
+  bounds: Box3;
+  reset: number;
+  controlsRef: RefObject<OrbitControls | null>;
+}) {
   const { camera, gl, invalidate, size } = useThree();
   const aspect = size.height > 0 ? size.width / size.height : 1;
   useEffect(() => {
@@ -448,14 +456,16 @@ function CameraRig({ bounds, reset }: { bounds: Box3; reset: number }) {
     controls.target.copy(center);
     controls.maxDistance = distance * 3;
     controls.update();
+    controlsRef.current = controls;
     const redraw = () => invalidate();
     controls.addEventListener("change", redraw);
     invalidate();
     return () => {
       controls.removeEventListener("change", redraw);
       controls.dispose();
+      if (controlsRef.current === controls) controlsRef.current = null;
     };
-  }, [bounds, camera, gl, invalidate, aspect, reset]);
+  }, [bounds, camera, gl, invalidate, aspect, reset, controlsRef]);
   return null;
 }
 
@@ -464,13 +474,16 @@ function Ground({ bounds, palette }: { bounds: Box3; palette: Palette }) {
   const center = bounds.getCenter(new Vector3());
   const size = bounds.getSize(new Vector3());
   const span = Math.ceil(Math.max(size.x, size.z) * 1.4);
-  const divisions = Math.max(1, Math.round(span / 5));
-  // A drafting grid: a fine line every metre, a stronger one every 5 m (a little above the fine ones).
+  // The fine step is 1 m for a building and grows by tens for a campus, so there are never thousands of lines.
+  const step = Math.max(1, 10 ** Math.floor(Math.log10(span / 50)));
+  const minorDivisions = Math.max(1, Math.round(span / step));
+  const divisions = Math.max(1, Math.round(span / (5 * step)));
+  // A drafting grid: a fine line every `step`, a stronger one every 5 steps (a little above the fine ones).
   return (
     <>
       <gridHelper
         key={`minor-${span}-${palette.bpGridMinor}`}
-        args={[span, span, palette.bpGridMinor, palette.bpGridMinor]}
+        args={[span, minorDivisions, palette.bpGridMinor, palette.bpGridMinor]}
         position={[center.x, bounds.min.y - 0.02, center.z]}
       />
       <gridHelper
@@ -500,9 +513,12 @@ interface Label {
 function LabelProjector({
   labels,
   elements,
+  avoid,
 }: {
   labels: readonly Label[];
   elements: RefObject<Map<string, HTMLElement>>;
+  /** The north arrow's box: level labels keep clear of it. */
+  avoid: RefObject<HTMLElement | null>;
 }) {
   const { camera, size, invalidate } = useThree();
   const point = useMemo(() => new Vector3(), []);
@@ -513,6 +529,9 @@ function LabelProjector({
       cam.updateMatrixWorld();
       // Read every width first, then write styles, so layout is not redone per label.
       const widths = labels.map((l) => elements.current.get(l.key)?.offsetWidth ?? 0);
+      const heights = labels.map((l) => elements.current.get(l.key)?.offsetHeight ?? 0);
+      const box = avoid.current;
+      const clear = box === null ? undefined : { w: box.offsetLeft + box.offsetWidth, h: box.offsetTop + box.offsetHeight };
       labels.forEach((l, i) => {
         const el = elements.current.get(l.key);
         if (el === undefined) return;
@@ -524,19 +543,22 @@ function LabelProjector({
           width,
           height,
         );
-        el.style.visibility = best === null ? "hidden" : "visible";
-        if (best === null) return;
+        const w = widths[i] ?? 0;
+        // A dimension text whose point is well outside the canvas would point at nothing: hide it.
+        const shown = best !== null && (l.centred !== true || centredLabelShown(best.x, w, width));
+        el.style.visibility = shown ? "visible" : "hidden";
+        if (best === null || !shown) return;
         if (l.centred === true) {
-          const x = centredLabelX(best.x, widths[i] ?? 0, width);
+          const x = centredLabelX(best.x, w, width);
           el.style.transform = `translate(${x.toFixed(1)}px, ${best.y.toFixed(1)}px) translate(-50%, -50%)`;
         } else {
           // Right edge at the slab's corner, but never cut off by the canvas's left edge.
-          const at = labelAnchor(best, widths[i] ?? 0);
+          const at = labelAnchor(best, w, 8, { height, labelHeight: heights[i] ?? 0, avoid: clear });
           el.style.transform = `translate(${at.x.toFixed(1)}px, ${at.y.toFixed(1)}px) translate(-100%, -50%)`;
         }
       });
     },
-    [labels, elements, point],
+    [labels, elements, avoid, point],
   );
   useFrame((state) => place(state.camera, state.size.width, state.size.height));
   // Also on mount and whenever the labels change, not only on the next frame.
@@ -552,23 +574,38 @@ function LabelProjector({
  * server +y (three's -z) at the middle of the model. Written to the element
  * directly, as the labels are, so no React state changes per frame.
  */
-function NorthProjector({ bounds, element }: { bounds: Box3; element: RefObject<HTMLElement | null> }) {
+function NorthProjector({
+  bounds,
+  controls,
+  box,
+  arrow,
+}: {
+  bounds: Box3;
+  controls: RefObject<OrbitControls | null>;
+  box: RefObject<HTMLElement | null>;
+  arrow: RefObject<HTMLElement | null>;
+}) {
   const { camera, size, invalidate } = useThree();
   const from = useMemo(() => new Vector3(), []);
   const to = useMemo(() => new Vector3(), []);
   const turn = useCallback(
     (cam: Camera, width: number, height: number) => {
-      const el = element.current;
+      const el = arrow.current;
       if (el === null) return;
       cam.updateMatrixWorld();
-      bounds.getCenter(from); // the origin when empty
+      // From what the camera orbits (it moves when panned); the model's middle before the controls exist.
+      if (controls.current !== null) from.copy(controls.current.target);
+      else bounds.getCenter(from); // the origin when empty
       to.copy(from).add(NORTH_THREE);
       from.project(cam);
       to.project(cam);
+      // Behind the camera the arrow would point the wrong way: hide it.
+      const visible = Math.abs(from.z) <= 1 && Math.abs(to.z) <= 1;
+      if (box.current !== null) box.current.style.visibility = visible ? "visible" : "hidden";
       const px = (p: Vector3) => ({ x: ((p.x + 1) / 2) * width, y: ((1 - p.y) / 2) * height });
       el.style.transform = `rotate(${screenAngle(px(from), px(to)).toFixed(1)}deg)`;
     },
-    [bounds, element, from, to],
+    [bounds, controls, box, arrow, from, to],
   );
   useFrame((state) => turn(state.camera, state.size.width, state.size.height));
   useEffect(() => {
@@ -638,7 +675,7 @@ function buildDrawing(slabs: ReturnType<typeof cutawayLayout>["slabs"]): Drawing
       out.dimensions.push(v(a), v(b));
       out.extensions.push(v(d.from), v(a), v(d.to), v(b));
       const mid: [number, number, number] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, a[2]];
-      out.labels.push({ key: `dim-${i}`, name: d.label, datum: "", corners: [v(mid)], centred: true });
+      out.labels.push({ key: `dim\u0000${i}`, name: d.label, datum: "", corners: [v(mid)], centred: true });
     });
   }
   const all = footprintOf(slabs.map((s) => s.shape));
@@ -685,7 +722,9 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
   const [showAreas, setShowAreas] = useState(true);
   const [reset, setReset] = useState(0);
   const labelElements = useRef(new Map<string, HTMLElement>());
-  const northElement = useRef<HTMLDivElement>(null);
+  const northBox = useRef<HTMLDivElement>(null);
+  const northArrow = useRef<HTMLDivElement>(null);
+  const controlsRef = useRef<OrbitControls | null>(null);
 
   const layout = useMemo(() => cutawayLayout(spaces, level), [spaces, level]);
   const onShown = (shape: Shape) => {
@@ -736,10 +775,10 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
             <color attach="background" args={[palette.bpSheet]} />
             <ambientLight intensity={2.2} />
             <directionalLight position={[1, 2, 1.5]} intensity={1} />
-            <CameraRig bounds={bounds} reset={reset} />
+            <CameraRig bounds={bounds} reset={reset} controlsRef={controlsRef} />
             <Ground bounds={bounds} palette={palette} />
-            <LabelProjector labels={labels} elements={labelElements} />
-            <NorthProjector bounds={bounds} element={northElement} />
+            <LabelProjector labels={labels} elements={labelElements} avoid={northBox} />
+            <NorthProjector bounds={bounds} controls={controlsRef} box={northBox} arrow={northArrow} />
             {drawing.extensions.length > 0 && <Segments points={drawing.extensions} colour={palette.bpLine} />}
             {drawing.dimensions.length > 0 && <Segments points={drawing.dimensions} colour={palette.bpInk} />}
             {drawing.columns.length > 0 && (
@@ -806,9 +845,9 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
               </span>
             </div>
           ))}
-          <div className="scene__north">
+          <div className="scene__north" ref={northBox}>
             {/* Only the arrow turns; the N stays upright. */}
-            <div ref={northElement}>
+            <div ref={northArrow}>
               <svg viewBox="0 0 24 32" width="24" height="32" aria-hidden="true">
                 <path d="M12 2 L20 22 L12 17 L4 22 Z" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
                 <path d="M12 2 L12 17 L4 22 Z" fill="currentColor" />
@@ -820,7 +859,7 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
         <Button
           variant="outline"
           size="sm"
-          className="absolute top-3 right-3 border-white/40 bg-white/20 font-bold text-[var(--bp-ink)] backdrop-blur hover:bg-white/30 hover:text-[var(--bp-ink)]"
+          className="absolute top-3 right-3 border-white/40 bg-white/20 font-bold text-[var(--bp-ink)] backdrop-blur hover:bg-white/20 hover:text-[var(--bp-ink)] focus-visible:border-white focus-visible:ring-white"
           onClick={() => setReset((n) => n + 1)}
         >
           <RotateCcwIcon aria-hidden="true" />

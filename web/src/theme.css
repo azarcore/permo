@@ -79,7 +79,7 @@
   align-items: flex-end;
   padding: 2px 6px;
   border-radius: 6px;
-  background: color-mix(in srgb, var(--bp-sheet) 85%, transparent);
+  background: color-mix(in srgb, var(--bp-sheet) 95%, transparent);
 }
 .scene__label--centred .scene__pill {
   align-items: center;

@@ -198,17 +198,43 @@ export function labelPoint(
   return best;
 }
 
+/** The canvas facts `labelAnchor` also needs to keep a label's y in view. */
+export interface AnchorFrame {
+  /** Canvas height, px. */
+  height: number;
+  /** The label's own height, px (its y is its middle). */
+  labelHeight: number;
+  /** A box in the canvas's top-left corner (the north arrow) the label must stay clear of. */
+  avoid?: { w: number; h: number };
+}
+
 /**
  * Where a label goes so it stays inside the canvas: its right edge sits at
  * the point, unless that would put its left edge under `pad` px, in which
- * case it moves right until it clears the pad.
+ * case it moves right until it clears the pad. With a `frame`, y is also kept
+ * `pad` px inside the top and bottom, and a label that would cover the
+ * `avoid` box is pushed just below it.
  */
 export function labelAnchor(
   point: { x: number; y: number },
   labelWidth: number,
   pad = 8,
+  frame?: AnchorFrame,
 ): { x: number; y: number } {
-  return { x: Math.max(point.x, labelWidth + pad), y: point.y };
+  const x = Math.max(point.x, labelWidth + pad);
+  if (frame === undefined) return { x, y: point.y };
+  const half = frame.labelHeight / 2;
+  let y = point.y;
+  if (frame.avoid !== undefined && x - labelWidth < frame.avoid.w && y - half < frame.avoid.h) {
+    y = frame.avoid.h + half;
+  }
+  y = Math.min(Math.max(y, half + pad), frame.height - half - pad);
+  return { x, y };
+}
+
+/** Whether a centred label is drawn: not when its point is over half its width outside the canvas. */
+export function centredLabelShown(x: number, labelWidth: number, canvasWidth: number): boolean {
+  return x >= -labelWidth / 2 && x <= canvasWidth + labelWidth / 2;
 }
 
 /**

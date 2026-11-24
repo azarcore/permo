@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Shape } from "../api/events";
 import {
   cutawayLayout,
+  centredLabelX,
   labelAnchor,
   labelPoint,
   slabCorners,
@@ -203,5 +204,18 @@ describe("labelAnchor", () => {
     // Would start under the 8 px pad: pushed right.
     expect(labelAnchor({ x: 50, y: 40 }, 100)).toEqual({ x: 108, y: 40 });
     expect(labelAnchor({ x: 20, y: 5 }, 60, 12)).toEqual({ x: 72, y: 5 });
+  });
+});
+
+describe("centredLabelX", () => {
+  it("centred_label_stays_inside_canvas", () => {
+    // Fits: centred on the point.
+    expect(centredLabelX(200, 60, 400)).toBe(200);
+    // Near the right edge: right edge of the label at width - pad.
+    expect(centredLabelX(390, 60, 400)).toBe(362);
+    // Near the left edge: left edge of the label at pad.
+    expect(centredLabelX(5, 60, 400)).toBe(38);
+    // Wider than the canvas: centred.
+    expect(centredLabelX(10, 500, 400)).toBe(200);
   });
 });

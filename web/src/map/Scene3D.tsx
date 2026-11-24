@@ -40,7 +40,7 @@ import type { Shape } from "../api/events";
 import { copy } from "../copy";
 import { shownVerdict, verdictLabel, type VerdictShown } from "../verdict/Verdict";
 import { columnLines, dimensionLines, footprintOf, screenAngle } from "./blueprint";
-import { cutawayLayout, labelAnchor, labelPoint, offsetForVolume, toThree } from "./cutaway";
+import { centredLabelX, cutawayLayout, labelAnchor, labelPoint, offsetForVolume, toThree } from "./cutaway";
 import { bounds3, zOnSheet } from "./plan";
 import { applyWorldUVs, shapeToGeometry, VERDICT_STYLES, type FillPattern } from "./shapes";
 import type { MapViewProps } from "./view";
@@ -527,7 +527,8 @@ function LabelProjector({
         el.style.visibility = best === null ? "hidden" : "visible";
         if (best === null) return;
         if (l.centred === true) {
-          el.style.transform = `translate(${best.x.toFixed(1)}px, ${best.y.toFixed(1)}px) translate(-50%, -50%)`;
+          const x = centredLabelX(best.x, widths[i] ?? 0, width);
+          el.style.transform = `translate(${x.toFixed(1)}px, ${best.y.toFixed(1)}px) translate(-50%, -50%)`;
         } else {
           // Right edge at the slab's corner, but never cut off by the canvas's left edge.
           const at = labelAnchor(best, widths[i] ?? 0);
@@ -793,21 +794,26 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
                 else labelElements.current.set(l.key, el);
               }}
             >
-              {l.centred === true ? (
-                <span className="scene__dim">{l.name}</span>
-              ) : (
-                <>
-                  <span className="scene__level">{l.name}</span>
-                  <span className="scene__datum">{l.datum}</span>
-                </>
-              )}
+              <span className="scene__pill">
+                {l.centred === true ? (
+                  l.name
+                ) : (
+                  <>
+                    <span className="scene__level">{l.name}</span>
+                    <span className="scene__datum">{l.datum}</span>
+                  </>
+                )}
+              </span>
             </div>
           ))}
-          <div className="scene__north" ref={northElement}>
-            <svg viewBox="0 0 24 32" width="24" height="32" aria-hidden="true">
-              <path d="M12 2 L20 22 L12 17 L4 22 Z" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
-              <path d="M12 2 L12 17 L4 22 Z" fill="currentColor" />
-            </svg>
+          <div className="scene__north">
+            {/* Only the arrow turns; the N stays upright. */}
+            <div ref={northElement}>
+              <svg viewBox="0 0 24 32" width="24" height="32" aria-hidden="true">
+                <path d="M12 2 L20 22 L12 17 L4 22 Z" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+                <path d="M12 2 L12 17 L4 22 Z" fill="currentColor" />
+              </svg>
+            </div>
             <span>N</span>
           </div>
         </div>

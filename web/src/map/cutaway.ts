@@ -210,3 +210,13 @@ export function labelAnchor(
 ): { x: number; y: number } {
   return { x: Math.max(point.x, labelWidth + pad), y: point.y };
 }
+
+/**
+ * The x (canvas px) a label centred on `x` is drawn at, moved just enough to
+ * keep it `pad` px inside both edges; centred when it is wider than the canvas.
+ */
+export function centredLabelX(x: number, labelWidth: number, canvasWidth: number, pad = 8): number {
+  const half = labelWidth / 2;
+  if (labelWidth + 2 * pad >= canvasWidth) return canvasWidth / 2;
+  return Math.min(Math.max(x, half + pad), canvasWidth - half - pad);
+}

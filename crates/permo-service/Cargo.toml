@@ -8,6 +8,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Test-only hooks (see `SiteService::skip_next_catch_up`).
+test-faults = []
+
 [dependencies]
 permo-core = { path = "../permo-core" }
 permo-events = { path = "../permo-events" }
@@ -24,3 +28,4 @@ tokio = { workspace = true }
 permo-pack = { path = "../permo-pack" }
 permo-spatial = { path = "../permo-spatial" }
 permo-mod-zones = { path = "../../modules/permo-mod-zones" }
+permo-service = { path = ".", features = ["test-faults"] }

@@ -4,7 +4,7 @@ use permo_core::SiteId;
 use permo_events::{EventBody, GENESIS_HASH, SCHEMA_VERSION, chain_hash, decode};
 use sqlx::{Postgres, Transaction};
 
-use crate::events::{fetch_events, fetch_head};
+use crate::events::{StoredEvent, fetch_events, fetch_head};
 use crate::{Store, StoreError};
 
 /// A successfully verified chain.
@@ -77,27 +77,7 @@ pub async fn verify_chain_in(
     };
     let mut prev = GENESIS_HASH;
     for (expected_seq, e) in (1_i64..).zip(&events) {
-        if e.seq != expected_seq {
-            return Err(ChainError::Gap {
-                expected_seq,
-                found_seq: e.seq,
-            });
-        }
-        if e.prev_hash != prev {
-            return Err(ChainError::BrokenLink { seq: e.seq });
-        }
-        let recomputed = chain_hash(
-            &e.prev_hash,
-            site.as_str(),
-            e.seq,
-            &e.kind,
-            e.schema_version,
-            e.recorded_at,
-            &e.payload,
-        );
-        if e.hash != recomputed {
-            return Err(ChainError::HashMismatch { seq: e.seq });
-        }
+        verify_link(site, expected_seq, prev, e)?;
         prev = &e.hash;
     }
     let (head_seq, head_hash) = fetch_head(&mut **tx, site).await?;
@@ -110,22 +90,63 @@ pub async fn verify_chain_in(
     // Content checks, after the structure: an intact chain whose events
     // cannot be read back is still unreplayable.
     for e in &events {
-        if e.schema_version != SCHEMA_VERSION {
-            return Err(ChainError::UnsupportedSchema { seq: e.seq });
-        }
-        let body = decode(&e.payload).map_err(|_| ChainError::Undecodable { seq: e.seq })?;
-        if e.kind != body.kind() {
-            return Err(ChainError::KindMismatch { seq: e.seq });
-        }
-        if e.seq == 1
-            && !matches!(&body, EventBody::SiteCreated { site: s, .. } if s == site.as_str())
-        {
-            return Err(ChainError::NotSiteCreated);
-        }
+        verify_content(site, e)?;
     }
     Ok(VerifyReport {
         events: events.len(),
         head_seq,
         head_hash,
     })
+}
+
+/// One link of the chain: `e.seq` is `expected_seq` (`Gap`), `e.prev_hash`
+/// is `prev_hash` (`BrokenLink`) and `e.hash` is recomputed from the stored
+/// columns (`HashMismatch`). Shared by [`verify_chain_in`] and by a service
+/// catching up on events other instances recorded.
+pub fn verify_link(
+    site: &SiteId,
+    expected_seq: i64,
+    prev_hash: &str,
+    e: &StoredEvent,
+) -> Result<(), ChainError> {
+    if e.seq != expected_seq {
+        return Err(ChainError::Gap {
+            expected_seq,
+            found_seq: e.seq,
+        });
+    }
+    if e.prev_hash != prev_hash {
+        return Err(ChainError::BrokenLink { seq: e.seq });
+    }
+    let recomputed = chain_hash(
+        &e.prev_hash,
+        site.as_str(),
+        e.seq,
+        &e.kind,
+        e.schema_version,
+        e.recorded_at,
+        &e.payload,
+    );
+    if e.hash != recomputed {
+        return Err(ChainError::HashMismatch { seq: e.seq });
+    }
+    Ok(())
+}
+
+/// One event's content: schema version [`SCHEMA_VERSION`], a canonically
+/// decoding payload, a `kind` column equal to the payload's kind, and (for
+/// seq 1) a `SiteCreated` for this site. Returns the decoded body.
+pub fn verify_content(site: &SiteId, e: &StoredEvent) -> Result<EventBody, ChainError> {
+    if e.schema_version != SCHEMA_VERSION {
+        return Err(ChainError::UnsupportedSchema { seq: e.seq });
+    }
+    let body = decode(&e.payload).map_err(|_| ChainError::Undecodable { seq: e.seq })?;
+    if e.kind != body.kind() {
+        return Err(ChainError::KindMismatch { seq: e.seq });
+    }
+    if e.seq == 1 && !matches!(&body, EventBody::SiteCreated { site: s, .. } if s == site.as_str())
+    {
+        return Err(ChainError::NotSiteCreated);
+    }
+    Ok(body)
 }

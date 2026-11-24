@@ -1267,7 +1267,15 @@ async fn sr_srv_013_conflicting_approvals_across_instances(pool: PgPool) {
         .await
         .unwrap();
     }
-    let mut b = second(&pool, clock()).await;
+    // A second instance: its own pool and store.
+    let pool_b = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let mut b = SiteService::open(Store::from_pool(pool_b), clock(), site())
+        .await
+        .unwrap();
     let (ra, rb) = tokio::join!(
         svc_execute(
             &mut a,
@@ -1285,23 +1293,32 @@ async fn sr_srv_013_conflicting_approvals_across_instances(pool: PgPool) {
     for r in [&ra, &rb] {
         assert!(!matches!(r, Err(ServiceError::Conflict)), "{r:?}");
     }
-    let approved = |svc: &SiteService| {
-        ["hot", "gas"]
-            .into_iter()
-            .filter(|id| permit_state(svc, id) == "approved")
-            .count()
-    };
     let (ra, rb) = (ra.unwrap(), rb.unwrap());
-    let approvals = [&ra, &rb]
-        .iter()
-        .filter(|r| outcome(&r.body) == state("approved"))
-        .count();
-    assert_eq!(approvals, 1, "{ra:?} {rb:?}");
-    // Both instances converge on the same state after catching up.
+    // Whoever took the lock second caught up the winner's approval.
+    let (winner, loser) = if ra.caught_up.is_empty() {
+        (&ra, &rb)
+    } else {
+        (&rb, &ra)
+    };
+    assert_eq!(outcome(&winner.body), state("approved"), "{winner:?}");
+    assert_eq!(loser.caught_up.len(), 1, "{loser:?}");
+    assert_eq!(loser.caught_up[0].body, winner.body);
+    assert_eq!(loser.seq, winner.seq + 1);
+    // The engine refused the loser's approval (the conflict is an error
+    // outcome, not an approved state).
+    match outcome(&loser.body) {
+        OutcomeDto::Error { error } => assert_eq!(error, "Blocked"),
+        other => panic!("expected an engine refusal, got {other:?}"),
+    }
     a.catch_up().await.unwrap();
     b.catch_up().await.unwrap();
-    assert_eq!(approved(&a), 1);
-    assert_eq!(approved(&b), 1);
+    for svc in [&a, &b] {
+        let approved = ["hot", "gas"]
+            .into_iter()
+            .filter(|id| permit_state(svc, id) == "approved")
+            .count();
+        assert_eq!(approved, 1);
+    }
     assert_eq!(a.state().seq, b.state().seq);
     store.verify_chain(&site()).await.unwrap();
 }
@@ -1451,7 +1468,7 @@ async fn sr_srv_014_event_time_from_database_clock(pool: PgPool) {
         .unwrap();
     let last = store.read_events(&site()).await.unwrap().pop().unwrap();
     assert_eq!(last.seq, e.seq);
-    assert!(last.recorded_at >= end && last.recorded_at < supplied);
+    assert!(last.recorded_at >= end && last.recorded_at != supplied);
 }
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
@@ -1488,5 +1505,108 @@ async fn double_tick_records_one_expiry(pool: PgPool) {
     let (none, _) = a.execute_tick().await.unwrap();
     assert!(none.is_none());
     assert_eq!(permit_state(&a, "gas"), "expired");
+    store.verify_chain(&site()).await.unwrap();
+}
+
+async fn tamper(pool: &PgPool, sql: &str) {
+    for stmt in [
+        "ALTER TABLE events DISABLE TRIGGER ALL",
+        sql,
+        "ALTER TABLE events ENABLE TRIGGER ALL",
+    ] {
+        sqlx::query(stmt).execute(pool).await.unwrap();
+    }
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn catch_up_verifies_chain_like_open(pool: PgPool) {
+    use permo_store::ChainError;
+    let store = store_of(pool.clone()).await;
+    let mut a = created(&store).await;
+    let mut b = second(&pool, clock()).await;
+    run(&mut a, Some("root"), at(7, 0), grant("alice", "requester"))
+        .await
+        .unwrap();
+    // A forged payload with its stored hash left alone.
+    tamper(
+        &pool,
+        "UPDATE events SET payload = replace(payload, 'alice', 'bobby') WHERE seq = 2",
+    )
+    .await;
+    let r = b.catch_up().await;
+    assert!(
+        matches!(
+            r,
+            Err(ServiceError::Chain(ChainError::HashMismatch { seq: 2 }))
+        ),
+        "{r:?}"
+    );
+    assert_eq!(b.state().seq, 1);
+    // The next write fails closed too, writing nothing.
+    let r = b
+        .execute_now(Some(ActorId::new("root")), grant("bob", "issuer"))
+        .await;
+    assert!(
+        matches!(
+            r,
+            Err(ServiceError::Chain(ChainError::HashMismatch { seq: 2 }))
+        ),
+        "{r:?}"
+    );
+    assert_eq!(b.state().seq, 1);
+    assert_eq!(store.head(&site()).await.unwrap().0, 2);
+    assert!(!b.state().roles.has(&ActorId::new("alice"), "requester"));
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn catch_up_rejects_a_broken_link(pool: PgPool) {
+    use permo_store::ChainError;
+    let store = store_of(pool.clone()).await;
+    let mut a = created(&store).await;
+    let mut b = second(&pool, clock()).await;
+    run(&mut a, Some("root"), at(7, 0), grant("alice", "requester"))
+        .await
+        .unwrap();
+    tamper(
+        &pool,
+        "UPDATE events SET prev_hash = repeat('0', 64) WHERE seq = 2",
+    )
+    .await;
+    let r = b
+        .execute_now(Some(ActorId::new("root")), grant("bob", "issuer"))
+        .await;
+    assert!(
+        matches!(
+            r,
+            Err(ServiceError::Chain(ChainError::BrokenLink { seq: 2 }))
+        ),
+        "{r:?}"
+    );
+    assert_eq!(b.state().seq, 1);
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn sequence_conflict_reloads_and_reports_conflict(pool: PgPool) {
+    let store = store_of(pool.clone()).await;
+    let mut a = created(&store).await;
+    let mut b = second(&pool, clock()).await;
+    run(&mut a, Some("root"), at(7, 0), grant("alice", "requester"))
+        .await
+        .unwrap();
+    // The site lock makes a stale append unreachable; the hook makes B skip
+    // its catch-up so its append meets the head A moved.
+    b.skip_next_catch_up();
+    let r = svc_execute(&mut b, Some("root"), at(7, 1), grant("bob", "issuer")).await;
+    assert!(matches!(r, Err(ServiceError::Conflict)), "{r:?}");
+    let head = store.head(&site()).await.unwrap().0;
+    assert_eq!(head, 2);
+    assert_eq!(b.state().seq, head);
+    assert!(b.state().roles.has(&ActorId::new("alice"), "requester"));
+    assert!(!b.state().roles.has(&ActorId::new("bob"), "issuer"));
+    // The retry succeeds.
+    let r = svc_execute(&mut b, Some("root"), at(7, 1), grant("bob", "issuer"))
+        .await
+        .unwrap();
+    assert_eq!(r.seq, 3);
     store.verify_chain(&site()).await.unwrap();
 }

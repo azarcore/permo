@@ -42,7 +42,9 @@ use permo_events::{
     OutcomeDto, PackPin, ReplayError, SITE_ADMIN, SiteState, decode, replay,
 };
 use permo_mod_permits::{Permit, PermitBook, Transition};
-use permo_store::{ChainError, NewEvent, SiteWrite, Store, StoreError};
+use permo_store::{
+    ChainError, NewEvent, SiteWrite, Store, StoreError, StoredEvent, verify_content, verify_link,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServiceError {
@@ -194,6 +196,13 @@ fn new_pins(body: &EventBody) -> &[PackPin] {
     }
 }
 
+/// A command evaluated on a clone of the state, not yet recorded.
+struct Evaluated {
+    next: SiteState,
+    resolver: MemoryResolver,
+    body: EventBody,
+}
+
 /// What one write recorded.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Executed {
@@ -210,16 +219,6 @@ pub struct CaughtUp {
     pub body: EventBody,
 }
 
-/// How a write gets its command and its time.
-enum Mode {
-    /// Caller-supplied envelope; `FutureTime` is checked against database time.
-    Supplied(CommandEnvelope),
-    /// Database time.
-    Now(Option<ActorId>, Command),
-    /// A tick at database time (`None`) or at a caller-supplied time.
-    Tick(Option<Timestamp>),
-}
-
 /// One open site.
 pub struct SiteService {
     store: Store,
@@ -229,10 +228,15 @@ pub struct SiteService {
     state: SiteState,
     /// Every pack pinned by the site's events so far.
     resolver: MemoryResolver,
+    /// Hash of the last applied event (the chain head the next event must
+    /// link to).
+    head_hash: String,
     /// Events applied by catch-up whose write then failed (or was discarded):
     /// not yet handed to the caller. Drained by the next success, by
     /// [`SiteService::catch_up`] and by [`SiteService::take_caught_up`].
     unreported: Vec<CaughtUp>,
+    #[cfg(feature = "test-faults")]
+    skip_catch_up: bool,
 }
 
 impl SiteService {
@@ -268,7 +272,7 @@ impl SiteService {
         };
         let resolver = store.resolver_for(std::slice::from_ref(&body)).await?;
         let state = SiteState::create(&body, &resolver)?;
-        store
+        let first = store
             .create_site(
                 &site,
                 NewEvent {
@@ -283,7 +287,10 @@ impl SiteService {
             site,
             state,
             resolver,
+            head_hash: first.hash,
             unreported: Vec::new(),
+            #[cfg(feature = "test-faults")]
+            skip_catch_up: false,
         })
     }
 
@@ -324,7 +331,10 @@ impl SiteService {
             site,
             state,
             resolver,
+            head_hash: report.head_hash,
             unreported: Vec::new(),
+            #[cfg(feature = "test-faults")]
+            skip_catch_up: false,
         })
     }
 
@@ -334,11 +344,9 @@ impl SiteService {
     /// Rejected commands write nothing. See the module docs for conflicts
     /// and ambiguous appends.
     pub async fn execute(&mut self, env: CommandEnvelope) -> Result<Executed, ServiceError> {
-        // Only a discarded tick yields `None`; neither mode here discards.
-        self.write(Mode::Supplied(env))
-            .await?
-            .0
-            .ok_or(ServiceError::Conflict)
+        let (mut write, now) = self.lock_and_catch_up().await?;
+        let evaluated = self.evaluate(&mut write, now, env).await?;
+        self.commit(write, evaluated, now).await
     }
 
     /// Executes `command` with `env.now` = the write transaction's database
@@ -348,10 +356,14 @@ impl SiteService {
         actor: Option<ActorId>,
         command: Command,
     ) -> Result<Executed, ServiceError> {
-        self.write(Mode::Now(actor, command))
-            .await?
-            .0
-            .ok_or(ServiceError::Conflict)
+        let (mut write, now) = self.lock_and_catch_up().await?;
+        let env = CommandEnvelope {
+            actor,
+            now,
+            command,
+        };
+        let evaluated = self.evaluate(&mut write, now, env).await?;
+        self.commit(write, evaluated, now).await
     }
 
     /// Executes `Command::Tick` (not attributed) at the database time. A tick
@@ -362,10 +374,12 @@ impl SiteService {
     /// returned. Re-checks that reproduce the same decisions do not force
     /// recording. Replay stays exact: a discarded tick is neither applied
     /// live nor replayed, and it changed no permit and no activity.
+    /// When a tick is recorded the caught-up events are in
+    /// `Executed::caught_up` and the returned vec is empty.
     pub async fn execute_tick(
         &mut self,
     ) -> Result<(Option<Executed>, Vec<CaughtUp>), ServiceError> {
-        self.write(Mode::Tick(None)).await
+        self.tick(None).await
     }
 
     /// [`SiteService::execute_tick`] at a caller-supplied time (checked for
@@ -374,25 +388,51 @@ impl SiteService {
         &mut self,
         now: Timestamp,
     ) -> Result<(Option<Executed>, Vec<CaughtUp>), ServiceError> {
-        self.write(Mode::Tick(Some(now))).await
+        self.tick(Some(now)).await
+    }
+
+    async fn tick(
+        &mut self,
+        at: Option<Timestamp>,
+    ) -> Result<(Option<Executed>, Vec<CaughtUp>), ServiceError> {
+        let (mut write, now) = self.lock_and_catch_up().await?;
+        let env = CommandEnvelope {
+            actor: None,
+            now: at.unwrap_or(now),
+            command: Command::Tick,
+        };
+        let evaluated = self.evaluate(&mut write, now, env).await?;
+        if let EventBody::Ticked {
+            changed, outcome, ..
+        } = &evaluated.body
+            && changed.is_empty()
+            && *outcome == OutcomeDto::Ok
+            && same_permits(&self.state.runtime.permits, &evaluated.next.runtime.permits)
+        {
+            return Ok((None, std::mem::take(&mut self.unreported)));
+        }
+        let executed = self.commit(write, evaluated, now).await?;
+        Ok((Some(executed), Vec::new()))
     }
 
     /// Applies the events recorded after the in-memory head (pool read, no
     /// lock) and returns them, together with any events an earlier failed
-    /// write applied but never reported.
+    /// write applied but never reported. Every event is verified like
+    /// `open` does; a failed check is an error and the state stays at the
+    /// last verified event.
     pub async fn catch_up(&mut self) -> Result<Vec<CaughtUp>, ServiceError> {
         let events = self.store.events_after(&self.site, self.state.seq).await?;
         for event in events {
-            let mut resolver = self.resolver.clone();
-            let body = decode(&event.payload).map_err(ReplayError::from)?;
-            for pin in new_pins(&body) {
-                if !resolver.0.contains_key(pin) {
-                    resolver
-                        .0
-                        .insert(pin.clone(), self.store.pack_sources(pin).await?);
-                }
+            let (body, missing) = self.verify_next(&event)?;
+            let mut resolver = None;
+            for pin in missing {
+                let sources = self.store.pack_sources(&pin).await?;
+                resolver
+                    .get_or_insert_with(|| self.resolver.clone())
+                    .0
+                    .insert(pin, sources);
             }
-            self.apply_caught_up(event.seq, body, resolver)?;
+            self.apply_caught_up(&event, body, resolver)?;
         }
         Ok(std::mem::take(&mut self.unreported))
     }
@@ -403,70 +443,78 @@ impl SiteService {
         std::mem::take(&mut self.unreported)
     }
 
-    /// Applies one recorded event (the next in sequence) on a clone; only a
-    /// successful apply replaces the state.
+    /// Verifies `event` as the next one after the head exactly like
+    /// `open` (link, recomputed hash, schema, canonical payload, kind) and
+    /// returns its body with the pack pins the resolver lacks.
+    fn verify_next(&self, event: &StoredEvent) -> Result<(EventBody, Vec<PackPin>), ServiceError> {
+        verify_link(&self.site, self.state.seq + 1, &self.head_hash, event)?;
+        let body = verify_content(&self.site, event)?;
+        let missing = new_pins(&body)
+            .iter()
+            .filter(|pin| !self.resolver.0.contains_key(*pin))
+            .cloned()
+            .collect();
+        Ok((body, missing))
+    }
+
+    /// Applies one verified event on a clone; only a successful apply
+    /// replaces the state (and `resolver`, when the event brought pins).
     fn apply_caught_up(
         &mut self,
-        seq: i64,
+        event: &StoredEvent,
         body: EventBody,
-        resolver: MemoryResolver,
+        resolver: Option<MemoryResolver>,
     ) -> Result<(), ServiceError> {
-        if seq != self.state.seq + 1 {
-            return Err(ChainError::HeadMismatch {
-                head_seq: seq,
-                last_seq: self.state.seq,
-            }
-            .into());
-        }
         let mut next = self.state.clone();
-        next.apply(&body, &resolver)?;
+        next.apply(&body, resolver.as_ref().unwrap_or(&self.resolver))?;
         self.state = next;
-        self.resolver = resolver;
-        self.unreported.push(CaughtUp { seq, body });
+        if let Some(resolver) = resolver {
+            self.resolver = resolver;
+        }
+        self.head_hash.clone_from(&event.hash);
+        self.unreported.push(CaughtUp {
+            seq: event.seq,
+            body,
+        });
         Ok(())
     }
 
-    /// The locked write (module docs): lock, catch up, database time,
-    /// `FutureTime`, pre-checks, evaluate on a clone, append, commit,
-    /// replace the state. `Ok((None, _))` only for a discarded tick.
-    async fn write(
-        &mut self,
-        mode: Mode,
-    ) -> Result<(Option<Executed>, Vec<CaughtUp>), ServiceError> {
-        // 1. Lock.
+    /// Steps 1-3 of the write: the lock, catch-up (applied even if the
+    /// command is then rejected) and the database time.
+    async fn lock_and_catch_up(&mut self) -> Result<(SiteWrite, Timestamp), ServiceError> {
         let mut write = self.store.begin_site_write(&self.site).await?;
-        // 2. Catch up (applied even if the command is then rejected).
-        let events = write.events_after(self.state.seq).await?;
-        for event in events {
-            let mut resolver = self.resolver.clone();
-            let body = decode(&event.payload).map_err(ReplayError::from)?;
-            for pin in new_pins(&body) {
-                if !resolver.0.contains_key(pin) {
+        #[cfg(feature = "test-faults")]
+        let skip = std::mem::take(&mut self.skip_catch_up);
+        #[cfg(not(feature = "test-faults"))]
+        let skip = false;
+        if !skip {
+            let events = write.events_after(self.state.seq).await?;
+            for event in events {
+                let (body, missing) = self.verify_next(&event)?;
+                let mut resolver = None;
+                for pin in missing {
+                    let sources = write.pack_sources(&pin).await?;
                     resolver
+                        .get_or_insert_with(|| self.resolver.clone())
                         .0
-                        .insert(pin.clone(), write.pack_sources(pin).await?);
+                        .insert(pin, sources);
                 }
+                self.apply_caught_up(&event, body, resolver)?;
             }
-            self.apply_caught_up(event.seq, body, resolver)?;
         }
-        // 3. Database time.
         let now = write.now().await?;
-        let is_tick = matches!(mode, Mode::Tick(_));
-        let env = match mode {
-            Mode::Supplied(env) => env,
-            Mode::Now(actor, command) => CommandEnvelope {
-                actor,
-                now,
-                command,
-            },
-            Mode::Tick(at) => CommandEnvelope {
-                actor: None,
-                now: at.unwrap_or(now),
-                command: Command::Tick,
-            },
-        };
-        // 4. FutureTime against the database time (a database-time command
-        // is never in the future).
+        Ok((write, now))
+    }
+
+    /// Steps 4-6: `FutureTime` against the database time `now` (a
+    /// database-time command is never in the future), the pre-checks on the
+    /// transaction, and evaluation on a clone of the state.
+    async fn evaluate(
+        &self,
+        write: &mut SiteWrite,
+        now: Timestamp,
+        env: CommandEnvelope,
+    ) -> Result<Evaluated, ServiceError> {
         if env.now > now + MAX_CLOCK_LEAD {
             return Err(CommandRejected::FutureTime {
                 now: env.now,
@@ -474,9 +522,8 @@ impl SiteService {
             }
             .into());
         }
-        // 5. Pre-checks on the transaction.
-        require_actors(&mut write, referenced_actors(&env)).await?;
-        require_live_admin_left(&mut write, &self.state, &env).await?;
+        require_actors(write, referenced_actors(&env)).await?;
+        require_live_admin_left(write, &self.state, &env).await?;
         let mut resolver = self.resolver.clone();
         if let Command::ActivatePacks { packs, .. } = &env.command {
             for pin in packs {
@@ -497,40 +544,33 @@ impl SiteService {
                 }
             }
         }
-        // 6. Evaluate on a clone.
         let mut next = self.state.clone();
         let body = next.execute(env, &resolver)?;
-        if is_tick
-            && let EventBody::Ticked {
-                changed, outcome, ..
-            } = &body
-            && changed.is_empty()
-            && *outcome == OutcomeDto::Ok
-            && same_permits(&self.state.runtime.permits, &next.runtime.permits)
-        {
-            return Ok((None, std::mem::take(&mut self.unreported)));
-        }
-        // 7-9. Append, commit, replace the state.
-        self.commit(write, next, resolver, body, now)
-            .await
-            .map(|executed| (Some(executed), Vec::new()))
+        Ok(Evaluated {
+            next,
+            resolver,
+            body,
+        })
     }
 
-    /// Appends `body` after the current head and commits; on success `next`
-    /// and `resolver` replace the state. On a sequence conflict the site is
-    /// reloaded and `Conflict` returned. Any other append or commit error is
-    /// ambiguous (the event may have been committed): the site is reloaded
-    /// from the log and `OutcomeUnknown` returned. If that reload fails too
-    /// the state stays at the old head — never ahead of the log — and the
-    /// next write catches up.
+    /// Steps 7-9: appends the event after the current head and commits; on
+    /// success the evaluated state replaces the state. On a sequence
+    /// conflict the site is reloaded and `Conflict` returned. Any other
+    /// append or commit error is ambiguous (the event may have been
+    /// committed): the site is reloaded from the log and `OutcomeUnknown`
+    /// returned. If that reload fails too the state stays at the old head —
+    /// never ahead of the log — and the next write catches up.
     async fn commit(
         &mut self,
         mut write: SiteWrite,
-        next: SiteState,
-        resolver: MemoryResolver,
-        body: EventBody,
+        evaluated: Evaluated,
         recorded_at: Timestamp,
     ) -> Result<Executed, ServiceError> {
+        let Evaluated {
+            next,
+            resolver,
+            body,
+        } = evaluated;
         let event = NewEvent {
             body: body.clone(),
             recorded_at,
@@ -539,17 +579,20 @@ impl SiteService {
             .append(self.state.seq, std::slice::from_ref(&event))
             .await
         {
-            Ok(_) => write.commit().await,
+            Ok(stored) => write.commit().await.map(|()| stored),
             Err(e) => {
                 drop(write);
                 Err(e)
             }
         };
         match result {
-            Ok(()) => {
+            Ok(stored) => {
                 let seq = next.seq;
                 self.state = next;
                 self.resolver = resolver;
+                if let Some(last) = stored.last() {
+                    self.head_hash.clone_from(&last.hash);
+                }
                 Ok(Executed {
                     seq,
                     body,
@@ -578,8 +621,21 @@ impl SiteService {
         )
         .await?;
         reloaded.unreported = std::mem::take(&mut self.unreported);
+        #[cfg(feature = "test-faults")]
+        {
+            reloaded.skip_catch_up = false;
+        }
         *self = reloaded;
         Ok(())
+    }
+
+    /// **Test-only** (feature `test-faults`): the next write skips its
+    /// catch-up, so it evaluates on a stale state and its append meets a
+    /// sequence conflict — the defensive path that the site lock otherwise
+    /// makes unreachable.
+    #[cfg(feature = "test-faults")]
+    pub fn skip_next_catch_up(&mut self) {
+        self.skip_catch_up = true;
     }
 
     /// The store this service appends to.

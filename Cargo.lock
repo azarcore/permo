@@ -1376,6 +1376,7 @@ dependencies = [
  "permo-runtime",
  "permo-spatial",
  "proptest",
+ "semver",
  "serde",
  "serde_json",
  "sha2",
@@ -1465,6 +1466,7 @@ dependencies = [
  "permo-module",
  "permo-pack",
  "permo-spatial",
+ "semver",
  "thiserror",
 ]
 

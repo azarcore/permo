@@ -59,6 +59,13 @@ fn is_valid(state: &PermitState, approved: bool, t: TransitionName) -> bool {
     )
 }
 
+/// Whether the lifecycle allows transition `t` from `state` (`approved`:
+/// the permit went through `Approve`). Role, window and handover-party
+/// checks are not included.
+pub fn transition_allowed(state: &PermitState, approved: bool, t: TransitionName) -> bool {
+    is_valid(state, approved, t)
+}
+
 /// The checks made before transition `name` of `permit` by `actor` is
 /// executed, in order: role (`Forbidden`), transition validity incl. an
 /// ended window for `Issue`/`Resume` and the pending-handover rules
@@ -248,6 +255,13 @@ impl PermitBook {
 
     pub fn get(&self, id: &PermitId) -> Option<&Permit> {
         self.permits.get(id)
+    }
+
+    /// Inserts or replaces a permit as recorded, without any lifecycle
+    /// check: only for rebuilding a site from recorded effects (the caller
+    /// checks the recorded change against [`transition_allowed`] first).
+    pub fn put_recorded(&mut self, permit: Permit) {
+        self.permits.insert(permit.id.clone(), permit);
     }
 
     /// All permits, in id order.

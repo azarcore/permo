@@ -96,6 +96,7 @@ fn all_bodies() -> Vec<EventBody> {
             outcome: ok(),
             rechecks: vec![recheck()],
             signature: Some(signature()),
+            effects: None,
         },
         EventBody::RoleGranted {
             by: "root".into(),
@@ -105,6 +106,7 @@ fn all_bodies() -> Vec<EventBody> {
             outcome: OutcomeDto::Error {
                 error: "Forbidden".into(),
             },
+            effects: None,
         },
         EventBody::RoleRevoked {
             by: "root".into(),
@@ -112,6 +114,7 @@ fn all_bodies() -> Vec<EventBody> {
             role: "area-authority".into(),
             now,
             outcome: ok(),
+            effects: None,
         },
         EventBody::AreaClosed {
             by: "root".into(),
@@ -122,6 +125,7 @@ fn all_bodies() -> Vec<EventBody> {
             now,
             outcome: ok(),
             rechecks: vec![recheck()],
+            effects: None,
         },
         EventBody::AreaReopened {
             by: "root".into(),
@@ -129,6 +133,7 @@ fn all_bodies() -> Vec<EventBody> {
             now,
             outcome: ok(),
             rechecks: vec![],
+            effects: None,
         },
         EventBody::PermitCreated {
             by: "alice".into(),
@@ -144,6 +149,7 @@ fn all_bodies() -> Vec<EventBody> {
             outcome: OutcomeDto::State {
                 state: "draft".into(),
             },
+            effects: None,
         },
         EventBody::PermitTransitioned {
             by: "alice".into(),
@@ -154,6 +160,7 @@ fn all_bodies() -> Vec<EventBody> {
             decision: Some(decision_dto()),
             rechecks: vec![],
             signature: Some(signature()),
+            effects: None,
         },
         EventBody::PermitTransitioned {
             by: "ivan".into(),
@@ -164,6 +171,7 @@ fn all_bodies() -> Vec<EventBody> {
             decision: None,
             rechecks: vec![],
             signature: Some(signature()),
+            effects: None,
         },
         EventBody::PermitTransitioned {
             by: "alice".into(),
@@ -174,6 +182,7 @@ fn all_bodies() -> Vec<EventBody> {
             decision: None,
             rechecks: vec![],
             signature: Some(signature()),
+            effects: None,
         },
         EventBody::PermitTransitioned {
             by: "alice".into(),
@@ -186,6 +195,7 @@ fn all_bodies() -> Vec<EventBody> {
             decision: None,
             rechecks: vec![],
             signature: None,
+            effects: None,
         },
         EventBody::ControlConfirmed {
             by: "fran".into(),
@@ -194,12 +204,14 @@ fn all_bodies() -> Vec<EventBody> {
             now,
             outcome: ok(),
             signature: Some(signature()),
+            effects: None,
         },
         EventBody::Ticked {
             now,
             changed: vec!["p1".into()],
             outcome: ok(),
             rechecks: vec![recheck()],
+            effects: None,
         },
         EventBody::CheckRecorded {
             by: "alice".into(),

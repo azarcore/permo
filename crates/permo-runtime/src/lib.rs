@@ -54,11 +54,14 @@ pub struct SiteRuntime {
 }
 
 fn build_engine(packs: &PackSet) -> Result<Engine, RuntimeError> {
-    let modules: Vec<Box<dyn Module>> = vec![
+    #[cfg_attr(not(feature = "test-seams"), allow(unused_mut))]
+    let mut modules: Vec<Box<dyn Module>> = vec![
         Box::new(ZonesModule),
         Box::new(ConflictsModule),
         Box::new(PermitsModule),
     ];
+    #[cfg(feature = "test-seams")]
+    modules.push(Box::new(test_variant::TestVariantModule));
     Ok(ModuleRegistry::new(modules)?.build_engine(packs)?)
 }
 
@@ -123,6 +126,16 @@ impl SiteRuntime {
         self.site.replace_packs(packs)?;
         self.engine = engine;
         Ok(self.recheck_everything(now))
+    }
+
+    /// Swaps in a pack set as recorded (rebuilding a site from recorded
+    /// effects): the engine is rebuilt and the site's activities re-derived
+    /// under the new packs, but nothing is re-checked. Unchanged on error.
+    pub fn install_packs(&mut self, packs: PackSet) -> Result<(), RuntimeError> {
+        let engine = build_engine(&packs)?;
+        self.site.replace_packs(packs)?;
+        self.engine = engine;
+        Ok(())
     }
 
     /// Re-checks every gated activity (every live permit) against the
@@ -323,6 +336,74 @@ impl SiteRuntime {
         let expired = self.permits.tick(&mut self.site, &self.engine, now)?;
         self.recheck_everything(now);
         Ok(expired)
+    }
+}
+
+#[cfg(all(feature = "test-seams", not(debug_assertions)))]
+compile_error!(
+    "the `test-seams` feature (test-only engine variant 0.3.1-test) must never be in a release build"
+);
+
+/// **Test-only** (feature `test-seams`, enabled through
+/// `permo-events/test-seams`): the extra rule of engine `0.3.1-test`. It
+/// refuses (Red) every check of work type
+/// `facility-maintenance/gas-line-work`, which engine 0.3.0 allows when
+/// nothing conflicts, so a permit 0.3.0 made Active is suspended by the
+/// upgrade's re-check.
+#[cfg(feature = "test-seams")]
+pub mod test_variant {
+    use permo_core::{ModuleId, Reason, ReasonCode, Verdict};
+    use permo_engine::{Constraint, ConstraintError, ConstraintResult, EvalContext};
+    use permo_module::{Module, ModuleManifest};
+    use permo_pack::PackSet;
+
+    /// Constraint id (also the reason's `constraint-failure:` name).
+    pub const CONSTRAINT_ID: &str = "test-variant.no-gas-line-work";
+    /// The work type refused.
+    pub const REFUSED_WORK_TYPE: &str = "facility-maintenance/gas-line-work";
+
+    pub struct TestVariantModule;
+
+    impl Module for TestVariantModule {
+        fn manifest(&self) -> ModuleManifest {
+            ModuleManifest {
+                id: ModuleId::new("test-variant"),
+                version: semver::Version::new(0, 1, 0),
+                depends_on: vec![],
+            }
+        }
+
+        fn constraints(&self, _packs: &PackSet) -> Vec<Box<dyn Constraint>> {
+            vec![Box::new(NoGasLineWork)]
+        }
+    }
+
+    struct NoGasLineWork;
+
+    impl Constraint for NoGasLineWork {
+        fn id(&self) -> &str {
+            CONSTRAINT_ID
+        }
+
+        fn evaluate(&self, ctx: &EvalContext<'_>) -> Result<ConstraintResult, ConstraintError> {
+            if ctx.request.work_type.as_str() != REFUSED_WORK_TYPE {
+                return Ok(ConstraintResult {
+                    verdict: Verdict::Green,
+                    reasons: vec![],
+                });
+            }
+            Ok(ConstraintResult {
+                verdict: Verdict::Red,
+                reasons: vec![Reason {
+                    code: ReasonCode::ConstraintFailure {
+                        constraint: CONSTRAINT_ID.into(),
+                    },
+                    source: CONSTRAINT_ID.into(),
+                    message: "engine 0.3.1-test refuses gas-line work".into(),
+                    related: vec![],
+                }],
+            })
+        }
     }
 }
 

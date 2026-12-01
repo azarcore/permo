@@ -15,6 +15,7 @@
 pub mod body;
 pub mod command;
 pub mod dto;
+pub mod effects;
 pub mod encode;
 pub mod hash;
 pub mod roles;
@@ -28,10 +29,16 @@ pub use dto::{
     ControlDto, DecisionDto, OutcomeDto, PackPin, PinRef, ReasonDto, RecheckDto, SignatureDto,
     TransitionDto, WindowDto,
 };
+pub use effects::{
+    ActivityRecord, ControlRecord, Effects, HandoverRecord, OverrideOriginRecord, OverrideRecord,
+    PermitOrigin, PermitRecord, PermitStateRecord, RoleRecord, SignatureRecord,
+};
 pub use encode::{EncodeError, decode, encode};
 pub use hash::{chain_hash, content_hash, text_hash, truncate_micros};
 pub use roles::RoleBook;
-pub use state::{MemoryResolver, ReplayError, ResolveError, SiteState, SourceResolver, replay};
+pub use state::{
+    MemoryResolver, NO_EFFECTS, ReplayError, ResolveError, SiteState, SourceResolver, replay,
+};
 
 pub const SCHEMA_VERSION: i32 = 1;
 /// Version of the engine that executes commands. Every site records, in its
@@ -40,7 +47,21 @@ pub const SCHEMA_VERSION: i32 = 1;
 /// semantics (0.2.0: the safety workflow — signed commands, handover,
 /// override, approval provenance; 0.3.0: the engine-upgrade machinery, no
 /// decision change) and append the previous version to [`ENGINE_HISTORY`].
+#[cfg(not(feature = "test-seams"))]
 pub const ENGINE_VERSION: &str = "0.3.0";
+/// **Test-only** (feature `test-seams`): the engine variant `0.3.1-test`.
+/// It declares 0.2.0 and 0.3.0 breaking and refuses all gas-line work
+/// (`permo_runtime::test_variant`), which 0.3.0 allows.
+#[cfg(feature = "test-seams")]
+pub const ENGINE_VERSION: &str = "0.3.1-test";
+
+#[cfg(all(feature = "test-seams", not(debug_assertions)))]
+compile_error!(
+    "the `test-seams` feature (test-only engine variant 0.3.1-test) must never be in a release build"
+);
+
+/// The first engine that records `effects` on its events.
+pub const EFFECTS_SINCE: &str = "0.3.0";
 
 /// How the running engine treats a log segment recorded by an older engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,8 +79,17 @@ pub enum Replay {
 /// running engine replays a segment recorded by it. Ends with
 /// [`ENGINE_VERSION`], marked [`Replay::Current`]. 0.3.0 changed no decision,
 /// so 0.2.0 logs replay exactly.
+#[cfg(not(feature = "test-seams"))]
 pub const ENGINE_HISTORY: &[(&str, Replay)] =
     &[("0.2.0", Replay::Exact), ("0.3.0", Replay::Current)];
+/// **Test-only** (feature `test-seams`): 0.3.0 segments are applied from
+/// their recorded effects; 0.2.0 ones have none and are refused.
+#[cfg(feature = "test-seams")]
+pub const ENGINE_HISTORY: &[(&str, Replay)] = &[
+    ("0.2.0", Replay::Breaking),
+    ("0.3.0", Replay::Breaking),
+    ("0.3.1-test", Replay::Current),
+];
 
 /// The oldest version that understands `engine_upgraded` events and drains
 /// when a site is upgraded past it: peers older than this are never mixed.

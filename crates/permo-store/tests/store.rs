@@ -55,6 +55,7 @@ fn tick(h: u32, m: u32) -> NewEvent {
             changed: vec![],
             outcome: OutcomeDto::Ok,
             rechecks: vec![],
+            effects: None,
         },
         recorded_at: at(h, m),
     }
@@ -179,6 +180,7 @@ async fn payload_text_round_trips_byte_identical(pool: PgPool) {
         now: at(9, 0),
         outcome: OutcomeDto::Ok,
         rechecks: vec![],
+        effects: None,
     };
     let encoded = encode(&body).unwrap();
     store
@@ -475,6 +477,7 @@ async fn sr_aud_008_resolver_skips_forbidden_activation_pins(pool: PgPool) {
         outcome,
         rechecks: vec![],
         signature: None,
+        effects: None,
     };
     let forbidden = OutcomeDto::Error {
         error: "Forbidden".into(),

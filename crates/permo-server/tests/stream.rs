@@ -366,14 +366,29 @@ async fn live_gap_is_filled_from_the_store(pool: PgPool) {
     let mut sse = w.stream("alice", "").await;
     // An event recorded but never broadcast (as after an actor crash between
     // commit and publish): appended behind the actor's back.
-    let tick: EventBody = serde_json::from_value(json!({
-        "kind": "ticked", "now": at(7, 0), "changed": [],
-        "outcome": {"result": "ok"}, "rechecks": [],
-    }))
-    .unwrap();
+    // A genuine tick (with the effects engine 0.3.0 records), produced
+    // from the stored log.
+    let site = SiteId::new("demo");
+    let stored = w.store.read_events(&site).await.unwrap();
+    let bodies: Vec<EventBody> = stored
+        .iter()
+        .map(|e| permo_events::decode(&e.payload).unwrap())
+        .collect();
+    let resolver = w.store.resolver_for(&bodies).await.unwrap();
+    let mut state = permo_events::replay(&bodies, &resolver).unwrap();
+    let tick = state
+        .execute(
+            permo_events::CommandEnvelope {
+                actor: None,
+                now: at(7, 0),
+                command: permo_events::Command::Tick,
+            },
+            &resolver,
+        )
+        .unwrap();
     w.store
         .append(
-            &SiteId::new("demo"),
+            &site,
             3,
             &[NewEvent {
                 body: tick,

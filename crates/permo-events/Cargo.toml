@@ -8,6 +8,12 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Test-only engine variant "0.3.1-test" (see `ENGINE_VERSION`): enable
+# explicitly (`cargo test -p permo-events --features test-seams`). No
+# dependency enables it, so workspace builds and tests keep engine 0.3.0.
+test-seams = ["permo-runtime/test-seams"]
+
 [dependencies]
 permo-core = { path = "../permo-core" }
 permo-spatial = { path = "../permo-spatial" }
@@ -21,6 +27,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
+semver = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]

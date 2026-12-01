@@ -27,10 +27,13 @@ use crate::dto::{
     DecisionDto, OutcomeDto, PackPin, RecheckDto, SignatureDto, TransitionDto, WindowDto,
     error_name, state_name,
 };
+use crate::effects::{self, Before};
 use crate::encode::{EncodeError, decode, encode};
 use crate::hash::content_hash;
 use crate::roles::RoleBook;
-use crate::{AREA_AUTHORITY, ENGINE_VERSION, Replay, SITE_ADMIN, engine_order, engine_replay};
+use crate::{
+    AREA_AUTHORITY, EFFECTS_SINCE, ENGINE_VERSION, Replay, SITE_ADMIN, engine_order, engine_replay,
+};
 
 /// Supplies the source files of a pinned pack version.
 pub trait SourceResolver {
@@ -138,14 +141,14 @@ pub struct SiteState {
     /// Sequence number of the last event (`site_created` is 1).
     pub seq: i64,
     /// Engine named by the latest `SiteCreated` or `EngineUpgraded`.
-    engine: String,
-    vocabulary: Vocabulary,
+    pub(crate) engine: String,
+    pub(crate) vocabulary: Vocabulary,
 }
 
 /// Resolves, hash-checks and loads one pinned pack. `Resolve`,
 /// `PackHashMismatch` and `PackPinMismatch` mean the pack is unavailable;
 /// `Pack` means the pinned sources themselves are invalid.
-fn load_pinned(
+pub(crate) fn load_pinned(
     pin: &PackPin,
     resolver: &dyn SourceResolver,
     seq: i64,
@@ -175,20 +178,22 @@ fn load_pinned(
     Ok(pack)
 }
 
-/// An engine that starts a segment (`SiteCreated` or `EngineUpgraded.to`,
-/// event `seq`) must be known; segments of the running engine and of exact
-/// older engines are re-executed, breaking ones cannot be replayed yet.
-fn check_segment_engine(engine: &str, seq: i64) -> Result<(), ReplayError> {
-    match engine_replay(engine) {
-        None => Err(ReplayError::UnknownEngine {
-            recorded: engine.to_string(),
-        }),
-        Some(Replay::Exact | Replay::Current) => Ok(()),
-        Some(Replay::Breaking) => Err(ReplayError::Inconsistent {
-            seq,
-            reason: "breaking segment not supported yet".into(),
-        }),
-    }
+/// An engine that starts a segment (`SiteCreated` or `EngineUpgraded.to`)
+/// must be known: segments of the running engine and of exact older engines
+/// are re-executed, those of breaking ones applied from their effects.
+fn check_segment_engine(engine: &str) -> Result<Replay, ReplayError> {
+    engine_replay(engine).ok_or_else(|| ReplayError::UnknownEngine {
+        recorded: engine.to_string(),
+    })
+}
+
+/// Why a breaking segment cannot be opened: one of its events has no
+/// `effects` (it was recorded before [`crate::EFFECTS_SINCE`]).
+pub const NO_EFFECTS: &str = "breaking upgrade over a log without effects";
+
+/// Whether events executed under `engine` record `effects`.
+fn records_effects(engine: &str) -> bool {
+    engine_order(engine, EFFECTS_SINCE).is_some_and(|o| o != std::cmp::Ordering::Less)
 }
 
 fn is_unavailable(e: &ReplayError) -> bool {
@@ -247,7 +252,7 @@ struct Unavailable {
     error: ReplayError,
 }
 
-fn pack_set(packs: Vec<Pack>, vocabulary: &Vocabulary) -> Result<PackSet, ReplayError> {
+pub(crate) fn pack_set(packs: Vec<Pack>, vocabulary: &Vocabulary) -> Result<PackSet, ReplayError> {
     PackSet::new(packs, vocabulary, vec![]).map_err(|issues| {
         ReplayError::PackSet(
             issues
@@ -590,7 +595,7 @@ impl SiteState {
         else {
             return Err(ReplayError::NotSiteCreated);
         };
-        check_segment_engine(engine_version, 1)?;
+        check_segment_engine(engine_version)?;
         let model = SiteModel::from_toml_str("site_model.toml", site_model_toml)?;
         if model.site.as_str() != site {
             return Err(ReplayError::SiteMismatch {
@@ -697,7 +702,13 @@ impl SiteState {
                 self.engine
             )));
         }
-        check_segment_engine(to, seq)?;
+        if check_segment_engine(to)? == Replay::Breaking {
+            // Its re-checks were decided by an engine this build cannot
+            // re-run, and the event records no effects.
+            return Err(inconsistent(format!(
+                "upgrade to breaking engine {to} cannot be applied"
+            )));
+        }
         if engine_order(from, to) != Some(std::cmp::Ordering::Less) {
             return Err(inconsistent(format!(
                 "engine {to} is not newer than engine {from}"
@@ -750,6 +761,18 @@ impl SiteState {
                 },
             })?;
         ensure_recordable(&body)?;
+        if body.effects().is_some() {
+            // The recorded effects alone must rebuild exactly this state,
+            // or a later breaking upgrade could not open the log.
+            let mut probe = self.clone();
+            let sufficient = probe.apply_recorded(&body, self.seq + 1, resolver).is_ok()
+                && probe.same_state(&next);
+            if !sufficient {
+                return Err(CommandRejected::Unrecordable {
+                    reason: "the recorded effects do not rebuild the resulting state".into(),
+                });
+            }
+        }
         *self = next;
         Ok(body)
     }
@@ -775,7 +798,8 @@ impl SiteState {
                 now,
             }));
         }
-        let body = match command {
+        let before = records_effects(&self.engine).then(|| Before::of(self));
+        let mut body = match command {
             Command::Tick => self.tick(now),
             command => {
                 let by = actor.ok_or(Refusal::Rejected(CommandRejected::MissingActor))?;
@@ -804,6 +828,12 @@ impl SiteState {
         self.runtime.take_recheck_log();
         self.last_now = Some(now);
         self.seq += 1;
+        if let Some(before) = before {
+            let produced = effects::compute(&before, self, &body);
+            if let Some(slot) = body.effects_slot() {
+                *slot = Some(produced);
+            }
+        }
         Ok(body)
     }
 
@@ -821,6 +851,9 @@ impl SiteState {
             return self.apply_upgrade(body);
         }
         let seq = self.seq + 1;
+        if engine_replay(&self.engine) == Some(Replay::Breaking) {
+            return self.apply_recorded(body, seq, resolver);
+        }
         let env = envelope_of(body, seq)?;
         let produced = self
             .execute_inner(env, resolver, true)
@@ -838,6 +871,83 @@ impl SiteState {
             });
         }
         Ok(())
+    }
+
+    /// Applies event `seq` from its recorded `effects` alone, as for a
+    /// segment of a breaking older engine: no decision logic, lifecycle
+    /// rule or re-check runs. Pinned packs of an activation are resolved
+    /// and hash-checked as on any replay. The event must be consistent with
+    /// the state (see [`crate::effects`]), otherwise
+    /// `Inconsistent { seq, reason }`; an event of a kind that has effects
+    /// but records none is `Inconsistent` with reason [`NO_EFFECTS`].
+    /// `CheckRecorded` changes nothing but `seq` and the command time. On
+    /// error `self` is unchanged.
+    pub fn apply_recorded(
+        &mut self,
+        body: &EventBody,
+        seq: i64,
+        resolver: &dyn SourceResolver,
+    ) -> Result<(), ReplayError> {
+        let inconsistent = |reason: String| ReplayError::Inconsistent { seq, reason };
+        if seq != self.seq + 1 {
+            return Err(inconsistent(format!(
+                "event {seq} does not follow event {}",
+                self.seq
+            )));
+        }
+        let now = match body {
+            EventBody::SiteCreated { .. } => {
+                return Err(ReplayError::UnexpectedSiteCreated { seq });
+            }
+            EventBody::EngineUpgraded { .. } => {
+                return Err(inconsistent(
+                    "engine_upgraded is never applied as recorded".into(),
+                ));
+            }
+            other => other
+                .now()
+                .ok_or_else(|| inconsistent("event without a command time".into()))?,
+        };
+        if let Some(last) = self.last_now
+            && now < last
+        {
+            return Err(inconsistent(format!(
+                "command time {now} is before the previous {last}"
+            )));
+        }
+        let mut next = self.clone();
+        if !matches!(body, EventBody::CheckRecorded { .. }) {
+            let recorded = body
+                .effects()
+                .ok_or_else(|| inconsistent(NO_EFFECTS.into()))?;
+            effects::apply(&mut next, body, recorded, resolver, seq)?;
+        }
+        next.last_now = Some(now);
+        next.seq = seq;
+        *self = next;
+        Ok(())
+    }
+
+    /// Whether two states are the same site state: pins, roles, permits,
+    /// activities (with effects and reach), command time, `seq` and engine.
+    /// The engine, pack set and spatial index are derived from these.
+    pub fn same_state(&self, other: &SiteState) -> bool {
+        self.site == other.site
+            && self.packs == other.packs
+            && self.roles == other.roles
+            && self.last_now == other.last_now
+            && self.seq == other.seq
+            && self.engine == other.engine
+            && self
+                .runtime
+                .permits
+                .permits()
+                .eq(other.runtime.permits.permits())
+            && self
+                .runtime
+                .site
+                .activities()
+                .eq(other.runtime.site.activities())
     }
 
     fn rechecks(&mut self) -> Vec<RecheckDto> {
@@ -905,6 +1015,7 @@ impl SiteState {
             changed,
             outcome: outcome(&r),
             rechecks: self.rechecks(),
+            effects: None,
         }
     }
 
@@ -966,6 +1077,7 @@ impl SiteState {
                     outcome,
                     rechecks: self.rechecks(),
                     signature: recorded,
+                    effects: None,
                 }
             }
             Command::GrantRole { actor, role } => {
@@ -981,6 +1093,7 @@ impl SiteState {
                     role: role.as_str().to_string(),
                     now,
                     outcome,
+                    effects: None,
                 }
             }
             Command::RevokeRole { actor, role } => {
@@ -995,6 +1108,7 @@ impl SiteState {
                     role: role.as_str().to_string(),
                     now,
                     outcome,
+                    effects: None,
                 }
             }
             Command::CloseArea {
@@ -1023,6 +1137,7 @@ impl SiteState {
                     now,
                     outcome,
                     rechecks: self.rechecks(),
+                    effects: None,
                 }
             }
             Command::ReopenArea { area } => {
@@ -1037,6 +1152,7 @@ impl SiteState {
                     now,
                     outcome,
                     rechecks: self.rechecks(),
+                    effects: None,
                 }
             }
             Command::CreatePermit {
@@ -1062,6 +1178,7 @@ impl SiteState {
                     window: WindowDto::from(&window),
                     now,
                     outcome: outcome(&r),
+                    effects: None,
                 }
             }
             Command::Transition {
@@ -1078,6 +1195,7 @@ impl SiteState {
                         decision: None,
                         rechecks: self.rechecks(),
                         signature: recorded,
+                        effects: None,
                     };
                 }
                 let ctx = self.ctx(&by);
@@ -1120,6 +1238,7 @@ impl SiteState {
                     decision,
                     rechecks: self.rechecks(),
                     signature: recorded,
+                    effects: None,
                 }
             }
             Command::ConfirmControl {
@@ -1139,6 +1258,7 @@ impl SiteState {
                     now,
                     outcome,
                     signature: recorded,
+                    effects: None,
                 }
             }
             Command::Override {
@@ -1177,6 +1297,7 @@ impl SiteState {
                     outcome,
                     signature: recorded,
                     rechecks: self.rechecks(),
+                    effects: None,
                 }
             }
             Command::Check {
@@ -1199,12 +1320,14 @@ impl SiteState {
     }
 }
 
-/// Rebuilds a site from its events: the first must be `SiteCreated`, every
-/// later one is re-executed and must reproduce its recorded outputs. The log
+/// Rebuilds a site from its events: the first must be `SiteCreated`. The log
 /// is split into segments at each `EngineUpgraded`; a segment of the running
-/// engine or of an exact older one is re-executed (the running engine
-/// decides for both), a segment of an unknown engine is refused
-/// (`UnknownEngine`) and a breaking one is not supported yet.
+/// engine or of an exact older one is re-executed and must reproduce its
+/// recorded outputs (the running engine decides for both), a segment of a
+/// breaking older engine is applied from its recorded `effects`
+/// ([`SiteState::apply_recorded`]; refused with [`NO_EFFECTS`] if an event
+/// has none), and a segment of an unknown engine is refused
+/// (`UnknownEngine`).
 pub fn replay(
     bodies: &[EventBody],
     resolver: &dyn SourceResolver,

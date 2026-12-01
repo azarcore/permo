@@ -1,3 +1,6 @@
+// The engine-variant build (`test-seams`) runs `tests/breaking.rs`; these
+// tests describe the 0.3.0 engine.
+#![cfg(not(feature = "test-seams"))]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -1767,4 +1770,268 @@ fn outcome_of_override(body: &EventBody) -> OutcomeDto {
         EventBody::PermitOverridden { outcome, .. } => outcome.clone(),
         other => panic!("not an override: {other:?}"),
     }
+}
+
+// ---- effects and recorded apply (engine 0.3.0) ----
+
+const GOLDEN_ZERO_THREE: &str = include_str!("golden/zero_three_log.jsonl");
+
+/// Whether `body`'s kind carries `effects`.
+fn carries_effects(body: &EventBody) -> bool {
+    !matches!(
+        body,
+        EventBody::SiteCreated { .. }
+            | EventBody::CheckRecorded { .. }
+            | EventBody::EngineUpgraded { .. }
+    )
+}
+
+/// A 0.3.0 site pinned to the vendored golden pack.
+fn golden_log(engine: &str) -> Log {
+    let resolver = golden_resolver();
+    let (pin, _) = resolver.0.iter().next().unwrap();
+    let model = SiteModel::from_toml_str("site_model.toml", &model_text()).unwrap();
+    let created = EventBody::SiteCreated {
+        site: model.site.as_str().to_string(),
+        engine_version: engine.into(),
+        site_model_toml: model_text(),
+        vocabulary_toml: std::fs::read_to_string(VOCAB).unwrap(),
+        packs: vec![pin.clone()],
+        admins: vec!["root".into()],
+    };
+    let state = SiteState::create(&created, &resolver).unwrap();
+    Log {
+        state,
+        bodies: vec![created],
+        resolver,
+    }
+}
+
+/// The 0.3.0 day behind `golden/zero_three_log.jsonl`: every kind of
+/// effect, ending with the gas-line permit Active (the 0.3.1-test engine
+/// refuses gas-line work, see `tests/breaking.rs`).
+fn zero_three_day() -> Log {
+    let mut log = golden_log("0.3.0");
+    log.grant(at(7, 0), "alice", "requester");
+    log.grant(at(7, 0), "bob", "area-authority");
+    log.grant(at(7, 0), "ivan", "issuer");
+    log.grant(at(7, 0), "fran", "fire-watch");
+    log.grant(at(7, 0), "zed", "requester");
+    log.run(
+        Some("root"),
+        at(7, 1),
+        Command::RevokeRole {
+            actor: ActorId::new("zed"),
+            role: RoleId::new("requester"),
+        },
+    );
+    log.create(at(7, 5), "gas", "gas-line-work", plant_room());
+    log.transition(at(7, 10), "alice", "gas", Transition::Request);
+    log.transition(at(7, 20), "bob", "gas", Transition::Approve);
+    log.transition(at(8, 0), "ivan", "gas", Transition::Issue);
+    log.create(at(8, 5), "hot", "hot-work", near_plant_room());
+    log.transition(at(8, 10), "alice", "hot", Transition::Request);
+    log.transition(at(8, 15), "bob", "hot", Transition::Approve);
+    log.run(
+        Some("fran"),
+        at(8, 20),
+        Command::ConfirmControl {
+            permit: PermitId::new("hot"),
+            control: ControlKindId::new("fire-watch"),
+            signature: None,
+        },
+    );
+    log.run(
+        Some("alice"),
+        at(8, 25),
+        Command::Check {
+            work_type: WorkTypeId::new("facility-maintenance/hot-work"),
+            volume: near_plant_room(),
+            window: win(9, 10),
+        },
+    );
+    let pin = log.resolver.0.keys().next().unwrap().clone();
+    log.run(
+        Some("root"),
+        at(8, 30),
+        Command::ActivatePacks {
+            packs: vec![pin],
+            signature: None,
+        },
+    );
+    log.run(
+        Some("bob"),
+        at(9, 0),
+        Command::CloseArea {
+            area: ActivityId::new("closure"),
+            label: "Gas leak".into(),
+            volume: plant_room(),
+            window: win(9, 11),
+        },
+    );
+    log.run(
+        Some("bob"),
+        at(11, 0),
+        Command::ReopenArea {
+            area: ActivityId::new("closure"),
+        },
+    );
+    log.transition(at(11, 5), "ivan", "gas", Transition::Resume);
+    log.run(None, at(11, 10), Command::Tick);
+    log
+}
+
+/// Rebuilds a log from `effects` alone (`apply_recorded`), whatever its
+/// segment's engine.
+fn recorded(bodies: &[EventBody], resolver: &MemoryResolver) -> Result<SiteState, ReplayError> {
+    let mut state = SiteState::create(&bodies[0], resolver)?;
+    for body in &bodies[1..] {
+        let seq = state.seq + 1;
+        state.apply_recorded(body, seq, resolver)?;
+    }
+    Ok(state)
+}
+
+fn effects_at(log: &Log, pred: impl Fn(&EventBody) -> bool) -> &Effects {
+    log.bodies
+        .iter()
+        .find(|b| pred(b))
+        .and_then(EventBody::effects)
+        .unwrap()
+}
+
+#[test]
+fn effects_recorded_from_zero_three_and_replay_exactly() {
+    let day = zero_three_day();
+    assert_eq!(day.state_of("gas"), "active");
+    assert_eq!(day.state_of("hot"), "requested");
+    for log in [gas_leak_day(), day] {
+        for body in &log.bodies {
+            assert_eq!(body.effects().is_some(), carries_effects(body), "{body:?}");
+        }
+        // Exact replay re-computes and compares the effects.
+        let replayed = replay(&log.bodies, &log.resolver).unwrap();
+        assert!(replayed.same_state(&log.state));
+        // Recorded apply alone rebuilds the same state.
+        let rebuilt = recorded(&log.bodies, &log.resolver).unwrap();
+        assert!(rebuilt.same_state(&log.state));
+        // Effects are compared like any other field.
+        let i = log
+            .bodies
+            .iter()
+            .position(|b| b.effects().is_some())
+            .unwrap();
+        let mut tampered = log.bodies.clone();
+        if let Some(effects) = tampered[i].effects_mut() {
+            effects.signer_role = Some("issuer".into());
+        }
+        assert!(matches!(
+            replay(&tampered, &log.resolver),
+            Err(ReplayError::Divergence { .. })
+        ));
+    }
+
+    let day = zero_three_day();
+    fn is_transition(permit: &'static str, t: TransitionDto) -> impl Fn(&EventBody) -> bool {
+        move |b: &EventBody| {
+            matches!(b, EventBody::PermitTransitioned { permit: p, transition, .. }
+                if p == permit && *transition == t)
+        }
+    }
+    // Issue: the permit's new state and decision, the issuer's role.
+    let issued = effects_at(&day, is_transition("gas", TransitionDto::Issue));
+    let gas = issued.permits.iter().find(|p| p.id == "gas").unwrap();
+    assert!(matches!(gas.state, PermitStateRecord::Active));
+    assert!(gas.decision.is_some());
+    assert!(gas.created.is_none());
+    assert_eq!(issued.signer_role.as_deref(), Some("issuer"));
+    assert_eq!(issued.packs, day.state.packs);
+    // Approve: the permit's activity, with its reach.
+    let approved = effects_at(&day, is_transition("gas", TransitionDto::Approve));
+    let activity = &approved.activities_added[0];
+    assert_eq!(activity.id, "permit:gas");
+    assert!(activity.gated);
+    assert_eq!(
+        activity.reach,
+        day.state
+            .runtime
+            .site
+            .activity(&ActivityId::new("permit:gas"))
+            .unwrap()
+            .reach_bounds
+    );
+    // Created permits carry their origin; the hot permit's controls.
+    let created = effects_at(
+        &day,
+        |b| matches!(b, EventBody::PermitCreated { permit, .. } if permit == "hot"),
+    );
+    assert!(created.permits[0].created.is_some());
+    assert!(matches!(created.permits[0].state, PermitStateRecord::Draft));
+    let confirmed = effects_at(&day, |b| matches!(b, EventBody::ControlConfirmed { .. }));
+    assert_eq!(confirmed.permits[0].controls[0].kind, "fire-watch");
+    assert_eq!(confirmed.signer_role.as_deref(), Some("fire-watch"));
+    // Roles and areas.
+    let revoked = effects_at(&day, |b| matches!(b, EventBody::RoleRevoked { .. }));
+    assert_eq!(
+        revoked.roles_revoked,
+        vec![RoleRecord {
+            actor: "zed".into(),
+            role: "requester".into()
+        }]
+    );
+    assert_eq!(revoked.signer_role.as_deref(), Some(SITE_ADMIN));
+    let closed = effects_at(&day, |b| matches!(b, EventBody::AreaClosed { .. }));
+    assert_eq!(closed.areas_closed, vec!["closure".to_string()]);
+    assert_eq!(closed.signer_role.as_deref(), Some(AREA_AUTHORITY));
+    let reopened = effects_at(&day, |b| matches!(b, EventBody::AreaReopened { .. }));
+    assert_eq!(reopened.areas_reopened, vec!["closure".to_string()]);
+    assert_eq!(reopened.activities_removed, vec!["closure".to_string()]);
+
+    // The golden 0.3.0 log (read by the engine-variant tests) is exactly
+    // this day as recorded by engine 0.3.0.
+    let text: String = day
+        .bodies
+        .iter()
+        .map(|b| encode(b).unwrap() + "\n")
+        .collect();
+    assert_eq!(text, GOLDEN_ZERO_THREE);
+}
+
+#[test]
+fn effects_absent_on_zero_two_events() {
+    // Re-executing a 0.2.0 segment records no effects, so it replays
+    // byte-for-byte; the first events after the upgrade record them.
+    for body in golden_bodies() {
+        assert!(body.effects().is_none(), "{body:?}");
+    }
+    let mut log = old_site(9);
+    let up = log.state.upgrade(at(8, 5)).unwrap();
+    assert!(up.effects().is_none());
+    log.bodies.push(up);
+    let body = log.transition(
+        at(9, 0),
+        "ivan",
+        "gas",
+        Transition::Suspend {
+            reason: "test".into(),
+        },
+    );
+    let effects = body.effects().unwrap();
+    assert!(matches!(
+        effects.permits[0].state,
+        PermitStateRecord::Suspended {
+            by_system: false,
+            ..
+        }
+    ));
+    assert!(replay(&log.bodies, &log.resolver).is_ok());
+    // A 0.2.0 event given effects no longer replays.
+    let mut tampered = golden_bodies();
+    if let EventBody::RoleGranted { effects, .. } = &mut tampered[1] {
+        *effects = Some(Effects::default());
+    }
+    assert!(matches!(
+        replay(&tampered, &golden_resolver()),
+        Err(ReplayError::Divergence { seq: 2, .. })
+    ));
 }

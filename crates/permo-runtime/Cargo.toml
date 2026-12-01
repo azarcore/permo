@@ -18,6 +18,12 @@ permo-mod-zones = { path = "../../modules/permo-mod-zones" }
 permo-mod-conflicts = { path = "../../modules/permo-mod-conflicts" }
 permo-mod-permits = { path = "../../modules/permo-mod-permits" }
 thiserror = { workspace = true }
+semver = { workspace = true, optional = true }
+
+[features]
+# Test-only engine variant 0.3.1-test; enabled only through
+# `permo-events/test-seams`, never by default or in release builds.
+test-seams = ["dep:semver"]
 
 [dev-dependencies]
 chrono = { workspace = true }

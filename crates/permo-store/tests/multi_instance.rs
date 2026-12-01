@@ -27,6 +27,7 @@ fn tick(h: u32, m: u32) -> NewEvent {
             changed: vec![],
             outcome: OutcomeDto::Ok,
             rechecks: vec![],
+            effects: None,
         },
         recorded_at: at(h, m),
     }

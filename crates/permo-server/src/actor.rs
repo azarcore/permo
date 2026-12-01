@@ -33,6 +33,21 @@
 //! ([`SiteService::execute_tick`]). Two instances ticking one site record
 //! an expiry once: the second tick finds nothing left to change.
 //!
+//! A site recorded by an older engine is upgraded before anything else: when
+//! the instance is not fenced and the site needs an upgrade
+//! ([`SiteService::upgrade`]), the actor records `EngineUpgraded` first
+//! (before its startup tick and before any request, retried by every tick
+//! and request while it is still due) and publishes the event. A fenced
+//! instance serves such a site read-only and upgrades nothing; it still
+//! refuses every write.
+//!
+//! An actor whose catch-up meets an `EngineUpgraded` past its own engine
+//! ([`ServiceError::Upgraded`]) does not apply it. It *drains*: it never
+//! writes again, answers every request with [`ActorError::Upgraded`], skips
+//! ticks and catch-ups, and signals [`SiteHandle::drained`] (the registry
+//! reports the instance as draining and live streams end). Draining is not a
+//! failure: the actor keeps running, nothing quarantines or restarts it.
+//!
 //! Each request (and each tick, and each catch-up) runs inside
 //! `catch_unwind`: a panic answers the caller `ActorError::Stopped` and ends
 //! the actor with `ActorExit::Failed` — its in-memory state may be
@@ -55,7 +70,7 @@ use permo_events::{Command, EventBody, SiteState, decode};
 use permo_events::{CommandEnvelope, truncate_micros};
 use permo_service::{CaughtUp, Executed, ServiceError, SiteService};
 use permo_store::StoreError;
-use tokio::sync::{Notify, broadcast, mpsc, oneshot};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
 
@@ -129,6 +144,10 @@ pub enum ActorError {
     /// recorded event is `head`.
     #[error("the requested sequence number is beyond the last recorded event ({head})")]
     BeyondHead { head: i64 },
+    /// The site was upgraded past this instance's engine: the actor is
+    /// drained and answers every request with this.
+    #[error("the site was upgraded past this instance's engine")]
+    Upgraded,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -247,9 +266,23 @@ pub struct SiteHandle {
     /// The seq of the last event the actor published (its head): a catch-up
     /// announced for a head at or below it is skipped.
     seen: Arc<AtomicI64>,
+    /// Turns `true` once the actor drains (the site was upgraded past this
+    /// instance's engine); never turns back.
+    drained: watch::Receiver<bool>,
 }
 
 impl SiteHandle {
+    /// Whether the actor drained: the site was upgraded past this instance's
+    /// engine, so every request answers [`ActorError::Upgraded`].
+    pub fn is_drained(&self) -> bool {
+        *self.drained.borrow()
+    }
+
+    /// Signals when the actor drains (see [`SiteHandle::is_drained`]).
+    pub fn drained(&self) -> watch::Receiver<bool> {
+        self.drained.clone()
+    }
+
     /// Executes `command` as `actor`. Never waits for channel space: a full
     /// channel answers `Busy`. The reply is awaited at most 5 s (`Timeout`;
     /// the command may still execute). Dropping the returned future does not
@@ -345,12 +378,14 @@ pub fn spawn_site_actor(
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let catch_up_pending = Arc::new(AtomicBool::new(false));
     let seen = Arc::new(AtomicI64::new(service.state().seq));
+    let (drain_tx, drained) = watch::channel(false);
     let handle = SiteHandle {
         site: service.site().clone(),
         tx,
         live: live.clone(),
         catch_up_pending: catch_up_pending.clone(),
         seen: seen.clone(),
+        drained,
     };
     let actor = Actor {
         published: service.state().seq,
@@ -364,6 +399,7 @@ pub fn spawn_site_actor(
         write_bound: cfg.write_bound,
         fence: cfg.fence,
         failed: None,
+        drain_tx,
     };
     let join = tokio::spawn(actor.run(rx, ticker));
     (handle, join)
@@ -389,9 +425,89 @@ struct Actor {
     /// Set when a write exceeded `write_bound`: the actor ends (failed)
     /// after answering, so the supervisor reopens the site from the log.
     failed: Option<String>,
+    /// Set (and signalled) once the actor drains: the site was upgraded past
+    /// this instance's engine. See the module docs.
+    drain_tx: watch::Sender<bool>,
+}
+
+/// What a service error is to the caller of the actor.
+fn actor_error(error: ServiceError) -> ActorError {
+    match error {
+        ServiceError::Upgraded { .. } => ActorError::Upgraded,
+        other => ActorError::Service(other),
+    }
 }
 
 impl Actor {
+    fn drained(&self) -> bool {
+        *self.drain_tx.borrow()
+    }
+
+    /// Starts draining when `error` says the site was upgraded past this
+    /// instance's engine (once). Draining never stops the actor.
+    fn note_drain(&mut self, error: &ServiceError) {
+        if let ServiceError::Upgraded { to } = error
+            && !self.drained()
+        {
+            tracing::warn!(
+                site = %self.service.site(),
+                engine = %to,
+                "the site was upgraded past this instance's engine; draining it (this instance \
+                 serves no request for it and never writes it again)"
+            );
+            self.drain_tx.send_replace(true);
+        }
+    }
+
+    /// Answers a request of a drained actor.
+    fn refuse_drained(request: SiteRequest) {
+        match request {
+            SiteRequest::Execute { reply, .. } => {
+                let _ = reply.send(Err(ActorError::Upgraded));
+            }
+            SiteRequest::Snapshot { reply, .. } => {
+                let _ = reply.send(Err(ActorError::Upgraded));
+            }
+            SiteRequest::CatchUp | SiteRequest::Stop(_) => {}
+        }
+    }
+
+    /// Records `EngineUpgraded` when the site needs it and this instance may
+    /// write: not drained, not fenced (a fenced instance serves the site
+    /// read-only and its writes stay refused). Does nothing otherwise. The
+    /// event is published, the events the locked write caught up first.
+    async fn upgrade_if_needed(&mut self) -> Result<(), ServiceError> {
+        if self.drained() || !self.service.state().needs_upgrade() || self.check_fence().is_err() {
+            return Ok(());
+        }
+        let before = self.service.state().seq;
+        let service = &mut self.service;
+        let result = match tokio::time::timeout(self.write_bound, service.upgrade()).await {
+            Ok(result) => result,
+            Err(_) => Err(self.write_timed_out()),
+        };
+        match result {
+            Ok(Some(executed)) => {
+                if let EventBody::EngineUpgraded { from, to, .. } = &executed.body {
+                    tracing::info!(site = %self.service.site(), %from, %to, seq = executed.seq, "site upgraded");
+                }
+                self.emit_all(executed.caught_up);
+                self.emit(executed.seq, executed.body);
+                Ok(())
+            }
+            // Another instance upgraded it first: the catch-up applied it.
+            Ok(None) => {
+                let caught = self.service.take_caught_up();
+                self.emit_all(caught);
+                Ok(())
+            }
+            Err(error) => {
+                self.settle_failure(before, &error).await;
+                Err(error)
+            }
+        }
+    }
+
     /// `Err` when this instance may not write (see `ActorConfig::fence`).
     fn check_fence(&self) -> Result<(), ServiceError> {
         match &self.fence {
@@ -463,6 +579,10 @@ impl Actor {
         request: SiteRequest,
         rx: &mut mpsc::Receiver<SiteRequest>,
     ) -> Result<(), String> {
+        if self.drained() {
+            Self::refuse_drained(request);
+            return Ok(());
+        }
         match request {
             SiteRequest::Execute {
                 actor,
@@ -476,7 +596,7 @@ impl Actor {
                     Ok(result) => {
                         // The caller may have gone away; the command is
                         // recorded regardless.
-                        let _ = reply.send(result.map_err(ActorError::Service));
+                        let _ = reply.send(result.map_err(actor_error));
                         Ok(())
                     }
                     Err(payload) => {
@@ -520,7 +640,7 @@ impl Actor {
         &mut self,
         rx: &mut mpsc::Receiver<SiteRequest>,
     ) -> Result<(), String> {
-        if !self.catch_up_pending.swap(false, Ordering::AcqRel) {
+        if !self.catch_up_pending.swap(false, Ordering::AcqRel) || self.drained() {
             return Ok(());
         }
         match AssertUnwindSafe(self.catch_up()).catch_unwind().await {
@@ -537,7 +657,7 @@ impl Actor {
         if let Some(min) = min_seq
             && min > self.service.state().seq
         {
-            self.catch_up().await.map_err(ActorError::Service)?;
+            self.catch_up().await.map_err(actor_error)?;
             let head = self.service.state().seq;
             if min > head {
                 return Err(ActorError::BeyondHead { head });
@@ -553,13 +673,21 @@ impl Actor {
     /// is logged (the state stays at the last verified event, which is
     /// published) and returned.
     async fn catch_up(&mut self) -> Result<(), ServiceError> {
+        if self.drained() {
+            return Ok(());
+        }
         match self.service.catch_up().await {
             Ok(events) => {
                 self.emit_all(events);
                 Ok(())
             }
             Err(error) => {
-                tracing::error!(site = %self.service.site(), %error, "catching up failed");
+                if matches!(error, ServiceError::Upgraded { .. }) {
+                    // Not a failure: see `note_drain`.
+                    self.note_drain(&error);
+                } else {
+                    tracing::error!(site = %self.service.site(), %error, "catching up failed");
+                }
                 let applied = self.service.take_caught_up();
                 self.emit_all(applied);
                 Err(error)
@@ -583,6 +711,8 @@ impl Actor {
                 HookAction::Panic => std::panic::panic_any("site actor test hook panic"),
             }
         }
+        // A site still on an older engine is upgraded before it serves.
+        self.upgrade_if_needed().await?;
         let before = self.service.state().seq;
         let first = self.run_command(actor.clone(), command.clone()).await;
         match self.settle(before, first).await {
@@ -659,6 +789,7 @@ impl Actor {
     /// failing, or — when the service reloaded from the log — everything the
     /// log gained.
     async fn settle_failure(&mut self, before: i64, error: &ServiceError) {
+        self.note_drain(error);
         let caught = self.service.take_caught_up();
         if matches!(
             error,
@@ -680,8 +811,13 @@ impl Actor {
     /// Runs one tick; only a tick that changed something is recorded and
     /// published. Errors are logged; `Err` (a panic message) ends the actor.
     async fn tick(&mut self) -> Result<(), String> {
-        let before = self.service.state().seq;
+        if self.drained() {
+            return Ok(());
+        }
         let outcome = AssertUnwindSafe(async {
+            // The startup tick upgrades an old site before anything else.
+            self.upgrade_if_needed().await?;
+            let before = self.service.state().seq;
             let fenced = self.check_fence();
             let event_time = self.event_time;
             #[cfg(feature = "test-seams")]
@@ -717,7 +853,9 @@ impl Actor {
         .catch_unwind()
         .await
         .map_err(|payload| panic_message(payload.as_ref()))?;
-        if let Err(error) = outcome {
+        if let Err(error) = outcome
+            && !matches!(error, ServiceError::Upgraded { .. })
+        {
             tracing::warn!(site = %self.service.site(), %error, "tick failed");
         }
         Ok(())

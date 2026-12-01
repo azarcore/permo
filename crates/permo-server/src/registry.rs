@@ -31,6 +31,12 @@
 //! quarantined. Live streams also end when the server begins shutting down
 //! ([`SiteRegistry::close_streams`]), so they never hold up a graceful
 //! shutdown.
+//!
+//! A site upgraded past this instance's engine (see [`crate::actor`]) marks
+//! its slot [`SlotStatus::Drained`]: open live streams end with
+//! `unavailable` (`reason: "upgraded"`) and [`SiteRegistry::draining`] turns
+//! `true`, which `/api/ready` reports. The actor keeps running; nothing is
+//! quarantined or restarted for it.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
@@ -67,6 +73,11 @@ pub enum SlotStatus {
     Available,
     /// Out of service after repeated failures, until released.
     Quarantined,
+    /// The site was upgraded past this instance's engine: the instance
+    /// serves no request for it and never writes it again (it is draining;
+    /// see [`SiteRegistry::draining`]). Never a failure, never released:
+    /// only a newer instance serves the site.
+    Drained,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -112,8 +123,9 @@ struct Slot {
     site: SiteId,
     /// Shared by every actor incarnation of the site.
     live: broadcast::Sender<LiveEvent>,
-    /// Set with every change into or out of `Phase::Quarantined`.
-    status: watch::Sender<SlotStatus>,
+    /// Set with every change into or out of `Phase::Quarantined`, and when
+    /// the actor drains.
+    status: Arc<watch::Sender<SlotStatus>>,
     state: Mutex<SlotState>,
     /// Signalled (under the state lock) whenever the phase changes.
     changed: Notify,
@@ -267,6 +279,16 @@ impl SiteRegistry {
     /// The availability signal of `site` (created with its slot).
     pub async fn status(&self, site: &SiteId) -> watch::Receiver<SlotStatus> {
         self.inner.slot(site).await.status.subscribe()
+    }
+
+    /// Whether any site is upgraded past this instance's engine (its actor
+    /// drained): the instance should receive no traffic any more
+    /// (`/api/ready` answers `503 draining`).
+    pub async fn draining(&self) -> bool {
+        let slots: Vec<Arc<Slot>> = self.inner.slots.lock().await.values().cloned().collect();
+        slots
+            .iter()
+            .any(|slot| *slot.status.borrow() == SlotStatus::Drained)
     }
 
     /// The handle of `site`'s actor if it is running now. Never opens the
@@ -492,7 +514,7 @@ impl Inner {
                 Arc::new(Slot {
                     site: site.clone(),
                     live,
-                    status: watch::Sender::new(SlotStatus::Available),
+                    status: Arc::new(watch::Sender::new(SlotStatus::Available)),
                     state: Mutex::new(SlotState {
                         phase: Phase::Idle,
                         failures: VecDeque::new(),
@@ -548,6 +570,16 @@ impl Inner {
         );
         st.phase = Phase::Running(handle.clone());
         slot.changed.notify_waiters();
+        // The actor drains (the site was upgraded past this instance): the
+        // slot's status follows, for the streams and for readiness.
+        let mut drained = handle.drained();
+        let status = slot.status.clone();
+        tokio::spawn(async move {
+            // An error: the actor ended without draining.
+            if drained.wait_for(|drained| *drained).await.is_ok() {
+                status.send_replace(SlotStatus::Drained);
+            }
+        });
         (handle, join)
     }
 

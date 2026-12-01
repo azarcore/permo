@@ -9,9 +9,13 @@
 //! database's refuses to start (SR-SRV-016), and warns above 2 s; the check
 //! repeats hourly and then only warns.
 //!
-//! Instances of different engine versions never run together: a starting
-//! instance refuses when a live peer (seen within 30 s) runs another
-//! version. Upgrades are "stop every instance, then start".
+//! Peers and engine versions (SR-SRV-017): a starting instance refuses when
+//! a live peer (seen within 30 s) runs an engine version it does not know,
+//! or one older than [`MIN_ROLLING_VERSION`] (0.2.0 cannot decode
+//! `engine_upgraded` and has no drain logic). A known version from the
+//! minimum on may run: the newer instance upgrades sites as it opens them
+//! and the older one drains from them. The first rollout across the 0.2.0
+//! boundary is "stop every instance, then start".
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,7 +24,7 @@ use std::time::Duration;
 use anyhow::bail;
 use chrono::TimeDelta;
 use permo_core::Clock;
-use permo_events::ENGINE_VERSION;
+use permo_events::{ENGINE_VERSION, MIN_ROLLING_VERSION};
 use permo_store::{InstanceLock, Store, StoreError};
 use rand::TryRngCore;
 use rand::rngs::OsRng;
@@ -93,7 +97,8 @@ pub async fn check_clock_at_startup(store: &Store, clock: &dyn Clock) -> anyhow:
 }
 
 /// Registers this instance, atomically with the engine-version check:
-/// refuses when a live peer runs another engine version.
+/// refuses when a live peer runs an engine version this build does not know
+/// or one older than the rolling minimum (see the module docs).
 pub async fn register_checked(store: &Store, instance: &str) -> anyhow::Result<()> {
     if let Some(peer) = store
         .register_instance_if_compatible(instance, ENGINE_VERSION, LIVE_WITHIN_SECS)
@@ -101,8 +106,9 @@ pub async fn register_checked(store: &Store, instance: &str) -> anyhow::Result<(
     {
         bail!(
             "instance {} runs engine version {}, this build runs {ENGINE_VERSION}; \
-             instances of different engine versions never run together: \
-             stop every instance, then start them all on one version",
+             this build never runs beside engine versions it does not know or that are \
+             older than {MIN_ROLLING_VERSION}: stop that instance, or stop every instance \
+             and start them all on one version",
             peer.instance,
             peer.engine_version
         );

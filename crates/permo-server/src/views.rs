@@ -11,7 +11,7 @@ use permo_core::{
     Timestamp,
 };
 use permo_events::dto::state_name;
-use permo_events::{Command, DecisionDto, PackPin, TransitionDto, WindowDto};
+use permo_events::{Command, DecisionDto, EventBody, PackPin, TransitionDto, WindowDto};
 use permo_mod_permits::{
     Override, OverrideOrigin, PendingHandover, Permit, PermitState, Transition,
 };
@@ -296,11 +296,26 @@ fn window(w: WindowDto) -> Result<TimeWindow, ApiError> {
     TimeWindow::try_from(w).map_err(|e| ApiError::InvalidInput(format!("window: {e}")))
 }
 
+/// An event body as JSON for clients (events list, recorded commands, live
+/// streams): the body's own serialisation, except that `engine_upgraded`
+/// goes out as a summary — `from`, `to`, `now` and its `rechecks`, never the
+/// raw `checkpoint` (a snapshot of the whole site state, kept in the log
+/// only).
+pub fn event_json(body: &EventBody) -> Result<Value, serde_json::Error> {
+    let mut value = serde_json::to_value(body)?;
+    if matches!(body, EventBody::EngineUpgraded { .. })
+        && let Some(object) = value.as_object_mut()
+    {
+        object.remove("checkpoint");
+    }
+    Ok(value)
+}
+
 /// The `201` body of a recorded command: `{"seq": <i64>, "event": <EventBody>}`.
 /// A recorded error outcome is still a recorded command; the client reads
 /// `event.outcome`.
 pub fn recorded_view(recorded: &Recorded) -> Result<Value, ApiError> {
-    let event = serde_json::to_value(&recorded.body)
+    let event = event_json(&recorded.body)
         .map_err(|e| ApiError::Internal(format!("event serialization: {e}")))?;
     Ok(json!({"seq": recorded.seq, "event": event}))
 }

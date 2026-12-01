@@ -120,6 +120,14 @@ async fn health_ok(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
+async fn ready_ok_without_authentication(pool: PgPool) {
+    let app = app(pool).await;
+    let (status, body) = send(&app, get("/api/ready", None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"ready": true}));
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
 async fn login_issues_token_and_whoami_works(pool: PgPool) {
     let app = app(pool).await;
     let (status, body) = login(&app, "alice", PASSWORD).await;
@@ -1705,7 +1713,12 @@ async fn openapi_lists_every_route(pool: PgPool) {
     assert_eq!(status, StatusCode::OK, "{doc}");
     assert!(doc["openapi"].as_str().unwrap().starts_with("3.1"), "{doc}");
 
-    let unauthenticated = ["/api/health", "/api/auth/token", "/api/openapi.json"];
+    let unauthenticated = [
+        "/api/health",
+        "/api/ready",
+        "/api/auth/token",
+        "/api/openapi.json",
+    ];
     let mut operations = 0;
     for route in permo_server::routes::ROUTES {
         let op = &doc["paths"][route.path][route.method.to_lowercase()];

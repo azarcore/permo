@@ -1,12 +1,26 @@
 //! The `instances` table: which server processes share this database.
 
 use permo_core::Timestamp;
+use permo_events::{MIN_ROLLING_VERSION, engine_known, engine_order};
 use sqlx::Row;
 
 use crate::{Store, StoreError};
 
 /// Advisory lock key serialising instance registration ("PERMI").
 const INSTANCES_LOCK_KEY: i64 = 0x0050_4552_4D49;
+
+/// Whether a live peer on `engine_version` may run beside this build
+/// (SR-SRV-017): its version is in this build's engine history and at least
+/// [`MIN_ROLLING_VERSION`], the oldest build that understands
+/// `engine_upgraded` events and drains when a site is upgraded past it.
+/// Anything else (a version this build does not know, or an older one) is
+/// refused. A known version between the minimum and this build's own may
+/// run: this build upgrades sites, and the older instance drains.
+pub fn peer_may_run(engine_version: &str) -> bool {
+    engine_known(engine_version)
+        && engine_order(engine_version, MIN_ROLLING_VERSION)
+            .is_some_and(|order| order != std::cmp::Ordering::Less)
+}
 
 /// One registered server instance.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,11 +51,11 @@ impl Store {
         Ok(())
     }
 
-    /// Registers `instance` unless a peer seen within `within_secs` runs
-    /// another engine version; then nothing is written and that peer is
-    /// returned. The check and the registration are one transaction under a
-    /// transaction-scoped advisory lock, so two instances of different
-    /// versions starting at once cannot both pass.
+    /// Registers `instance` unless a live peer (seen within `within_secs`)
+    /// runs an engine version that [`peer_may_run`] refuses; then nothing is
+    /// written and that peer is returned. The check and the registration are
+    /// one transaction under a transaction-scoped advisory lock, so two
+    /// instances starting at once cannot both pass.
     pub async fn register_instance_if_compatible(
         &self,
         instance: &str,
@@ -53,23 +67,25 @@ impl Store {
             .bind(INSTANCES_LOCK_KEY)
             .execute(&mut *tx)
             .await?;
-        let peer = sqlx::query(
+        let peers = sqlx::query(
             "SELECT instance, engine_version, last_seen FROM instances \
              WHERE last_seen > now() - ($1::bigint::float8 * interval '1 second') \
-               AND engine_version <> $2 AND instance <> $3 \
-             ORDER BY instance LIMIT 1",
+               AND instance <> $2 \
+             ORDER BY instance",
         )
         .bind(within_secs)
-        .bind(engine_version)
         .bind(instance)
-        .fetch_optional(&mut *tx)
+        .fetch_all(&mut *tx)
         .await?;
-        if let Some(r) = peer {
-            return Ok(Some(InstanceRow {
+        for r in peers {
+            let peer = InstanceRow {
                 instance: r.try_get("instance")?,
                 engine_version: r.try_get("engine_version")?,
                 last_seen: r.try_get("last_seen")?,
-            }));
+            };
+            if !peer_may_run(&peer.engine_version) {
+                return Ok(Some(peer));
+            }
         }
         sqlx::query(
             "INSERT INTO instances (instance, engine_version, started_at, last_seen) \

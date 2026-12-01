@@ -27,7 +27,7 @@ pub mod write;
 pub use accounts::{AccountId, Principal, TokenId};
 pub use actors::ActorRecord;
 pub use events::{NewEvent, StoredEvent};
-pub use instances::InstanceRow;
+pub use instances::{InstanceRow, peer_may_run};
 pub use signing::Reauth;
 pub use verify::{ChainError, VerifyReport, verify_content, verify_link};
 pub use write::{EVENTS_CHANNEL, SiteWrite, parse_notification};

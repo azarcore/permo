@@ -47,7 +47,7 @@ use crate::views::{
     ConfirmControlRequest, CreatePermitRequest, CreateSiteRequest, EventView, EventsQuery,
     GrantRoleRequest, MemberView, OverrideReportRow, OverrideRequest, PermitView, SiteListItem,
     SiteModelView, SiteView, SpaceVerdict, SpaceView, StatementView, TransitionRequest,
-    VerdictMapQuery, VerifyView, override_report, recorded_view,
+    VerdictMapQuery, VerifyView, event_json, override_report, recorded_view,
 };
 use crate::views::{Signing, SigningTicketRequest};
 
@@ -214,6 +214,10 @@ pub const ROUTES: &[Route] = &[
         path: "/api/health",
     },
     Route {
+        method: "GET",
+        path: "/api/ready",
+    },
+    Route {
         method: "POST",
         path: "/api/auth/token",
     },
@@ -358,6 +362,7 @@ pub fn records_command(route: &Route) -> bool {
 pub fn handler_of(route: &Route) -> Option<MethodRouter<AppState>> {
     Some(match (route.method, route.path) {
         ("GET", "/api/health") => get(health),
+        ("GET", "/api/ready") => get(ready),
         ("POST", "/api/auth/token") => post(issue_token),
         ("POST", "/api/auth/signing-ticket") => post(issue_signing_ticket),
         ("POST", "/api/auth/sign-out") => post(sign_out),
@@ -596,6 +601,22 @@ fn web_ui(
 
 async fn health() -> Json<Value> {
     Json(json!({"status": "ok"}))
+}
+
+/// `GET /api/ready`: `200 {"ready": true}`, or `503 {"ready": false,
+/// "reason": "draining"}` once any site is upgraded past this instance's
+/// engine (it serves nothing for that site any more): load balancers move
+/// traffic to a newer instance. `/api/health` (liveness) is unaffected.
+async fn ready(State(state): State<AppState>) -> Response {
+    if state.registry.draining().await {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"ready": false, "reason": "draining"})),
+        )
+            .into_response()
+    } else {
+        Json(json!({"ready": true})).into_response()
+    }
 }
 
 async fn not_found() -> ApiError {
@@ -1362,7 +1383,7 @@ async fn events(
     for e in stored {
         let body = decode(&e.payload)
             .map_err(|err| ApiError::Internal(format!("event {} undecodable: {err}", e.seq)))?;
-        let event = serde_json::to_value(&body)
+        let event = event_json(&body)
             .map_err(|err| ApiError::Internal(format!("event serialization: {err}")))?;
         out.push(EventView {
             seq: e.seq,

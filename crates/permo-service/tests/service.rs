@@ -1638,3 +1638,142 @@ async fn write_refuses_a_head_hash_that_is_not_the_verified_one(pool: PgPool) {
     assert_eq!(store.head(&site()).await.unwrap().0, 1);
     assert_eq!(store.read_events(&site()).await.unwrap().len(), 1);
 }
+
+// ---- engine upgrades ----
+
+/// A site that an older exact engine (0.2.0) recorded: its `SiteCreated`
+/// only (no engine can execute commands on an old site any more).
+async fn seed_old_site(store: &Store) {
+    let pin = publish(store).await;
+    store
+        .create_site(
+            &site(),
+            permo_store::NewEvent {
+                body: EventBody::SiteCreated {
+                    site: "demo".into(),
+                    engine_version: "0.2.0".into(),
+                    site_model_toml: model_text(),
+                    vocabulary_toml: std::fs::read_to_string(VOCAB).unwrap(),
+                    packs: vec![pin],
+                    admins: vec!["root".into()],
+                },
+                recorded_at: at(6, 0),
+            },
+        )
+        .await
+        .unwrap();
+}
+
+/// Records, as another (newer) build would, an `EngineUpgraded` to an engine
+/// this build does not know.
+async fn record_newer_upgrade(store: &Store, svc: &SiteService) {
+    let mut write = store.begin_site_write(&site()).await.unwrap();
+    let now = write.now().await.unwrap();
+    let head = write.head();
+    let mut checkpoint = svc.state().checkpoint();
+    checkpoint.engine = "0.3.1-test".into();
+    checkpoint.seq = head + 1;
+    checkpoint.last_now = Some(now);
+    let body = EventBody::EngineUpgraded {
+        from: permo_events::ENGINE_VERSION.into(),
+        to: "0.3.1-test".into(),
+        now,
+        rechecks: vec![],
+        checkpoint,
+    };
+    write
+        .append(
+            head,
+            &[permo_store::NewEvent {
+                body,
+                recorded_at: now,
+            }],
+        )
+        .await
+        .unwrap();
+    write.commit().await.unwrap();
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn upgrade_records_once_and_the_other_instance_catches_up(pool: PgPool) {
+    let store = store_of(pool).await;
+    seed_old_site(&store).await;
+    let mut first = open(&store).await;
+    let mut second = open(&store).await;
+    assert!(first.state().needs_upgrade());
+    assert_eq!(first.state().effective_engine(), "0.2.0");
+
+    let executed = first.upgrade().await.unwrap().expect("the first upgrades");
+    assert_eq!(executed.seq, 2);
+    let EventBody::EngineUpgraded { from, to, .. } = &executed.body else {
+        panic!("not an upgrade: {:?}", executed.body);
+    };
+    assert_eq!(
+        (from.as_str(), to.as_str()),
+        ("0.2.0", permo_events::ENGINE_VERSION)
+    );
+    assert!(!first.state().needs_upgrade());
+
+    // The second one meets the first one's event while catching up: nothing
+    // is written, the event is reported as caught up.
+    assert!(second.upgrade().await.unwrap().is_none());
+    assert!(!second.state().needs_upgrade());
+    let caught = second.take_caught_up();
+    assert_eq!(caught.len(), 1);
+    assert_eq!(caught[0].seq, 2);
+    // Upgraded sites are left alone.
+    assert!(first.upgrade().await.unwrap().is_none());
+    assert_eq!(store.read_events(&site()).await.unwrap().len(), 2);
+    // The upgraded site serves commands again.
+    first
+        .execute_now(Some(ActorId::new("root")), grant("alice", "requester"))
+        .await
+        .unwrap();
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn open_never_writes(pool: PgPool) {
+    let store = store_of(pool).await;
+    seed_old_site(&store).await;
+    let mut svc = open(&store).await;
+    assert!(svc.state().needs_upgrade());
+    assert_eq!(store.read_events(&site()).await.unwrap().len(), 1);
+    // Commands wait for the upgrade; nothing is recorded meanwhile.
+    let refused = svc
+        .execute_now(Some(ActorId::new("root")), grant("alice", "requester"))
+        .await;
+    assert!(rejected(&refused), "{refused:?}");
+    assert_eq!(store.read_events(&site()).await.unwrap().len(), 1);
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn an_upgrade_past_this_engine_is_refused_and_nothing_is_written(pool: PgPool) {
+    let store = store_of(pool).await;
+    let mut svc = created(&store).await;
+    record_newer_upgrade(&store, &svc).await;
+    let events = || async { store.read_events(&site()).await.unwrap().len() };
+    assert_eq!(events().await, 2);
+
+    let write = svc
+        .execute_now(Some(ActorId::new("root")), grant("alice", "requester"))
+        .await;
+    assert!(
+        matches!(&write, Err(ServiceError::Upgraded { to }) if to == "0.3.1-test"),
+        "{write:?}"
+    );
+    assert!(matches!(
+        svc.execute_tick().await,
+        Err(ServiceError::Upgraded { .. })
+    ));
+    assert!(matches!(
+        svc.catch_up().await,
+        Err(ServiceError::Upgraded { .. })
+    ));
+    assert!(matches!(
+        svc.upgrade().await,
+        Err(ServiceError::Upgraded { .. })
+    ));
+    // Not applied, nothing written.
+    assert_eq!(svc.state().seq, 1);
+    assert_eq!(events().await, 2);
+}

@@ -212,3 +212,71 @@ async fn account_and_token_flow(pool: PgPool) {
             .is_err()
     );
 }
+
+/// `events replay` (the CLI's read-only open) of a site that an older exact
+/// engine recorded replays it as it is: it never records an
+/// `EngineUpgraded` (only a server's site actor does).
+#[sqlx::test]
+async fn events_replay_of_an_old_site_never_writes(pool: PgPool) {
+    use permo_core::SiteId;
+    use permo_events::EventBody;
+    use permo_store::NewEvent;
+
+    let store = Store::from_pool(pool);
+    store_cmd::db_migrate(&store).await.unwrap();
+    let published = store_cmd::pack_publish(
+        &store,
+        clock().as_ref(),
+        &path("packs/facility-maintenance"),
+    )
+    .await
+    .unwrap();
+    let (id, version) = published
+        .split(' ')
+        .next()
+        .unwrap()
+        .split_once('@')
+        .unwrap();
+    let pin = store.pack_pin(id, version).await.unwrap();
+    let admin = store_cmd::actor_create(&store, clock().as_ref(), Some("Root"), None)
+        .await
+        .unwrap();
+    store
+        .create_site(
+            &SiteId::new("demo"),
+            NewEvent {
+                body: EventBody::SiteCreated {
+                    site: "demo".into(),
+                    engine_version: "0.2.0".into(),
+                    site_model_toml: std::fs::read_to_string(path(
+                        "scenarios/sites/demo-building.toml",
+                    ))
+                    .unwrap(),
+                    vocabulary_toml: std::fs::read_to_string(path(
+                        "packs/_vocabulary/hazards.toml",
+                    ))
+                    .unwrap(),
+                    packs: vec![pin],
+                    admins: vec![admin],
+                },
+                recorded_at: clock().now(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let replayed = store_cmd::events_replay(&store, clock(), "demo")
+        .await
+        .unwrap();
+    assert_eq!(replayed, "ok: 1 events replayed, 0 permits");
+    let verified = store_cmd::events_verify(&store, "demo").await.unwrap();
+    assert!(verified.starts_with("ok: 1 events, head 1 "), "{verified}");
+    assert_eq!(
+        store_cmd::events_show(&store, "demo", None)
+            .await
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+}

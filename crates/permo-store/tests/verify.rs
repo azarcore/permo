@@ -472,3 +472,54 @@ async fn kind_column_mismatch_detected(pool: PgPool) {
         "{r:?}"
     );
 }
+
+/// A site with an old (0.2.0) segment, its `EngineUpgraded` and a segment
+/// after it: the recorded golden log (13 events, the upgrade at seq 10).
+async fn upgraded_chain(store: &Store) {
+    const LOG: &str = include_str!("../../permo-events/tests/golden/zero_two_upgraded_log.jsonl");
+    let mut events = LOG.lines().map(|line| NewEvent {
+        body: decode(line).unwrap(),
+        recorded_at: at(9, 0),
+    });
+    store
+        .create_site(&site(), events.next().unwrap())
+        .await
+        .unwrap();
+    let rest: Vec<NewEvent> = events.collect();
+    store.append(&site(), 1, &rest).await.unwrap();
+}
+
+/// The real `verify` path catches a payload of an old segment that was
+/// changed without re-hashing (a legal-looking change, a state the permit
+/// never had): the chain breaks at that very event, before the upgrade that
+/// follows it, whatever engine replays the log later.
+#[sqlx::test(migrations = "./migrations")]
+async fn old_segment_tamper_without_rehash_is_detected(pool: PgPool) {
+    let store = Store::from_pool(pool.clone());
+    upgraded_chain(&store).await;
+    let report = store.verify_chain(&site()).await.unwrap();
+    assert_eq!(report.events, 13);
+    let before: String =
+        sqlx::query_scalar("SELECT payload FROM events WHERE site_id = 'demo' AND seq = 8")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(before.contains("\"state\":\"approved\""), "{before}");
+
+    tamper(
+        &pool,
+        "UPDATE events SET payload = replace(payload, '\"state\":\"approved\"', \
+         '\"state\":\"active\"') WHERE site_id = 'demo' AND seq = 8",
+    )
+    .await;
+    let after: String =
+        sqlx::query_scalar("SELECT payload FROM events WHERE site_id = 'demo' AND seq = 8")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_ne!(before, after);
+    assert!(matches!(
+        store.verify_chain(&site()).await,
+        Err(ChainError::HashMismatch { seq: 8 })
+    ));
+}

@@ -74,6 +74,11 @@ pub enum ApiError {
     Quarantined,
     #[error("the server is shutting down")]
     ShuttingDown,
+    /// The site was upgraded to a newer engine than this instance's: it no
+    /// longer serves the site and never writes it again (`503`); use a newer
+    /// instance.
+    #[error("the site was upgraded past this server instance's engine; use a newer instance")]
+    Upgraded,
     /// This instance lost the database's instance lock to an old
     /// single-instance server and refuses writes (`503`).
     #[error("this server instance may no longer write; use another instance")]
@@ -126,6 +131,7 @@ impl ApiError {
             | ApiError::OutcomeUnknown(_)
             | ApiError::Quarantined
             | ApiError::ShuttingDown
+            | ApiError::Upgraded
             | ApiError::Fenced
             | ApiError::TooManyStreams => StatusCode::SERVICE_UNAVAILABLE,
             ApiError::Conflict | ApiError::SiteExists | ApiError::ChainBroken { .. } => {
@@ -162,6 +168,7 @@ impl ApiError {
             ApiError::OutcomeUnknown(_) => "outcome_unknown",
             ApiError::Quarantined => "quarantined",
             ApiError::ShuttingDown => "shutting_down",
+            ApiError::Upgraded => "upgraded",
             ApiError::Fenced => "fenced",
             ApiError::TooManyStreams => "too_many_streams",
             ApiError::Conflict => "conflict",
@@ -272,6 +279,7 @@ impl From<ServiceError> for ApiError {
             ServiceError::Store(e) => ApiError::Internal(format!("store: {e}")),
             ServiceError::Chain(e) => ApiError::Internal(format!("chain: {e}")),
             ServiceError::Replay(e) => ApiError::Internal(format!("replay: {e}")),
+            ServiceError::Upgraded { .. } => ApiError::Upgraded,
         }
     }
 }
@@ -280,6 +288,7 @@ impl From<HandleError> for ApiError {
     fn from(e: HandleError) -> Self {
         match e {
             HandleError::Actor(ActorError::BeyondHead { head }) => ApiError::BeyondHead { head },
+            HandleError::Actor(ActorError::Upgraded) => ApiError::Upgraded,
             HandleError::Busy => ApiError::Busy,
             HandleError::Stopped | HandleError::Actor(ActorError::Stopped) => ApiError::Stopped,
             HandleError::Timeout => ApiError::Timeout,

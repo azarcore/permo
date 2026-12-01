@@ -27,7 +27,10 @@
 //! reconnects with `from=<last_seq>`. When the site is quarantined, an open
 //! stream gets `event: unavailable` with
 //! `data: {"reason": "quarantined", "last_seq": <last sent>}` and closes
-//! (new streams are refused with `503` until the site is released). A
+//! (new streams are refused with `503` until the site is released). When the
+//! site is upgraded past this instance's engine, an open stream gets
+//! `event: unavailable` with `data: {"reason": "upgraded", "last_seq": <last
+//! sent>}` and closes; new streams are refused with `503 upgraded`. A
 //! store failure mid-stream also ends the stream (logged). On **any**
 //! disconnect the client reconnects with `from=<last received id>`, which
 //! loses nothing; the `Last-Event-ID` header is not honoured.
@@ -72,6 +75,7 @@ use crate::auth::AuthenticatedToken;
 use crate::error::ApiError;
 use crate::registry::{SiteRegistry, SlotStatus};
 use crate::routes::{ApiQuery, AppState, MinSeq, readable_at};
+use crate::views::event_json;
 
 /// Interval of the keep-alive comment.
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
@@ -136,7 +140,8 @@ pub async fn stream(
 
 /// What woke a live feed.
 enum Wake {
-    Quarantined,
+    /// The site's slot left `Available`: quarantined or drained.
+    Unavailable(SlotStatus),
     Reauth,
     /// Boxed: a live event is much larger than the other variants.
     Live(Box<Option<Result<LiveEvent, BroadcastStreamRecvError>>>),
@@ -158,7 +163,8 @@ struct Feed {
     /// before anything further is queued.
     check_roles: bool,
     live: BroadcastStream<LiveEvent>,
-    /// The site's availability: the stream ends when it is quarantined.
+    /// The site's availability: the stream ends when it is quarantined or
+    /// drained (upgraded past this instance).
     status: watch::Receiver<SlotStatus>,
     /// Seq of the last event queued for sending.
     last_sent: i64,
@@ -232,25 +238,30 @@ impl Feed {
             return self.push(held.seq, &held.body);
         }
         let status = &mut self.status;
-        let quarantined = async {
+        let unavailable = async {
             let signalled = status
-                .wait_for(|s| *s == SlotStatus::Quarantined)
+                .wait_for(|s| *s != SlotStatus::Available)
                 .await
-                .is_ok();
-            if !signalled {
+                .map(|s| *s);
+            match signalled {
+                Ok(s) => s,
                 // The slot is gone (never for a running site): no signal.
-                std::future::pending::<()>().await;
+                Err(_) => std::future::pending::<SlotStatus>().await,
             }
         };
         let wake = tokio::select! {
             biased;
-            () = quarantined => Wake::Quarantined,
+            s = unavailable => Wake::Unavailable(s),
             _ = self.reauth.tick() => Wake::Reauth,
             next = self.live.next() => Wake::Live(Box::new(next)),
         };
         let next = match wake {
-            Wake::Quarantined => {
-                let data = json!({"reason": "quarantined", "last_seq": self.last_sent});
+            Wake::Unavailable(status) => {
+                let reason = match status {
+                    SlotStatus::Drained => "upgraded",
+                    SlotStatus::Quarantined | SlotStatus::Available => "quarantined",
+                };
+                let data = json!({"reason": reason, "last_seq": self.last_sent});
                 self.queue
                     .push_back(Event::default().event("unavailable").data(data.to_string()));
                 self.done = true;
@@ -313,11 +324,11 @@ impl Feed {
     }
 
     fn push(&mut self, seq: i64, body: &EventBody) -> Result<(), String> {
+        let data = event_json(body).map_err(|e| format!("event {seq} serialization: {e}"))?;
         let event = Event::default()
             .id(seq.to_string())
             .event(body.kind())
-            .json_data(body)
-            .map_err(|e| format!("event {seq} serialization: {e}"))?;
+            .data(data.to_string());
         self.queue.push_back(event);
         self.last_sent = seq;
         if let EventBody::RoleRevoked { actor, .. } = body

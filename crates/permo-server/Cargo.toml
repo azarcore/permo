@@ -12,6 +12,12 @@ workspace = true
 # **Test-only** seams (an injected event clock, `serve_on_with`). Enabled by
 # this crate's own dev-dependency; never by a production build.
 test-seams = []
+# **Test-only**: builds the whole server on the test engine variant
+# "0.3.1-test" (`permo-events/test-engine-variant`), to exercise a newer
+# build that upgrades 0.3.0 sites. Never enabled by a dependency or by
+# `test-seams` (feature unification would switch every workspace test to the
+# variant); only `scripts/check.sh` enables it, for `--test variant` alone.
+engine-variant-tests = ["permo-events/test-engine-variant"]
 
 [dependencies]
 chrono = { workspace = true }

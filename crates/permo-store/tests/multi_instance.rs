@@ -466,3 +466,43 @@ async fn kill_lock_session(admin: &PgPool) {
     }
     panic!("the lock session did not end");
 }
+
+/// SR-SRV-017 (revised): a starting instance is refused by a live peer whose
+/// engine version it does not know, or that is older than the rolling
+/// minimum; known versions from the minimum on are fine.
+#[sqlx::test(migrations = "./migrations")]
+async fn peer_rule_follows_the_engine_history(pool: PgPool) {
+    use permo_events::{ENGINE_HISTORY, ENGINE_VERSION, MIN_ROLLING_VERSION, engine_order};
+    let store = Store::from_pool(pool.clone());
+    for (peer, allowed) in [("0.2.0", false), ("9.9.9", false), ("", false)] {
+        store.register_instance("peer", peer).await.unwrap();
+        let refused = store
+            .register_instance_if_compatible("me", ENGINE_VERSION, 30)
+            .await
+            .unwrap();
+        assert_eq!(refused.is_none(), allowed, "peer on {peer:?}");
+        assert_eq!(refused.map(|p| p.engine_version), Some(peer.to_string()));
+    }
+    for (version, _) in ENGINE_HISTORY {
+        let allowed = engine_order(version, MIN_ROLLING_VERSION) != Some(std::cmp::Ordering::Less);
+        store.register_instance("peer", version).await.unwrap();
+        let refused = store
+            .register_instance_if_compatible("me", ENGINE_VERSION, 30)
+            .await
+            .unwrap();
+        assert_eq!(refused.is_none(), allowed, "peer on {version}");
+        assert!(permo_store::peer_may_run(version) == allowed);
+    }
+    // Only live peers count, and an instance never refuses itself.
+    sqlx::query("UPDATE instances SET last_seen = now() - interval '60 seconds'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .register_instance_if_compatible("me", ENGINE_VERSION, 30)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

@@ -92,6 +92,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ready": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Readiness probe
+         * @description Whether this instance should receive traffic. `200 {"ready": true}`, or `503 {"ready": false, "reason": "draining"}` once any site is upgraded past this instance's engine (a newer instance recorded an `engine_upgraded` event this build cannot apply; this instance then answers `503 upgraded` for that site and ends its live streams). Load balancers should move traffic away; stop the instance once it has drained. `/api/health` (liveness) is unaffected.
+         */
+        get: operations["ready"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sites": {
         parameters: {
             query?: never;
@@ -799,6 +819,18 @@ export interface components {
             window: components["schemas"]["Window"];
             work_type: string;
         };
+        /**
+         * @description `GET /api/ready`: `{"ready": true}`, or `{"ready": false, "reason":
+         *     "draining"}` with `503`.
+         */
+        ReadyResponse: {
+            ready: boolean;
+            /**
+             * @description Why the instance is not ready: `draining` once any site is upgraded
+             *     past this instance's engine.
+             */
+            reason?: string | null;
+        };
         /** @description The `201` body of every recorded command. */
         RecordedResponse: {
             /**
@@ -1196,6 +1228,35 @@ export interface operations {
             };
         };
     };
+    ready: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description ready */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadyResponse"];
+                };
+            };
+            /** @description draining */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadyResponse"];
+                };
+            };
+        };
+    };
     list_sites: {
         parameters: {
             query?: never;
@@ -1413,7 +1474,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy, site_stopped, timeout, quarantined or shutting_down */
+            /** @description busy, site_stopped, timeout, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready) or shutting_down */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -1510,7 +1571,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy, site_stopped, timeout, quarantined or shutting_down */
+            /** @description busy, site_stopped, timeout, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready) or shutting_down */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -1627,7 +1688,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready), shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -1742,7 +1803,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready), shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -1839,7 +1900,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy, site_stopped, timeout, quarantined or shutting_down */
+            /** @description busy, site_stopped, timeout, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready) or shutting_down */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -1956,7 +2017,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready), shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -2055,7 +2116,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy, site_stopped, timeout, quarantined or shutting_down */
+            /** @description busy, site_stopped, timeout, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready) or shutting_down */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -2152,7 +2213,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy, site_stopped, timeout, quarantined or shutting_down */
+            /** @description busy, site_stopped, timeout, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready) or shutting_down */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -2249,7 +2310,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy, site_stopped, timeout, quarantined or shutting_down */
+            /** @description busy, site_stopped, timeout, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready) or shutting_down */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -2346,7 +2407,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy, site_stopped, timeout, quarantined or shutting_down */
+            /** @description busy, site_stopped, timeout, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready) or shutting_down */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -2463,7 +2524,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready), shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -2560,7 +2621,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy, site_stopped, timeout, quarantined or shutting_down */
+            /** @description busy, site_stopped, timeout, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready) or shutting_down */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -2677,7 +2738,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready), shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -2776,7 +2837,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy, site_stopped, timeout, quarantined or shutting_down */
+            /** @description busy, site_stopped, timeout, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready) or shutting_down */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -2895,7 +2956,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready), shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -3014,7 +3075,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready), shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -3133,7 +3194,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready), shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -3226,7 +3287,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy, site_stopped, timeout, quarantined or shutting_down */
+            /** @description busy, site_stopped, timeout, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready) or shutting_down */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -3343,7 +3404,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready), shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -3460,7 +3521,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready), shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -3557,7 +3618,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy, site_stopped, timeout, quarantined or shutting_down */
+            /** @description busy, site_stopped, timeout, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready) or shutting_down */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -3583,7 +3644,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Server-sent events. Each message has `id: <seq>`, `event: <kind>` and `data: <EventBody JSON>`. Event names are the event kinds: site_created, packs_activated, role_granted, role_revoked, area_closed, area_reopened, permit_created, permit_transitioned, control_confirmed, permit_overridden, ticked, check_recorded, engine_upgraded; `resync` (data {missed, last_seq}) after which the stream closes; `unavailable` (data {reason: "quarantined", last_seq}) when the site is quarantined, after which the stream closes; `revoked` (data {last_seq}) when the subscriber loses access, after which the stream closes: after a role_revoked event leaves the subscriber with no role at the site, or when the stream's token no longer authenticates (revoked token, disabled account, erased actor; re-checked every stream_reauth_secs, default 15 s); and `unavailable` (data {reason: "auth_check_failed", last_seq}) when that access check cannot be completed (fail-closed), after which the stream closes. After `revoked`, reconnecting is refused (401 or 404) until access is restored. On ANY disconnect (resync, unavailable, revoked, server shutdown, network error) the client must reconnect with from=<last received id>; the Last-Event-ID header is not honoured. The stream holds one of the server's live-stream slots (max_streams, separate from the request slots) while open; when every stream slot is taken the stream is refused at once with 503 too_many_streams. */
+            /** @description Server-sent events. Each message has `id: <seq>`, `event: <kind>` and `data: <EventBody JSON>` (an `engine_upgraded` event is sent as a summary: from, to, now and rechecks, never its checkpoint). Event names are the event kinds: site_created, packs_activated, role_granted, role_revoked, area_closed, area_reopened, permit_created, permit_transitioned, control_confirmed, permit_overridden, ticked, check_recorded, engine_upgraded; `resync` (data {missed, last_seq}) after which the stream closes; `unavailable` (data {reason: "quarantined", last_seq}) when the site is quarantined, or (data {reason: "upgraded", last_seq}) when the site was upgraded past this server instance's engine (reconnect to a newer instance), after which the stream closes; `revoked` (data {last_seq}) when the subscriber loses access, after which the stream closes: after a role_revoked event leaves the subscriber with no role at the site, or when the stream's token no longer authenticates (revoked token, disabled account, erased actor; re-checked every stream_reauth_secs, default 15 s); and `unavailable` (data {reason: "auth_check_failed", last_seq}) when that access check cannot be completed (fail-closed), after which the stream closes. After `revoked`, reconnecting is refused (401 or 404) until access is restored. On ANY disconnect (resync, unavailable, revoked, server shutdown, network error) the client must reconnect with from=<last received id>; the Last-Event-ID header is not honoured. The stream holds one of the server's live-stream slots (max_streams, separate from the request slots) while open; when every stream slot is taken the stream is refused at once with 503 too_many_streams. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -3655,7 +3716,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy, site_stopped, timeout, quarantined or shutting_down */
+            /** @description busy, site_stopped, timeout, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready) or shutting_down */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -3759,7 +3820,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy, site_stopped, timeout, quarantined or shutting_down */
+            /** @description busy, site_stopped, timeout, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready) or shutting_down */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -3862,7 +3923,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description busy, site_stopped, timeout, quarantined or shutting_down */
+            /** @description busy, site_stopped, timeout, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready) or shutting_down */
             503: {
                 headers: {
                     [name: string]: unknown;

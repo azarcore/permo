@@ -23,6 +23,10 @@ cargo test --workspace
 # dependency enables `permo-events/test-engine-variant`, so it is built separately.
 cargo clippy -p permo-events --all-targets --features test-engine-variant -- -D warnings
 cargo test -p permo-events --features test-engine-variant
+# The server built on that variant (a newer build of a rolling upgrade): only
+# its dedicated test file, never the default workspace tests.
+cargo clippy -p permo-server --features engine-variant-tests --test variant -- -D warnings
+cargo test -p permo-server --features engine-variant-tests --test variant
 if command -v cargo-deny >/dev/null 2>&1; then
   cargo deny check
 else

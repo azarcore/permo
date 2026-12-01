@@ -23,6 +23,17 @@
 //! after PostgreSQL committed — so the service reloads from the log and
 //! reports `OutcomeUnknown`.
 //!
+//! A site recorded by an older engine opens read-only (exact or recorded
+//! replay): [`SiteService::open`] never writes. [`SiteService::upgrade`] is
+//! the one write that moves such a site to this build's engine
+//! (`EngineUpgraded`, with the same locked write as a command); only the
+//! server's site actor calls it.
+//!
+//! Catch-up that meets an `EngineUpgraded` past this build's engine does not
+//! apply it: it answers [`ServiceError::Upgraded`] (see there), before the
+//! write goes any further, so an older instance never writes to a site
+//! upgraded past it.
+//!
 //! Before executing, the service checks what only it can know: a caller
 //! supplied command time is at most [`MAX_CLOCK_LEAD`] ahead of the
 //! database clock
@@ -39,7 +50,8 @@ use chrono::TimeDelta;
 use permo_core::{ActorId, Clock, SiteId, Timestamp};
 use permo_events::{
     Command, CommandEnvelope, CommandRejected, ENGINE_VERSION, EventBody, MemoryResolver,
-    OutcomeDto, PackPin, ReplayError, SITE_ADMIN, SiteState, decode, replay,
+    OutcomeDto, PackPin, ReplayError, SITE_ADMIN, SiteState, decode, engine_known, engine_order,
+    replay,
 };
 use permo_mod_permits::{Permit, PermitBook, Transition};
 use permo_store::{
@@ -70,6 +82,13 @@ pub enum ServiceError {
     /// log (when the reload itself succeeded), so its state matches the log.
     #[error("the append failed; the command may or may not have been recorded: {0}")]
     OutcomeUnknown(StoreError),
+    /// Another instance recorded an `EngineUpgraded` to engine `to`, which
+    /// is newer than (or unknown to) this build's engine. It is not applied
+    /// and this service never writes the site again: the caller must stop
+    /// serving it (drain). The state stays at the last event this engine
+    /// understands.
+    #[error("the site was upgraded to engine {to}, past this build's engine {ENGINE_VERSION}")]
+    Upgraded { to: String },
 }
 
 /// How far a command time may be ahead of the server clock.
@@ -194,6 +213,12 @@ fn new_pins(body: &EventBody) -> &[PackPin] {
         }
         _ => &[],
     }
+}
+
+/// Whether an upgrade to engine `to` goes past this build: `to` is unknown
+/// to its history, or newer than its own engine.
+fn upgraded_past(to: &str) -> bool {
+    !engine_known(to) || engine_order(to, ENGINE_VERSION) == Some(std::cmp::Ordering::Greater)
 }
 
 /// A command evaluated on a clone of the state, not yet recorded.
@@ -415,6 +440,33 @@ impl SiteService {
         Ok((Some(executed), Vec::new()))
     }
 
+    /// Moves the site to this build's engine under the site lock, like a
+    /// command: catches up first, then — if the site still needs an upgrade
+    /// (`SiteState::needs_upgrade`) — records `EngineUpgraded` at the
+    /// database time (every live permit is re-checked under the new
+    /// engine) and commits. `Ok(None)` when nothing was written: another
+    /// instance upgraded the site first (the catch-up applied it), or the
+    /// site is on this engine already. Events that catch-up applied are then
+    /// left for [`SiteService::take_caught_up`]; after a write they are in
+    /// `Executed::caught_up`. Refused with `Upgraded` when the site was
+    /// upgraded past this build.
+    pub async fn upgrade(&mut self) -> Result<Option<Executed>, ServiceError> {
+        let (write, now) = self.lock_and_catch_up().await?;
+        if !self.state.needs_upgrade() {
+            // Dropped, rolled back: nothing to write.
+            drop(write);
+            return Ok(None);
+        }
+        let mut next = self.state.clone();
+        let body = next.upgrade(now, &self.resolver)?;
+        let evaluated = Evaluated {
+            next,
+            resolver: self.resolver.clone(),
+            body,
+        };
+        Ok(Some(self.commit(write, evaluated, now).await?))
+    }
+
     /// Applies the events recorded after the in-memory head (pool read, no
     /// lock) and returns them, together with any events an earlier failed
     /// write applied but never reported. Every event is verified like
@@ -449,6 +501,11 @@ impl SiteService {
     fn verify_next(&self, event: &StoredEvent) -> Result<(EventBody, Vec<PackPin>), ServiceError> {
         verify_link(&self.site, self.state.seq + 1, &self.head_hash, event)?;
         let body = verify_content(&self.site, event)?;
+        if let EventBody::EngineUpgraded { to, .. } = &body
+            && upgraded_past(to)
+        {
+            return Err(ServiceError::Upgraded { to: to.clone() });
+        }
         let missing = new_pins(&body)
             .iter()
             .filter(|pin| !self.resolver.0.contains_key(*pin))

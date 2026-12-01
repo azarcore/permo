@@ -47,6 +47,16 @@ pub struct HealthResponse {
     pub status: String,
 }
 
+/// `GET /api/ready`: `{"ready": true}`, or `{"ready": false, "reason":
+/// "draining"}` with `503`.
+#[derive(Serialize, ToSchema)]
+pub struct ReadyResponse {
+    pub ready: bool,
+    /// Why the instance is not ready: `draining` once any site is upgraded
+    /// past this instance's engine.
+    pub reason: Option<String>,
+}
+
 /// `POST /api/auth/token`: the token is shown once.
 #[derive(Serialize, ToSchema)]
 pub struct TokenResponse {
@@ -135,7 +145,7 @@ pub enum ReadErrors {
     Internal(ErrorBody),
     #[response(
         status = 503,
-        description = "busy, site_stopped, timeout, quarantined or shutting_down"
+        description = "busy, site_stopped, timeout, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready) or shutting_down"
     )]
     Unavailable(ErrorBody),
 }
@@ -173,7 +183,7 @@ pub enum AdminReadErrors {
     Internal(ErrorBody),
     #[response(
         status = 503,
-        description = "busy, site_stopped, timeout, quarantined or shutting_down"
+        description = "busy, site_stopped, timeout, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready) or shutting_down"
     )]
     Unavailable(ErrorBody),
 }
@@ -217,7 +227,7 @@ pub enum CommandErrors {
     Internal(ErrorBody),
     #[response(
         status = 503,
-        description = "busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying"
+        description = "busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready), shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying"
     )]
     Unavailable(ErrorBody),
 }
@@ -262,9 +272,9 @@ impl Modify for BearerAuth {
 #[openapi(
     info(title = "Permo server", version = "0.1.0",
         description = "Permit-to-work safety interlock: real-time server core."),
-    paths(health, openapi_doc, auth_token, auth_signing_ticket, auth_sign_out, whoami, list_sites, create_site, site_info, list_permits, create_permit, permit_info, transition_permit, confirm_control, override_permit, events, stream, verify, verdict_map, statements, overrides, site_model, closed_areas, members, catalog, close_area, reopen_area, grant_role, revoke_role, activate_packs, check, release_site),
+    paths(health, ready, openapi_doc, auth_token, auth_signing_ticket, auth_sign_out, whoami, list_sites, create_site, site_info, list_permits, create_permit, permit_info, transition_permit, confirm_control, override_permit, events, stream, verify, verdict_map, statements, overrides, site_model, closed_areas, members, catalog, close_area, reopen_area, grant_role, revoke_role, activate_packs, check, release_site),
     components(schemas(
-        PackPinSchema, WindowSchema, HealthResponse, TokenResponse, SigningTicketResponse, WhoamiResponse,
+        PackPinSchema, WindowSchema, HealthResponse, ReadyResponse, TokenResponse, SigningTicketResponse, WhoamiResponse,
         SeqResponse, RecordedResponse, ErrorBody, ChainBrokenBody, ControlView,
         crate::routes::TokenRequest, crate::views::SigningTicketRequest, CreateSiteRequest, CreatePermitRequest,
         TransitionRequest, ConfirmControlRequest, CloseAreaRequest, GrantRoleRequest,
@@ -288,6 +298,13 @@ pub fn document_json() -> Result<String, serde_json::Error> {
     security(()))]
 #[allow(dead_code)]
 fn health() {}
+
+#[utoipa::path(get, path = "/api/ready", tag = "meta", summary = "Readiness probe",
+    description = "Whether this instance should receive traffic. `200 {\"ready\": true}`, or `503 {\"ready\": false, \"reason\": \"draining\"}` once any site is upgraded past this instance's engine (a newer instance recorded an `engine_upgraded` event this build cannot apply; this instance then answers `503 upgraded` for that site and ends its live streams). Load balancers should move traffic away; stop the instance once it has drained. `/api/health` (liveness) is unaffected.",
+    responses((status = 200, description = "ready", body = ReadyResponse), (status = 503, description = "draining", body = ReadyResponse)),
+    security(()))]
+#[allow(dead_code)]
+fn ready() {}
 
 #[utoipa::path(get, path = "/api/openapi.json", tag = "meta", summary = "This document",
     responses((status = 200, description = "The OpenAPI 3.1 document", body = Object)),
@@ -400,7 +417,7 @@ fn events() {}
 
 #[utoipa::path(get, path = "/api/sites/{site}/stream", tag = "audit", summary = "Live event stream (server-sent events)",
     params(("site" = String, Path, description = "Site id"), ("from" = Option<i64>, Query, description = "Replay stored events with seq > from first")),
-    responses((status = 200, content_type = "text/event-stream", body = String, description = "Server-sent events. Each message has `id: <seq>`, `event: <kind>` and `data: <EventBody JSON>`. Event names are the event kinds: site_created, packs_activated, role_granted, role_revoked, area_closed, area_reopened, permit_created, permit_transitioned, control_confirmed, permit_overridden, ticked, check_recorded, engine_upgraded; `resync` (data {missed, last_seq}) after which the stream closes; `unavailable` (data {reason: \"quarantined\", last_seq}) when the site is quarantined, after which the stream closes; `revoked` (data {last_seq}) when the subscriber loses access, after which the stream closes: after a role_revoked event leaves the subscriber with no role at the site, or when the stream's token no longer authenticates (revoked token, disabled account, erased actor; re-checked every stream_reauth_secs, default 15 s); and `unavailable` (data {reason: \"auth_check_failed\", last_seq}) when that access check cannot be completed (fail-closed), after which the stream closes. After `revoked`, reconnecting is refused (401 or 404) until access is restored. On ANY disconnect (resync, unavailable, revoked, server shutdown, network error) the client must reconnect with from=<last received id>; the Last-Event-ID header is not honoured. The stream holds one of the server's live-stream slots (max_streams, separate from the request slots) while open; when every stream slot is taken the stream is refused at once with 503 too_many_streams."), ReadErrors),
+    responses((status = 200, content_type = "text/event-stream", body = String, description = "Server-sent events. Each message has `id: <seq>`, `event: <kind>` and `data: <EventBody JSON>` (an `engine_upgraded` event is sent as a summary: from, to, now and rechecks, never its checkpoint). Event names are the event kinds: site_created, packs_activated, role_granted, role_revoked, area_closed, area_reopened, permit_created, permit_transitioned, control_confirmed, permit_overridden, ticked, check_recorded, engine_upgraded; `resync` (data {missed, last_seq}) after which the stream closes; `unavailable` (data {reason: \"quarantined\", last_seq}) when the site is quarantined, or (data {reason: \"upgraded\", last_seq}) when the site was upgraded past this server instance's engine (reconnect to a newer instance), after which the stream closes; `revoked` (data {last_seq}) when the subscriber loses access, after which the stream closes: after a role_revoked event leaves the subscriber with no role at the site, or when the stream's token no longer authenticates (revoked token, disabled account, erased actor; re-checked every stream_reauth_secs, default 15 s); and `unavailable` (data {reason: \"auth_check_failed\", last_seq}) when that access check cannot be completed (fail-closed), after which the stream closes. After `revoked`, reconnecting is refused (401 or 404) until access is restored. On ANY disconnect (resync, unavailable, revoked, server shutdown, network error) the client must reconnect with from=<last received id>; the Last-Event-ID header is not honoured. The stream holds one of the server's live-stream slots (max_streams, separate from the request slots) while open; when every stream slot is taken the stream is refused at once with 503 too_many_streams."), ReadErrors),
     security(("bearer" = [])))]
 #[allow(dead_code)]
 fn stream() {}

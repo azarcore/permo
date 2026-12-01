@@ -134,6 +134,8 @@ function describe(e: EventBody, { name, area }: Namer): Line {
       return { text: sentence(who, copy.activity.activatedPacks, copy.activity.rulePacks, refused), actor };
     case "site_created":
       return { text: copy.activity.siteCreated, actor: null };
+    case "engine_upgraded":
+      return { text: copy.activity.engineUpgraded, actor: null };
     default:
       return { text: copy.activity.other, actor };
   }

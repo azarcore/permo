@@ -61,10 +61,14 @@ fn model_text() -> String {
 }
 
 fn site_created() -> EventBody {
+    site_created_by(ENGINE_VERSION)
+}
+
+fn site_created_by(engine: &str) -> EventBody {
     let model = SiteModel::from_toml_str("site_model.toml", &model_text()).unwrap();
     EventBody::SiteCreated {
         site: model.site.as_str().to_string(),
-        engine_version: ENGINE_VERSION.into(),
+        engine_version: engine.into(),
         site_model_toml: model_text(),
         vocabulary_toml: std::fs::read_to_string(VOCAB).unwrap(),
         packs: vec![pin()],
@@ -112,8 +116,13 @@ struct Log {
 
 impl Log {
     fn new() -> Log {
+        Log::on(ENGINE_VERSION)
+    }
+
+    /// A new site whose `SiteCreated` records `engine`.
+    fn on(engine: &str) -> Log {
         let resolver = resolver();
-        let created = site_created();
+        let created = site_created_by(engine);
         let state = match SiteState::create(&created, &resolver) {
             Ok(s) => s,
             Err(e) => panic!("create: {e:?}"),
@@ -881,28 +890,274 @@ fn sr_aud_007_out_of_range_year_rejected_without_event() {
 }
 
 #[test]
-fn replay_refuses_other_engine_version() {
-    let EventBody::SiteCreated { engine_version, .. } = site_created() else {
+fn engine_history_is_ordered_and_ends_with_current() {
+    assert_eq!(ENGINE_VERSION, "0.3.0");
+    assert_eq!(
+        ENGINE_HISTORY,
+        &[("0.2.0", Replay::Exact), ("0.3.0", Replay::Current)]
+    );
+    let (last, how) = ENGINE_HISTORY.last().unwrap();
+    assert_eq!((*last, *how), (ENGINE_VERSION, Replay::Current));
+    assert_eq!(
+        ENGINE_HISTORY
+            .iter()
+            .filter(|(_, r)| *r == Replay::Current)
+            .count(),
+        1
+    );
+    assert!(engine_known(MIN_ROLLING_VERSION));
+    assert_eq!(MIN_ROLLING_VERSION, "0.3.0");
+    for (v, _) in ENGINE_HISTORY {
+        assert!(engine_known(v));
+        assert_eq!(engine_order(v, v), Some(std::cmp::Ordering::Equal));
+    }
+    for pair in ENGINE_HISTORY.windows(2) {
+        assert_eq!(
+            engine_order(pair[0].0, pair[1].0),
+            Some(std::cmp::Ordering::Less)
+        );
+        assert_eq!(
+            engine_order(pair[1].0, pair[0].0),
+            Some(std::cmp::Ordering::Greater)
+        );
+    }
+    assert!(!engine_known("0.1.0"));
+    assert_eq!(engine_order("0.1.0", "0.3.0"), None);
+    assert_eq!(engine_order("0.3.0", "9.9.9"), None);
+}
+
+#[test]
+fn unknown_or_newer_engine_refused() {
+    // Unknown at the start of a log, and newer than the running engine.
+    for version in ["0.0.0-other", "0.1.0", "0.4.0", "9.9.9"] {
+        match SiteState::create(&site_created_by(version), &resolver()) {
+            Err(ReplayError::UnknownEngine { recorded }) => assert_eq!(recorded, version),
+            Err(e) => panic!("expected UnknownEngine, got {e}"),
+            Ok(_) => panic!("replayed with engine {version}"),
+        }
+        let log = [site_created_by(version)];
+        assert!(matches!(
+            replay(&log, &resolver()),
+            Err(ReplayError::UnknownEngine { .. })
+        ));
+    }
+    // An upgrade to a version this build does not know, or a made-up
+    // upgrade that goes backwards.
+    let mut log = Log::on("0.2.0");
+    let up = log.state.upgrade(at(7, 0)).unwrap();
+    for to in ["0.4.0", "0.1.0"] {
+        let mut bad = up.clone();
+        if let EventBody::EngineUpgraded { to: t, .. } = &mut bad {
+            *t = to.into();
+        }
+        let bodies = [log.bodies[0].clone(), bad];
+        assert!(
+            matches!(
+                replay(&bodies, &log.resolver),
+                Err(ReplayError::UnknownEngine { .. })
+            ),
+            "{to}"
+        );
+    }
+    // `to` known but not newer than `from`.
+    let mut bad = up.clone();
+    if let EventBody::EngineUpgraded { to, .. } = &mut bad {
+        *to = "0.2.0".into();
+    }
+    assert!(matches!(
+        replay(&[log.bodies[0].clone(), bad], &log.resolver),
+        Err(ReplayError::Inconsistent { seq: 2, .. })
+    ));
+    // `from` must be the site's effective engine.
+    let mut bad = up;
+    if let EventBody::EngineUpgraded { from, .. } = &mut bad {
+        *from = "0.3.0".into();
+    }
+    assert!(matches!(
+        replay(&[log.bodies[0].clone(), bad], &log.resolver),
+        Err(ReplayError::Inconsistent { seq: 2, .. })
+    ));
+}
+
+const GOLDEN: &str = include_str!("golden/zero_two_log.jsonl");
+
+fn golden_bodies() -> Vec<EventBody> {
+    GOLDEN.lines().map(|l| decode(l).unwrap()).collect()
+}
+
+#[test]
+fn zero_two_log_replays_exactly_under_zero_three() {
+    let bodies = golden_bodies();
+    assert_eq!(bodies.len(), 18);
+    let EventBody::SiteCreated { engine_version, .. } = &bodies[0] else {
         panic!("site_created");
     };
-    assert_eq!(engine_version, ENGINE_VERSION);
-    // The safety workflow changed command semantics (ruling S23).
-    assert_eq!(ENGINE_VERSION, "0.2.0");
-    // Logs written before it ("0.1.0") are refused explicitly.
-    for version in ["0.0.0-other", "0.1.0"] {
-        let mut other = site_created();
-        if let EventBody::SiteCreated { engine_version, .. } = &mut other {
-            *engine_version = version.into();
-        }
-        match SiteState::create(&other, &resolver()) {
-            Err(ReplayError::EngineVersion { recorded, running }) => {
-                assert_eq!(recorded, version);
-                assert_eq!(running, ENGINE_VERSION);
-            }
-            Err(e) => panic!("expected EngineVersion, got {e}"),
-            Ok(_) => panic!("replayed with another engine version"),
-        }
+    assert_eq!(engine_version, "0.2.0");
+    let state = replay(&bodies, &resolver()).unwrap();
+    assert_eq!(state.seq, 18);
+    assert_eq!(state.effective_engine(), "0.2.0");
+    assert!(state.needs_upgrade());
+    // A divergence inside the old segment is still caught (exact replay).
+    let mut tampered = bodies.clone();
+    if let Some(EventBody::Ticked { changed, .. }) = tampered.last_mut() {
+        changed.clear();
     }
+    assert!(matches!(
+        replay(&tampered, &resolver()),
+        Err(ReplayError::Divergence { .. })
+    ));
+}
+
+#[test]
+fn upgrade_event_rechecks_live_permits_and_replays() {
+    let mut log = Log::on("0.2.0");
+    log.grant(at(7, 0), "alice", "requester");
+    log.grant(at(7, 0), "bob", "area-authority");
+    log.grant(at(7, 0), "ivan", "issuer");
+    log.create(at(7, 5), "gas", "gas-line-work", plant_room());
+    log.transition(at(7, 10), "alice", "gas", Transition::Request);
+    log.transition(at(7, 20), "bob", "gas", Transition::Approve);
+    log.transition(at(8, 0), "ivan", "gas", Transition::Issue);
+    assert_eq!(log.state_of("gas"), "active");
+    assert_eq!(log.state.effective_engine(), "0.2.0");
+    assert!(log.state.needs_upgrade());
+
+    // Rejected upgrades change nothing.
+    let (seq, last_now) = (log.state.seq, log.state.last_now);
+    assert!(matches!(
+        log.state.upgrade(at(7, 59)),
+        Err(CommandRejected::TimeWentBackwards { .. })
+    ));
+    assert_eq!((log.state.seq, log.state.last_now), (seq, last_now));
+    assert!(log.state.needs_upgrade());
+
+    let body = log.state.upgrade(at(8, 5)).unwrap();
+    log.bodies.push(body.clone());
+    let EventBody::EngineUpgraded {
+        from,
+        to,
+        now,
+        rechecks,
+    } = &body
+    else {
+        panic!("{body:?}");
+    };
+    assert_eq!((from.as_str(), to.as_str()), ("0.2.0", ENGINE_VERSION));
+    assert_eq!(*now, at(8, 5));
+    assert_eq!(body.kind(), "engine_upgraded");
+    assert_eq!(body.now(), Some(at(8, 5)));
+    assert!(
+        rechecks.iter().any(|r| r.activity == "permit:gas"),
+        "{rechecks:?}"
+    );
+    assert_eq!(log.state.effective_engine(), ENGINE_VERSION);
+    assert!(!log.state.needs_upgrade());
+    assert_eq!(log.state.seq, seq + 1);
+    assert_eq!(log.state.last_now, Some(at(8, 5)));
+    assert_eq!(log.state_of("gas"), "active");
+
+    // The site carries on under the new engine, and the whole log (0.2.0
+    // segment, upgrade, 0.3.0 segment) replays exactly.
+    log.transition(
+        at(9, 0),
+        "ivan",
+        "gas",
+        Transition::Suspend {
+            reason: "test".into(),
+        },
+    );
+    assert_eq!(log.state_of("gas"), "suspended");
+    let replayed = replay(&log.bodies, &log.resolver).unwrap();
+    assert_eq!(replayed.seq, log.state.seq);
+    assert_eq!(replayed.effective_engine(), ENGINE_VERSION);
+    assert_eq!(replayed.last_now, log.state.last_now);
+    assert_eq!(
+        dto::state_name(
+            &replayed
+                .runtime
+                .permits
+                .get(&PermitId::new("gas"))
+                .unwrap()
+                .state
+        ),
+        "suspended"
+    );
+
+    // The recorded re-checks are part of the event: altering them diverges.
+    let mut tampered = log.bodies.clone();
+    let upgrade_at = tampered
+        .iter()
+        .position(|b| matches!(b, EventBody::EngineUpgraded { .. }))
+        .unwrap();
+    if let EventBody::EngineUpgraded { rechecks, .. } = &mut tampered[upgrade_at] {
+        rechecks.clear();
+    }
+    match replay(&tampered, &log.resolver) {
+        Err(ReplayError::Divergence { seq, .. }) => assert_eq!(seq, upgrade_at as i64 + 1),
+        other => panic!("expected Divergence, got {:?}", other.err()),
+    }
+    // Replaying the upgrade at a different time diverges too.
+    let mut tampered = log.bodies.clone();
+    if let EventBody::EngineUpgraded { now, .. } = &mut tampered[upgrade_at] {
+        *now = at(8, 6);
+    }
+    assert!(replay(&tampered, &log.resolver).is_err());
+}
+
+#[test]
+fn upgrade_when_current_is_rejected() {
+    let mut log = Log::new();
+    assert_eq!(log.state.effective_engine(), ENGINE_VERSION);
+    assert!(!log.state.needs_upgrade());
+    let (seq, last_now) = (log.state.seq, log.state.last_now);
+    assert!(matches!(
+        log.state.upgrade(at(8, 0)),
+        Err(CommandRejected::InvalidInput { .. })
+    ));
+    assert_eq!((log.state.seq, log.state.last_now), (seq, last_now));
+    // And after an upgrade there is nothing left to do either.
+    let mut old = Log::on("0.2.0");
+    old.state.upgrade(at(8, 0)).unwrap();
+    assert!(!old.state.needs_upgrade());
+    assert!(matches!(
+        old.state.upgrade(at(8, 1)),
+        Err(CommandRejected::InvalidInput { .. })
+    ));
+}
+
+#[test]
+fn encoding_of_existing_events_unchanged() {
+    // Golden bytes captured from a 0.2.0 log before the engine-upgrade
+    // machinery: decoding and re-encoding reproduces them exactly.
+    let lines: Vec<&str> = GOLDEN.lines().collect();
+    for line in &lines {
+        assert_eq!(&encode(&decode(line).unwrap()).unwrap(), line);
+    }
+    assert_eq!(
+        lines[1],
+        r#"{"kind":"role_granted","by":"root","actor":"alice","role":"requester","now":"2026-11-23T07:00:00Z","outcome":{"result":"ok"}}"#
+    );
+    assert_eq!(
+        lines[17],
+        r#"{"kind":"ticked","now":"2026-11-23T12:30:00Z","changed":["gas"],"outcome":{"result":"ok"},"rechecks":[{"activity":"permit:gas","decision":{"verdict":"green","controls":[],"reasons":[],"evaluated_at":"2026-11-23T12:30:00Z","packs":[{"id":"facility-maintenance","version":"0.2.0"}]}}]}"#
+    );
+    // Re-executing the 0.2.0 log under the running engine reproduces the
+    // same bytes.
+    let bodies = golden_bodies();
+    let replayed = replay(&bodies, &resolver()).unwrap();
+    assert_eq!(replayed.seq, lines.len() as i64);
+    // The new event is additive: its own encoding.
+    let t = at(8, 0);
+    let up = EventBody::EngineUpgraded {
+        from: "0.2.0".into(),
+        to: "0.3.0".into(),
+        now: t,
+        rechecks: vec![],
+    };
+    assert_eq!(
+        encode(&up).unwrap(),
+        r#"{"kind":"engine_upgraded","from":"0.2.0","to":"0.3.0","now":"2026-11-23T08:00:00Z","rechecks":[]}"#
+    );
 }
 
 #[test]

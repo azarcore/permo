@@ -171,6 +171,7 @@ export interface EventBodies {
     now: Timestamp;
     decision: Decision;
   };
+  engine_upgraded: { from: string; to: string; now: Timestamp; rechecks: Recheck[] };
 }
 
 export type EventKind = keyof EventBodies;
@@ -197,6 +198,7 @@ export const EVENT_KINDS: readonly EventKind[] = [
   "permit_overridden",
   "ticked",
   "check_recorded",
+  "engine_upgraded",
 ];
 
 /**
@@ -213,6 +215,8 @@ export function isEventOf<K extends EventKind>(
   if (d.kind !== kind) return false;
   if (kind === "site_created") return typeof d.site === "string";
   if (typeof d.now !== "string") return false;
+  // A system event with no outcome: it records the re-checks it made.
+  if (kind === "engine_upgraded") return Array.isArray(d.rechecks);
   if (kind === "check_recorded") return typeof d.decision === "object" && d.decision !== null;
   return typeof d.outcome === "object" && d.outcome !== null;
 }

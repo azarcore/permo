@@ -30,7 +30,7 @@ use crate::dto::{
 use crate::encode::{EncodeError, decode, encode};
 use crate::hash::content_hash;
 use crate::roles::RoleBook;
-use crate::{AREA_AUTHORITY, ENGINE_VERSION, SITE_ADMIN};
+use crate::{AREA_AUTHORITY, ENGINE_VERSION, Replay, SITE_ADMIN, engine_order, engine_replay};
 
 /// Supplies the source files of a pinned pack version.
 pub trait SourceResolver {
@@ -93,8 +93,14 @@ pub enum ReplayError {
     Zones(#[from] ZonesError),
     #[error("site_created names site {site:?} but the site model is for {model:?}")]
     SiteMismatch { site: String, model: String },
-    #[error("log written by engine {recorded}, this is engine {running}")]
-    EngineVersion { recorded: String, running: String },
+    /// The log names an engine version this binary does not know (older than
+    /// anything it replays, newer than itself, or made up).
+    #[error("log names engine {recorded}, which this build does not know")]
+    UnknownEngine { recorded: String },
+    /// An event is not consistent with the state it applies to, or the log
+    /// needs a replay mode this build does not have.
+    #[error("event {seq} is inconsistent: {reason}")]
+    Inconsistent { seq: i64, reason: String },
     #[error("site_created lists no admins")]
     NoAdmins,
     #[error(transparent)]
@@ -131,6 +137,8 @@ pub struct SiteState {
     pub last_now: Option<Timestamp>,
     /// Sequence number of the last event (`site_created` is 1).
     pub seq: i64,
+    /// Engine named by the latest `SiteCreated` or `EngineUpgraded`.
+    engine: String,
     vocabulary: Vocabulary,
 }
 
@@ -165,6 +173,22 @@ fn load_pinned(
         });
     }
     Ok(pack)
+}
+
+/// An engine that starts a segment (`SiteCreated` or `EngineUpgraded.to`,
+/// event `seq`) must be known; segments of the running engine and of exact
+/// older engines are re-executed, breaking ones cannot be replayed yet.
+fn check_segment_engine(engine: &str, seq: i64) -> Result<(), ReplayError> {
+    match engine_replay(engine) {
+        None => Err(ReplayError::UnknownEngine {
+            recorded: engine.to_string(),
+        }),
+        Some(Replay::Exact | Replay::Current) => Ok(()),
+        Some(Replay::Breaking) => Err(ReplayError::Inconsistent {
+            seq,
+            reason: "breaking segment not supported yet".into(),
+        }),
+    }
 }
 
 fn is_unavailable(e: &ReplayError) -> bool {
@@ -379,6 +403,12 @@ fn envelope_of(body: &EventBody, seq: i64) -> Result<CommandEnvelope, ReplayErro
     let sig = |s: &Option<SignatureDto>| s.as_ref().map(SignatureInput::from);
     let (actor, now, command) = match body {
         EventBody::SiteCreated { .. } => return Err(ReplayError::UnexpectedSiteCreated { seq }),
+        EventBody::EngineUpgraded { .. } => {
+            return Err(ReplayError::Inconsistent {
+                seq,
+                reason: "engine_upgraded is not a command".into(),
+            });
+        }
         EventBody::PacksActivated {
             by,
             packs,
@@ -560,12 +590,7 @@ impl SiteState {
         else {
             return Err(ReplayError::NotSiteCreated);
         };
-        if engine_version != ENGINE_VERSION {
-            return Err(ReplayError::EngineVersion {
-                recorded: engine_version.clone(),
-                running: ENGINE_VERSION.to_string(),
-            });
-        }
+        check_segment_engine(engine_version, 1)?;
         let model = SiteModel::from_toml_str("site_model.toml", site_model_toml)?;
         if model.site.as_str() != site {
             return Err(ReplayError::SiteMismatch {
@@ -595,8 +620,101 @@ impl SiteState {
             packs: packs.clone(),
             last_now: None,
             seq: 1,
+            engine: engine_version.clone(),
             vocabulary,
         })
+    }
+
+    /// The engine named by the latest `SiteCreated` or `EngineUpgraded`.
+    pub fn effective_engine(&self) -> &str {
+        &self.engine
+    }
+
+    /// Whether the effective engine is older than the running one.
+    pub fn needs_upgrade(&self) -> bool {
+        engine_order(&self.engine, ENGINE_VERSION) == Some(std::cmp::Ordering::Less)
+    }
+
+    /// Moves the site to the running engine: re-checks every live permit
+    /// under it (the site-wide re-check of pack activation and ticks, so a
+    /// permit the engine now refuses is suspended) and returns the
+    /// `EngineUpgraded` event to record. Advances `seq` and `last_now`.
+    /// Rejected, changing nothing, when the site is already on the running
+    /// engine, `now` is earlier than the last command time or outside the
+    /// recordable years, or the event cannot be recorded faithfully.
+    pub fn upgrade(&mut self, now: Timestamp) -> Result<EventBody, CommandRejected> {
+        if !self.needs_upgrade() {
+            return Err(invalid(format!(
+                "site is on engine {}; no upgrade to {ENGINE_VERSION} is needed",
+                self.engine
+            )));
+        }
+        let mut next = self.clone();
+        let body = next.upgrade_inner(now, ENGINE_VERSION)?;
+        ensure_recordable(&body)?;
+        *self = next;
+        Ok(body)
+    }
+
+    /// Re-checks every live permit and records the move to engine `to`.
+    fn upgrade_inner(&mut self, now: Timestamp, to: &str) -> Result<EventBody, CommandRejected> {
+        check_time("upgrade time", now)?;
+        if let Some(last) = self.last_now
+            && now < last
+        {
+            return Err(CommandRejected::TimeWentBackwards { last, now });
+        }
+        self.runtime.take_recheck_log();
+        self.runtime.recheck_all(now);
+        let rechecks = self.rechecks();
+        let from = std::mem::replace(&mut self.engine, to.to_string());
+        self.last_now = Some(now);
+        self.seq += 1;
+        Ok(EventBody::EngineUpgraded {
+            from,
+            to: to.to_string(),
+            now,
+            rechecks,
+        })
+    }
+
+    /// Replays a recorded `EngineUpgraded`: it must follow from the
+    /// effective engine to a newer one the running engine replays (itself or
+    /// an exact one), and re-executing the upgrade must reproduce it.
+    fn apply_upgrade(&mut self, body: &EventBody) -> Result<(), ReplayError> {
+        let seq = self.seq + 1;
+        let EventBody::EngineUpgraded { from, to, now, .. } = body else {
+            return Err(ReplayError::Inconsistent {
+                seq,
+                reason: "not an engine_upgraded event".into(),
+            });
+        };
+        let inconsistent = |reason: String| ReplayError::Inconsistent { seq, reason };
+        if *from != self.engine {
+            return Err(inconsistent(format!(
+                "upgrade from engine {from}, but the site is on engine {}",
+                self.engine
+            )));
+        }
+        check_segment_engine(to, seq)?;
+        if engine_order(from, to) != Some(std::cmp::Ordering::Less) {
+            return Err(inconsistent(format!(
+                "engine {to} is not newer than engine {from}"
+            )));
+        }
+        let produced = self
+            .upgrade_inner(*now, to)
+            .map_err(|source| ReplayError::Rejected { seq, source })?;
+        let expected = encode(body)?;
+        let produced = encode(&produced)?;
+        if expected != produced {
+            return Err(ReplayError::Divergence {
+                seq,
+                expected,
+                produced,
+            });
+        }
+        Ok(())
     }
 
     /// Executes one command. Rejections produce no event and change
@@ -689,6 +807,9 @@ impl SiteState {
         body: &EventBody,
         resolver: &dyn SourceResolver,
     ) -> Result<(), ReplayError> {
+        if matches!(body, EventBody::EngineUpgraded { .. }) {
+            return self.apply_upgrade(body);
+        }
         let seq = self.seq + 1;
         let env = envelope_of(body, seq)?;
         let produced = self
@@ -1069,7 +1190,11 @@ impl SiteState {
 }
 
 /// Rebuilds a site from its events: the first must be `SiteCreated`, every
-/// later one is re-executed and must reproduce its recorded outputs.
+/// later one is re-executed and must reproduce its recorded outputs. The log
+/// is split into segments at each `EngineUpgraded`; a segment of the running
+/// engine or of an exact older one is re-executed (the running engine
+/// decides for both), a segment of an unknown engine is refused
+/// (`UnknownEngine`) and a breaking one is not supported yet.
 pub fn replay(
     bodies: &[EventBody],
     resolver: &dyn SourceResolver,

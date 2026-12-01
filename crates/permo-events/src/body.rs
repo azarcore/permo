@@ -18,8 +18,9 @@ use crate::dto::{
 pub enum EventBody {
     SiteCreated {
         site: String,
-        /// [`crate::ENGINE_VERSION`] that wrote the log; replay requires the
-        /// same version (an upgrade needs a migration or re-baseline).
+        /// The engine version that produced the events after this one, up
+        /// to the next `EngineUpgraded`; a version outside
+        /// [`crate::ENGINE_HISTORY`] is refused on replay.
         engine_version: String,
         site_model_toml: String,
         vocabulary_toml: String,
@@ -123,6 +124,15 @@ pub enum EventBody {
         now: Timestamp,
         decision: DecisionDto,
     },
+    /// The site moved from engine `from` to the newer engine `to`. System
+    /// event (no actor, no signature) like `Ticked`: `rechecks` are the
+    /// re-check results of every live permit under the new engine.
+    EngineUpgraded {
+        from: String,
+        to: String,
+        now: Timestamp,
+        rechecks: Vec<RecheckDto>,
+    },
 }
 
 impl EventBody {
@@ -141,6 +151,7 @@ impl EventBody {
             EventBody::PermitOverridden { .. } => "permit_overridden",
             EventBody::Ticked { .. } => "ticked",
             EventBody::CheckRecorded { .. } => "check_recorded",
+            EventBody::EngineUpgraded { .. } => "engine_upgraded",
         }
     }
 
@@ -158,7 +169,8 @@ impl EventBody {
             | EventBody::ControlConfirmed { now, .. }
             | EventBody::PermitOverridden { now, .. }
             | EventBody::Ticked { now, .. }
-            | EventBody::CheckRecorded { now, .. } => Some(*now),
+            | EventBody::CheckRecorded { now, .. }
+            | EventBody::EngineUpgraded { now, .. } => Some(*now),
         }
     }
 }

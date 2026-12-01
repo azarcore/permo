@@ -125,6 +125,14 @@ impl SiteRuntime {
         Ok(self.recheck_everything(now))
     }
 
+    /// Re-checks every gated activity (every live permit) against the
+    /// current engine (the site-wide re-check of pack activation and ticks),
+    /// without changing the pack set or expiring anything. Results are also
+    /// appended to the re-check log.
+    pub fn recheck_all(&mut self, now: Timestamp) -> Vec<RecheckOutcome> {
+        self.recheck_everything(now)
+    }
+
     /// Drains the log of every re-check performed so far, in the order
     /// performed.
     pub fn take_recheck_log(&mut self) -> Vec<RecheckOutcome> {

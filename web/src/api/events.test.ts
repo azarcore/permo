@@ -17,4 +17,16 @@ describe("event guards", () => {
     expect(isEventOf("ticked", null)).toBe(false);
     expect(isEventOf("site_created", { kind: "site_created", site: "s1" })).toBe(true);
   });
+
+  it("recognises_engine_upgraded", () => {
+    const upgraded = {
+      kind: "engine_upgraded",
+      from: "0.2.0",
+      to: "0.3.0",
+      now: "2026-11-23T10:00:00Z",
+      rechecks: [],
+    };
+    expect(isEventOf("engine_upgraded", upgraded)).toBe(true);
+    expect(isEventOf("ticked", upgraded)).toBe(false);
+  });
 });

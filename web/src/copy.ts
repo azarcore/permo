@@ -694,6 +694,7 @@ export const copy = {
     /** An event this client has no words for. */
     other: "Something changed on this site.",
     siteCreated: "The site was set up.",
+    engineUpgraded: "The safety engine was updated and every active permit was re-checked.",
     /** "Ana Reyes approved P-1". */
     did: (who: string, verb: string, what: string) => `${who} ${verb} ${what}`,
     /** "Ana Reyes tried to approve P-1 — refused". */

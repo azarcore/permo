@@ -15,8 +15,9 @@ use crate::views::{
     ActivatePacksRequest, AreaView, CatalogView, CheckRequest, CloseAreaRequest,
     ConfirmControlRequest, ControlDefView, ControlView, CreatePermitRequest, CreateSiteRequest,
     EventView, GrantRoleRequest, MemberView, OverrideReportRow, OverrideRequest, OverrideRulesView,
-    OverrideView, PendingHandoverView, PermitTypeView, PermitView, SiteListItem, SiteModelView,
-    SiteView, SpaceVerdict, SpaceView, StatementView, TransitionRequest, VerifyView, WorkTypeView,
+    OverrideView, PendingHandoverView, PermitTypeView, PermitView, SegmentModeView, SegmentView,
+    SiteListItem, SiteModelView, SiteView, SpaceVerdict, SpaceView, StatementView,
+    TransitionRequest, VerifyView, WorkTypeView,
 };
 
 /// A rule pack pin (`permo_events::PackPin`).
@@ -279,7 +280,7 @@ impl Modify for BearerAuth {
         crate::routes::TokenRequest, crate::views::SigningTicketRequest, CreateSiteRequest, CreatePermitRequest,
         TransitionRequest, ConfirmControlRequest, CloseAreaRequest, GrantRoleRequest,
         ActivatePacksRequest, CheckRequest, PermitView, SiteView, SiteListItem,
-        EventView, SpaceVerdict, VerifyView, OverrideRequest, OverrideView, PendingHandoverView,
+        EventView, SpaceVerdict, VerifyView, SegmentView, SegmentModeView, OverrideRequest, OverrideView, PendingHandoverView,
         OverrideReportRow, StatementView, SiteModelView, SpaceView, AreaView, MemberView,
         CatalogView, WorkTypeView, PermitTypeView, ControlDefView, OverrideRulesView,
     )),
@@ -422,7 +423,7 @@ fn events() {}
 #[allow(dead_code)]
 fn stream() {}
 
-#[utoipa::path(get, path = "/api/sites/{site}/verify", tag = "audit", summary = "Verify the hash chain of the log",
+#[utoipa::path(get, path = "/api/sites/{site}/verify", tag = "audit", summary = "Verify the hash chain of the log and list its engine segments",
     params(("site" = String, Path, description = "Site id")),
     responses((status = 200, body = VerifyView), (status = 409, description = "chain_broken; the body also carries the offending seq", body = ChainBrokenBody), AdminReadErrors),
     security(("bearer" = [])))]

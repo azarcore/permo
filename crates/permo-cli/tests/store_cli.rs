@@ -60,7 +60,9 @@ async fn publish_create_verify_replay_flow(pool: PgPool) {
         "{published}"
     );
 
-    let verified = store_cmd::events_verify(&store, "demo").await.unwrap();
+    let verified = store_cmd::events_verify(&store, "demo", false)
+        .await
+        .unwrap();
     assert!(verified.starts_with("ok: 1 events, head 1 "), "{verified}");
     let replayed = store_cmd::events_replay(&store, clock(), "demo")
         .await
@@ -120,7 +122,9 @@ async fn verify_reports_tamper(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    let err = store_cmd::events_verify(&store, "demo").await.unwrap_err();
+    let err = store_cmd::events_verify(&store, "demo", false)
+        .await
+        .unwrap_err();
     assert!(err.to_string().contains("HashMismatch"), "{err}");
     let err = store_cmd::events_replay(&store, clock(), "demo")
         .await
@@ -269,7 +273,9 @@ async fn events_replay_of_an_old_site_never_writes(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(replayed, "ok: 1 events replayed, 0 permits");
-    let verified = store_cmd::events_verify(&store, "demo").await.unwrap();
+    let verified = store_cmd::events_verify(&store, "demo", false)
+        .await
+        .unwrap();
     assert!(verified.starts_with("ok: 1 events, head 1 "), "{verified}");
     assert_eq!(
         store_cmd::events_show(&store, "demo", None)
@@ -279,4 +285,76 @@ async fn events_replay_of_an_old_site_never_writes(pool: PgPool) {
             .count(),
         1
     );
+}
+
+/// `events verify` prints the chain result, then one line per segment: the
+/// 0.2.0 golden log upgraded to 0.3.0 has two exact segments, both
+/// re-executed. Verification writes nothing.
+#[sqlx::test]
+async fn verify_reports_segments(pool: PgPool) {
+    use permo_core::SiteId;
+    use permo_events::{EventBody, decode};
+    use permo_store::NewEvent;
+
+    let store = Store::from_pool(pool);
+    store_cmd::db_migrate(&store).await.unwrap();
+    store
+        .publish_pack(
+            &permo_pack::read_pack_sources(Path::new(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../permo-events/tests/golden/facility-maintenance"
+            )))
+            .unwrap(),
+            clock().now(),
+        )
+        .await
+        .unwrap();
+    let bodies: Vec<EventBody> =
+        include_str!("../../permo-events/tests/golden/zero_two_upgraded_log.jsonl")
+            .lines()
+            .map(|l| decode(l).unwrap())
+            .collect();
+    let recorded_at = store.db_now().await.unwrap();
+    let mut events = bodies
+        .iter()
+        .cloned()
+        .map(|body| NewEvent { body, recorded_at });
+    let site = SiteId::new("demo");
+    store
+        .create_site(&site, events.next().unwrap())
+        .await
+        .unwrap();
+    let rest: Vec<NewEvent> = events.collect();
+    store.append(&site, 1, &rest).await.unwrap();
+
+    let out = store_cmd::events_verify(&store, "demo", false)
+        .await
+        .unwrap();
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(
+        lines[0].starts_with(&format!(
+            "ok: {} events, head {} ",
+            bodies.len(),
+            bodies.len()
+        )),
+        "{out}"
+    );
+    assert_eq!(
+        &lines[1..],
+        [
+            "segment engine 0.2.0 seq 1..9: re-executed",
+            &format!("segment engine 0.3.0 seq 10..{}: re-executed", bodies.len()),
+        ],
+        "{out}"
+    );
+    // --recheck on exact segments: nothing decides differently.
+    let rechecked = store_cmd::events_verify(&store, "demo", true)
+        .await
+        .unwrap();
+    assert!(rechecked.starts_with(&out), "{rechecked}");
+    assert!(
+        rechecked.contains("no older event decides differently"),
+        "{rechecked}"
+    );
+    assert_eq!(store.read_events(&site).await.unwrap().len(), bodies.len());
 }

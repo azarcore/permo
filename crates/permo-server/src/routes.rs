@@ -1406,8 +1406,10 @@ async fn verify(
     if !snapshot.state.roles.has(&principal.actor, SITE_ADMIN) {
         return Err(ApiError::Forbidden);
     }
-    let report = state.store.verify_chain(&site).await?;
-    Ok(Json(VerifyView::from(report)))
+    let (report, bodies) = state.store.verify_chain_bodies(&site).await?;
+    let plan = permo_events::replay_plan(&bodies)
+        .map_err(|e| ApiError::Internal(format!("verify: {e}")))?;
+    Ok(Json(VerifyView::new(report, plan)))
 }
 
 /// `GET /verdict-map`: the advisory decision for every space of the site

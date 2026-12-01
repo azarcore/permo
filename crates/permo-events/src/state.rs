@@ -1001,6 +1001,23 @@ impl SiteState {
         Ok(())
     }
 
+    /// What this build would produce for the command recorded in `body`
+    /// (the next event), without advancing the state. Used by `recheck`.
+    fn reexecute(
+        &self,
+        body: &EventBody,
+        resolver: &dyn SourceResolver,
+    ) -> Result<EventBody, ReplayError> {
+        let seq = self.seq + 1;
+        let env = envelope_of(body, seq)?;
+        self.clone()
+            .execute_inner(env, resolver, true)
+            .map_err(|r| match r {
+                Refusal::Rejected(source) => ReplayError::Rejected { seq, source },
+                Refusal::Unavailable(u) => u.error,
+            })
+    }
+
     /// Applies event `seq` from its recorded `effects` alone, as for a
     /// segment of a breaking older engine: no decision logic, lifecycle
     /// rule or re-check runs. Pinned packs of an activation are resolved
@@ -1607,6 +1624,168 @@ pub fn replay(
         state.apply(body, resolver)?;
     }
     Ok(state)
+}
+
+/// One recorded event the running engine would produce differently.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChangedEvent {
+    pub seq: i64,
+    pub kind: String,
+    /// `path: recorded -> now`, one line per differing field (at most
+    /// [`MAX_DIFFS`]; the last line counts the rest).
+    pub diffs: Vec<String>,
+}
+
+/// What [`recheck`] found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecheckReport {
+    /// Events of older segments whose re-executed output differs.
+    pub changed: Vec<ChangedEvent>,
+    /// Stretches of the chain-only prefix that could not be re-executed.
+    pub notes: Vec<String>,
+}
+
+/// Longest list of differing fields kept per event.
+pub const MAX_DIFFS: usize = 6;
+
+fn short(v: &serde_json::Value) -> String {
+    let s = v.to_string();
+    if s.chars().count() > 60 {
+        let cut: String = s.chars().take(57).collect();
+        format!("{cut}...")
+    } else {
+        s
+    }
+}
+
+fn diff_json(path: &str, a: &serde_json::Value, b: &serde_json::Value, out: &mut Vec<String>) {
+    use serde_json::Value;
+    if a == b {
+        return;
+    }
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            let mut keys: Vec<&String> = x.keys().chain(y.keys()).collect();
+            keys.sort();
+            keys.dedup();
+            for k in keys {
+                let p = if path.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{path}.{k}")
+                };
+                diff_json(
+                    &p,
+                    x.get(k).unwrap_or(&Value::Null),
+                    y.get(k).unwrap_or(&Value::Null),
+                    out,
+                );
+            }
+        }
+        (Value::Array(x), Value::Array(y)) if x.len() == y.len() => {
+            for (i, (xa, ya)) in x.iter().zip(y).enumerate() {
+                diff_json(&format!("{path}[{i}]"), xa, ya, out);
+            }
+        }
+        _ => out.push(format!("{path}: {} -> {}", short(a), short(b))),
+    }
+}
+
+/// Field-level differences between a recorded and a re-produced body.
+fn body_diffs(recorded: &EventBody, produced: &EventBody) -> Vec<String> {
+    let (Ok(a), Ok(b)) = (
+        serde_json::to_value(recorded),
+        serde_json::to_value(produced),
+    ) else {
+        return vec!["event does not serialize".into()];
+    };
+    let mut out = Vec::new();
+    diff_json("", &a, &b, &mut out);
+    if out.len() > MAX_DIFFS {
+        let more = out.len() - MAX_DIFFS;
+        out.truncate(MAX_DIFFS);
+        out.push(format!("... and {more} more fields"));
+    }
+    out
+}
+
+/// Re-executes the events of every segment recorded by an engine other than
+/// the running one and reports each whose output differs (`verify
+/// --recheck`, spec §4.5). Informational: a difference is never an error.
+///
+/// The walk follows the recorded log (a breaking segment is advanced from
+/// its `effects`, an upgrade into one from its checkpoint) and re-executes
+/// each event of a breaking segment on a copy of the state at that point, so
+/// one changed decision does not cascade into the next. Exact segments
+/// already re-execute on every open and cannot differ. An error is returned
+/// only for what `replay` would also refuse (the plan's own range). Before
+/// the plan's start, an event that cannot be advanced (no `effects`) is a
+/// note, and the walk resumes from the plan's starting checkpoint.
+pub fn recheck(
+    bodies: &[EventBody],
+    resolver: &dyn SourceResolver,
+) -> Result<RecheckReport, ReplayError> {
+    let plan = replay_plan(bodies)?;
+    let (first, _) = bodies.split_first().ok_or(ReplayError::NotSiteCreated)?;
+    let start_seq = plan.start_seq;
+    let mut report = RecheckReport::default();
+    let mut state = SiteState::create(first, resolver)?;
+    // Set while the walk is skipping to the plan's start after a note.
+    let mut skipping = false;
+    for (i, body) in bodies.iter().enumerate().skip(1) {
+        let seq = i as i64 + 1;
+        if skipping {
+            if seq < start_seq {
+                continue;
+            }
+            skipping = false;
+            state = SiteState::from_checkpoint(first, body, seq, resolver)?;
+            continue;
+        }
+        let in_plan = seq >= start_seq;
+        let step = recheck_step(&mut state, body, seq, first, resolver, &mut report);
+        if let Err(e) = step {
+            if in_plan {
+                return Err(e);
+            }
+            report.notes.push(format!(
+                "seq {seq}: cannot re-execute the prefix from here ({e})"
+            ));
+            skipping = true;
+        }
+    }
+    Ok(report)
+}
+
+fn recheck_step(
+    state: &mut SiteState,
+    body: &EventBody,
+    seq: i64,
+    created: &EventBody,
+    resolver: &dyn SourceResolver,
+    report: &mut RecheckReport,
+) -> Result<(), ReplayError> {
+    if let EventBody::EngineUpgraded { to, .. } = body {
+        if check_segment_engine(to)? == Replay::Breaking {
+            *state = SiteState::from_checkpoint(created, body, seq, resolver)?;
+            return Ok(());
+        }
+        return state.apply(body, resolver);
+    }
+    if engine_replay(&state.engine) == Some(Replay::Breaking) {
+        let diffs = match state.reexecute(body, resolver) {
+            Ok(produced) => body_diffs(body, &produced),
+            Err(e) => vec![format!("re-execution refused: {e}")],
+        };
+        if !diffs.is_empty() {
+            report.changed.push(ChangedEvent {
+                seq,
+                kind: body.kind().to_string(),
+                diffs,
+            });
+        }
+    }
+    state.apply(body, resolver)
 }
 
 #[cfg(test)]

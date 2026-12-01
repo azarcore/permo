@@ -58,6 +58,27 @@ impl Store {
         tx.rollback().await?;
         report
     }
+
+    /// [`Store::verify_chain`], also returning the decoded bodies of the
+    /// verified events (from the same snapshot), for replay planning and
+    /// re-execution by a caller that must not write.
+    pub async fn verify_chain_bodies(
+        &self,
+        site: &SiteId,
+    ) -> Result<(VerifyReport, Vec<EventBody>), ChainError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *tx)
+            .await?;
+        let verified = verify_events_in(&mut tx, site).await;
+        tx.rollback().await?;
+        let (report, events) = verified?;
+        let bodies = events
+            .iter()
+            .map(|e| verify_content(site, e))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((report, bodies))
+    }
 }
 
 /// Verifies `site`'s chain through `tx`: seq contiguous from 1, `prev_hash`
@@ -71,6 +92,14 @@ pub async fn verify_chain_in(
     tx: &mut Transaction<'_, Postgres>,
     site: &SiteId,
 ) -> Result<VerifyReport, ChainError> {
+    verify_events_in(tx, site).await.map(|(report, _)| report)
+}
+
+/// [`verify_chain_in`], also returning the verified events.
+async fn verify_events_in(
+    tx: &mut Transaction<'_, Postgres>,
+    site: &SiteId,
+) -> Result<(VerifyReport, Vec<StoredEvent>), ChainError> {
     let events = fetch_events(&mut **tx, site).await?;
     let Some(last) = events.last() else {
         return Err(ChainError::Empty);
@@ -92,11 +121,12 @@ pub async fn verify_chain_in(
     for e in &events {
         verify_content(site, e)?;
     }
-    Ok(VerifyReport {
+    let report = VerifyReport {
         events: events.len(),
         head_seq,
         head_hash,
-    })
+    };
+    Ok((report, events))
 }
 
 /// One link of the chain: `e.seq` is `expected_seq` (`Gap`), `e.prev_hash`

@@ -514,7 +514,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Verify the hash chain of the log */
+        /** Verify the hash chain of the log and list its engine segments */
         get: operations["verify"];
         put?: never;
         post?: never;
@@ -841,6 +841,27 @@ export interface components {
             /** Format: int64 */
             seq: number;
         };
+        /**
+         * @description How a segment is checked on open: `re_executed` (run again and compared),
+         *     `applied_as_recorded` (a breaking older engine: rebuilt from each event's
+         *     recorded effects) or `chain_only` (before the starting checkpoint: the
+         *     hash chain alone).
+         * @enum {string}
+         */
+        SegmentModeView: "re_executed" | "applied_as_recorded" | "chain_only";
+        /**
+         * @description One engine segment of the log (from a `site_created` or `engine_upgraded`
+         *     event to the next).
+         */
+        SegmentView: {
+            /** @description The engine version that recorded the segment. */
+            engine: string;
+            /** Format: int64 */
+            first_seq: number;
+            /** Format: int64 */
+            last_seq: number;
+            mode: components["schemas"]["SegmentModeView"];
+        };
         /** @description `POST /api/sites`. */
         SeqResponse: {
             /** Format: int64 */
@@ -939,12 +960,16 @@ export interface components {
             /** @description A permit transition; JSON object discriminated by its `name` field. */
             transition: Record<string, never>;
         };
-        /** @description `GET /verify`. */
+        /**
+         * @description `GET /verify`: the chain result and how each engine segment of the log is
+         *     checked when the site is opened.
+         */
         VerifyView: {
             events: number;
             head_hash: string;
             /** Format: int64 */
             head_seq: number;
+            segments: components["schemas"]["SegmentView"][];
         };
         /** @description `GET /api/whoami`. */
         WhoamiResponse: {

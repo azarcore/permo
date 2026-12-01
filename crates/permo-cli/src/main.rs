@@ -130,10 +130,17 @@ enum SiteCommand {
 
 #[derive(Subcommand)]
 enum EventsCommand {
-    /// Verifies a site's hash chain.
+    /// Verifies a site's hash chain and replays it as an open would,
+    /// printing one line per engine segment (how it was checked).
     Verify {
         #[arg(long)]
         site: String,
+        /// Also re-executes every older engine segment under the running
+        /// engine and prints each event it would decide differently
+        /// (informational: the exit code only reflects the chain and the
+        /// segments an open re-executes).
+        #[arg(long)]
+        recheck: bool,
     },
     /// Verifies and replays a site's events.
     Replay {
@@ -304,8 +311,8 @@ fn run_store(cli: Cli) -> Result<Done> {
                 .await
             }
             Command::Events {
-                command: EventsCommand::Verify { site },
-            } => store_cmd::events_verify(&store, &site).await,
+                command: EventsCommand::Verify { site, recheck },
+            } => store_cmd::events_verify(&store, &site, recheck).await,
             Command::Events {
                 command: EventsCommand::Replay { site },
             } => store_cmd::events_replay(&store, clock, &site).await,

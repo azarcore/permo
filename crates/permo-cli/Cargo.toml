@@ -22,6 +22,13 @@ expect_used = "warn"
 panic = "warn"
 indexing_slicing = "warn"
 
+[features]
+# **Test-only**: builds the CLI (and everything under it) on the test engine
+# variant "0.3.1-test" (`permo-events/test-engine-variant`) for
+# `tests/variant.rs`. Never enabled by a dependency (it would switch every
+# workspace test to the variant); only `scripts/check.sh` enables it.
+engine-variant-tests = ["permo-events/test-engine-variant"]
+
 [dependencies]
 permo-core = { path = "../permo-core" }
 permo-spatial = { path = "../permo-spatial" }

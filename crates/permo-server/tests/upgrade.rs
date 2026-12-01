@@ -563,6 +563,28 @@ async fn engine_upgraded_is_summarised_never_sent_with_its_checkpoint(
     a.stop().await;
 }
 
+/// `/verify` lists the log's segments: the 0.2.0 segment and the 0.3.0 one
+/// after the upgrade, both re-executed (exact engines), in the documented
+/// JSON shape.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn verify_route_lists_segments(_pool: PgPoolOptions, opts: PgConnectOptions) {
+    let w = World::new(&opts, NAMES).await;
+    seed_minimal(&w).await;
+    let a = try_start(&config(&opts), &w.client.http).await.unwrap();
+    wait_for_upgrade(&w.store).await;
+    let (status, report) = w.client.get(&a, "root", "/api/sites/demo/verify").await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["events"], 2);
+    assert_eq!(
+        report["segments"],
+        json!([
+            {"engine": "0.2.0", "first_seq": 1, "last_seq": 1, "mode": "re_executed"},
+            {"engine": ENGINE_VERSION, "first_seq": 2, "last_seq": 2, "mode": "re_executed"},
+        ])
+    );
+    a.stop().await;
+}
+
 /// A registry on `store` whose actors panic on a `GrantRole` command.
 fn registry_with_panic_hook(store: &Store) -> SiteRegistry {
     let hook: permo_server::Hook = Arc::new(|command| {

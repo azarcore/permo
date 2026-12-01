@@ -27,6 +27,10 @@ cargo test -p permo-events --features test-engine-variant
 # its dedicated test file, never the default workspace tests.
 cargo clippy -p permo-server --features engine-variant-tests --test variant -- -D warnings
 cargo test -p permo-server --features engine-variant-tests --test variant
+# The CLI built on that variant (verify of segments, --recheck): its dedicated
+# test file only.
+cargo clippy -p permo-cli --features engine-variant-tests --test variant -- -D warnings
+cargo test -p permo-cli --features engine-variant-tests --test variant
 if command -v cargo-deny >/dev/null 2>&1; then
   cargo deny check
 else

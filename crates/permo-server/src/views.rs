@@ -11,7 +11,9 @@ use permo_core::{
     Timestamp,
 };
 use permo_events::dto::state_name;
-use permo_events::{Command, DecisionDto, EventBody, PackPin, TransitionDto, WindowDto};
+use permo_events::{
+    Command, DecisionDto, EventBody, PackPin, ReplayPlan, SegmentMode, TransitionDto, WindowDto,
+};
 use permo_mod_permits::{
     Override, OverrideOrigin, PendingHandover, Permit, PermitState, Transition,
 };
@@ -759,20 +761,59 @@ impl VerdictMapQuery {
     }
 }
 
-/// `GET /verify`.
+/// `GET /verify`: the chain result and how each engine segment of the log is
+/// checked when the site is opened.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct VerifyView {
     pub events: usize,
     pub head_seq: i64,
     pub head_hash: String,
+    pub segments: Vec<SegmentView>,
 }
 
-impl From<VerifyReport> for VerifyView {
-    fn from(r: VerifyReport) -> VerifyView {
+/// One engine segment of the log (from a `site_created` or `engine_upgraded`
+/// event to the next).
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SegmentView {
+    /// The engine version that recorded the segment.
+    pub engine: String,
+    pub first_seq: i64,
+    pub last_seq: i64,
+    pub mode: SegmentModeView,
+}
+
+/// How a segment is checked on open: `re_executed` (run again and compared),
+/// `applied_as_recorded` (a breaking older engine: rebuilt from each event's
+/// recorded effects) or `chain_only` (before the starting checkpoint: the
+/// hash chain alone).
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SegmentModeView {
+    ReExecuted,
+    AppliedAsRecorded,
+    ChainOnly,
+}
+
+impl VerifyView {
+    pub fn new(r: VerifyReport, plan: ReplayPlan) -> VerifyView {
         VerifyView {
             events: r.events,
             head_seq: r.head_seq,
             head_hash: r.head_hash,
+            segments: plan
+                .segments
+                .into_iter()
+                .map(|s| SegmentView {
+                    engine: s.engine,
+                    first_seq: s.first_seq,
+                    last_seq: s.last_seq,
+                    mode: match s.mode {
+                        SegmentMode::Reexecuted => SegmentModeView::ReExecuted,
+                        SegmentMode::Recorded => SegmentModeView::AppliedAsRecorded,
+                        SegmentMode::ChainOnly => SegmentModeView::ChainOnly,
+                    },
+                })
+                .collect(),
         }
     }
 }

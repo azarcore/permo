@@ -9,6 +9,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, anyhow};
 use chrono::SecondsFormat;
 use permo_core::{ActorId, Clock, SiteId};
+use permo_events::{ENGINE_VERSION, SegmentMode, recheck as recheck_log, replay, replay_plan};
 use permo_pack::read_pack_sources;
 use permo_service::SiteService;
 use permo_store::{Store, TokenId};
@@ -84,17 +85,72 @@ pub async fn site_create(
     Ok(format!("created {site} with {n} packs"))
 }
 
-/// Verifies the hash chain; failure carries the `ChainError` (with its
-/// variant name).
-pub async fn events_verify(store: &Store, site: &str) -> Result<String> {
-    let report = store
-        .verify_chain(&SiteId::new(site))
+/// Verifies the hash chain and replays the log as an open would (read-only),
+/// then prints one line per engine segment: how it was checked
+/// (`re-executed`, `applied as recorded`, or `chain only` before the
+/// starting checkpoint). With `recheck`, every segment of an older engine is
+/// also re-executed under the running engine and each event it would decide
+/// differently is listed (informational). Failure carries the error with its
+/// variant name; only the chain or a segment an open re-executes fails.
+pub async fn events_verify(store: &Store, site: &str, recheck: bool) -> Result<String> {
+    let (report, bodies) = store
+        .verify_chain_bodies(&SiteId::new(site))
         .await
         .map_err(|e| anyhow!("chain verification failed: {e} ({e:?})"))?;
-    Ok(format!(
+    let plan = replay_plan(&bodies).map_err(|e| anyhow!("replay failed: {e} ({e:?})"))?;
+    let resolver = store.resolver_for(&bodies).await?;
+    replay(&bodies, &resolver).map_err(|e| anyhow!("replay failed: {e} ({e:?})"))?;
+    let mut out = format!(
         "ok: {} events, head {} {}",
         report.events, report.head_seq, report.head_hash
-    ))
+    );
+    if plan.start_seq > 1 {
+        writeln!(out)?;
+        write!(out, "prefix to seq {}: chain only", plan.start_seq - 1)?;
+    }
+    for segment in &plan.segments {
+        let mode = match segment.mode {
+            SegmentMode::Reexecuted => "re-executed",
+            SegmentMode::Recorded => "applied as recorded",
+            SegmentMode::ChainOnly => "chain only",
+        };
+        writeln!(out)?;
+        write!(
+            out,
+            "segment engine {} seq {}..{}: {mode}",
+            segment.engine, segment.first_seq, segment.last_seq
+        )?;
+    }
+    if recheck {
+        let rechecked =
+            recheck_log(&bodies, &resolver).map_err(|e| anyhow!("recheck failed: {e} ({e:?})"))?;
+        for note in &rechecked.notes {
+            writeln!(out)?;
+            write!(out, "recheck note: {note}")?;
+        }
+        writeln!(out)?;
+        if rechecked.changed.is_empty() {
+            write!(
+                out,
+                "recheck under engine {ENGINE_VERSION}: no older event decides differently"
+            )?;
+        } else {
+            write!(
+                out,
+                "recheck under engine {ENGINE_VERSION}: {} older event(s) would decide differently",
+                rechecked.changed.len()
+            )?;
+            for e in &rechecked.changed {
+                writeln!(out)?;
+                write!(out, "  seq {} {}", e.seq, e.kind)?;
+                for d in &e.diffs {
+                    writeln!(out)?;
+                    write!(out, "    {d}")?;
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Verifies then replays the site; failure carries the error with its

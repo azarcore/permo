@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::dto::{
     DecisionDto, OutcomeDto, PackPin, RecheckDto, SignatureDto, TransitionDto, WindowDto,
 };
-use crate::effects::Effects;
+use crate::effects::{Effects, Snapshot};
 
 /// `signature` (on `PacksActivated`, `PermitTransitioned`,
 /// `ControlConfirmed` and `PermitOverridden`) is the signature presented with the command, recorded
@@ -173,6 +173,9 @@ pub enum EventBody {
         to: String,
         now: Timestamp,
         rechecks: Vec<RecheckDto>,
+        /// The whole site state after the upgrade (spec §9); recomputed and
+        /// compared whenever the upgrade is re-executed.
+        checkpoint: Snapshot,
     },
 }
 

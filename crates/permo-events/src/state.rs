@@ -27,7 +27,7 @@ use crate::dto::{
     DecisionDto, OutcomeDto, PackPin, RecheckDto, SignatureDto, TransitionDto, WindowDto,
     error_name, state_name,
 };
-use crate::effects::{self, Before};
+use crate::effects::{self, Before, Snapshot};
 use crate::encode::{EncodeError, decode, encode};
 use crate::hash::content_hash;
 use crate::roles::RoleBook;
@@ -585,17 +585,44 @@ impl SiteState {
         resolver: &dyn SourceResolver,
     ) -> Result<SiteState, ReplayError> {
         let EventBody::SiteCreated {
-            site,
             engine_version,
-            site_model_toml,
-            vocabulary_toml,
             packs,
             admins,
+            ..
         } = body
         else {
             return Err(ReplayError::NotSiteCreated);
         };
         check_segment_engine(engine_version)?;
+        let mut state = SiteState::base(body, packs, resolver, 1, engine_version)?;
+        for admin in admins {
+            state
+                .roles
+                .grant(ActorId::new(admin.clone()), RoleId::new(SITE_ADMIN));
+        }
+        Ok(state)
+    }
+
+    /// The state described by `SiteCreated` (`body`) with pack set `pins`
+    /// (resolved as event `seq`), engine `engine`, no roles and nothing on
+    /// site.
+    fn base(
+        body: &EventBody,
+        pins: &[PackPin],
+        resolver: &dyn SourceResolver,
+        seq: i64,
+        engine: &str,
+    ) -> Result<SiteState, ReplayError> {
+        let EventBody::SiteCreated {
+            site,
+            site_model_toml,
+            vocabulary_toml,
+            admins,
+            ..
+        } = body
+        else {
+            return Err(ReplayError::NotSiteCreated);
+        };
         let model = SiteModel::from_toml_str("site_model.toml", site_model_toml)?;
         if model.site.as_str() != site {
             return Err(ReplayError::SiteMismatch {
@@ -607,27 +634,61 @@ impl SiteState {
             return Err(ReplayError::NoAdmins);
         }
         let vocabulary = load_vocabulary_from_str("vocabulary.toml", vocabulary_toml)?;
-        let loaded = packs
+        let loaded = pins
             .iter()
-            .map(|pin| load_pinned(pin, resolver, 1))
+            .map(|pin| load_pinned(pin, resolver, seq))
             .collect::<Result<Vec<_>, _>>()?;
         let set = pack_set(loaded, &vocabulary)?;
         let mut runtime = SiteRuntime::new(model, set)?;
         runtime.take_recheck_log();
-        let mut roles = RoleBook::default();
-        for admin in admins {
-            roles.grant(ActorId::new(admin.clone()), RoleId::new(SITE_ADMIN));
-        }
         Ok(SiteState {
             site: SiteId::new(site.clone()),
             runtime,
-            roles,
-            packs: packs.clone(),
+            roles: RoleBook::default(),
+            packs: pins.to_vec(),
             last_now: None,
             seq: 1,
-            engine: engine_version.clone(),
+            engine: engine.to_string(),
             vocabulary,
         })
+    }
+
+    /// Loads the checkpoint of the `EngineUpgraded` event `upgrade` (event
+    /// `seq`) of the site created by `created`. The checkpoint must be well
+    /// formed (see [`crate::effects`]), its pins must resolve and hash-check,
+    /// and its `seq`, `last_now` and engine must be the event's.
+    pub fn from_checkpoint(
+        created: &EventBody,
+        upgrade: &EventBody,
+        seq: i64,
+        resolver: &dyn SourceResolver,
+    ) -> Result<SiteState, ReplayError> {
+        let inconsistent = |reason: String| ReplayError::Inconsistent { seq, reason };
+        let EventBody::EngineUpgraded {
+            to,
+            now,
+            checkpoint,
+            ..
+        } = upgrade
+        else {
+            return Err(inconsistent("not an engine_upgraded event".into()));
+        };
+        if checkpoint.seq != seq || checkpoint.last_now != Some(*now) || checkpoint.engine != *to {
+            return Err(inconsistent(
+                "checkpoint seq, time or engine differ from its event".into(),
+            ));
+        }
+        check_segment_engine(to)?;
+        let mut state = SiteState::base(created, &checkpoint.packs, resolver, seq, to)?;
+        effects::fill_checkpoint(&mut state, checkpoint).map_err(inconsistent)?;
+        state.seq = seq;
+        state.last_now = Some(*now);
+        Ok(state)
+    }
+
+    /// The checkpoint of the current state (what `EngineUpgraded` records).
+    pub fn checkpoint(&self) -> Snapshot {
+        effects::snapshot(self)
     }
 
     /// The engine named by the latest `SiteCreated` or `EngineUpgraded`.
@@ -662,6 +723,23 @@ impl SiteState {
         Ok(body)
     }
 
+    /// **Test-only** (feature `test-engine-variant`): records an upgrade to
+    /// the known engine `to`, newer than the effective one and not breaking
+    /// (an exact hop, as a release between two others would have recorded
+    /// it). Like [`SiteState::upgrade`] otherwise.
+    #[cfg(feature = "test-engine-variant")]
+    pub fn upgrade_to(&mut self, now: Timestamp, to: &str) -> Result<EventBody, CommandRejected> {
+        let newer = engine_order(&self.engine, to) == Some(std::cmp::Ordering::Less);
+        if !newer || !matches!(engine_replay(to), Some(Replay::Exact | Replay::Current)) {
+            return Err(invalid(format!("no upgrade from {} to {to}", self.engine)));
+        }
+        let mut next = self.clone();
+        let body = next.upgrade_inner(now, to)?;
+        ensure_recordable(&body)?;
+        *self = next;
+        Ok(body)
+    }
+
     /// Re-checks every live permit and records the move to engine `to`.
     fn upgrade_inner(&mut self, now: Timestamp, to: &str) -> Result<EventBody, CommandRejected> {
         check_time("upgrade time", now)?;
@@ -681,6 +759,7 @@ impl SiteState {
             to: to.to_string(),
             now,
             rechecks,
+            checkpoint: effects::snapshot(self),
         })
     }
 
@@ -765,12 +844,15 @@ impl SiteState {
             // The recorded effects alone must rebuild exactly this state,
             // or a later breaking upgrade could not open the log.
             let mut probe = self.clone();
-            let sufficient = probe.apply_recorded(&body, self.seq + 1, resolver).is_ok()
-                && probe.same_state(&next);
-            if !sufficient {
-                return Err(CommandRejected::Unrecordable {
-                    reason: "the recorded effects do not rebuild the resulting state".into(),
-                });
+            let reason = match probe.apply_recorded(&body, self.seq + 1, resolver) {
+                Err(e) => Some(format!("the recorded effects are refused: {e}")),
+                Ok(()) if !probe.same_state(&next) => {
+                    Some("the recorded effects do not rebuild the resulting state".into())
+                }
+                Ok(()) => None,
+            };
+            if let Some(reason) = reason {
+                return Err(CommandRejected::Unrecordable { reason });
             }
         }
         *self = next;
@@ -1320,21 +1402,155 @@ impl SiteState {
     }
 }
 
-/// Rebuilds a site from its events: the first must be `SiteCreated`. The log
-/// is split into segments at each `EngineUpgraded`; a segment of the running
-/// engine or of an exact older one is re-executed and must reproduce its
-/// recorded outputs (the running engine decides for both), a segment of a
-/// breaking older engine is applied from its recorded `effects`
-/// ([`SiteState::apply_recorded`]; refused with [`NO_EFFECTS`] if an event
-/// has none), and a segment of an unknown engine is refused
-/// (`UnknownEngine`).
+/// How a segment of the log is checked when a site is opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegmentMode {
+    /// Before the starting point: checked by the hash chain only.
+    ChainOnly,
+    /// Applied from its recorded `effects` (a breaking older engine).
+    Recorded,
+    /// Re-executed and compared (the running engine or an exact older one).
+    Reexecuted,
+}
+
+/// One segment: the events from a `SiteCreated` or `EngineUpgraded`
+/// (`first_seq`) up to the next marker, recorded by `engine`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlannedSegment {
+    pub engine: String,
+    pub first_seq: i64,
+    pub last_seq: i64,
+    pub mode: SegmentMode,
+}
+
+/// How a log is opened: from `SiteCreated` (`start_seq` 1) or from the
+/// checkpoint of the `EngineUpgraded` at `start_seq`, then each later
+/// segment by its mode (every later `EngineUpgraded` is re-executed and its
+/// checkpoint compared). Everything before `start_seq` is checked by the
+/// hash chain only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplayPlan {
+    pub start_seq: i64,
+    pub segments: Vec<PlannedSegment>,
+}
+
+/// Plans how `bodies` are opened by this build (spec §9). The version
+/// markers must form a chain of known engines, each newer than the last
+/// (`UnknownEngine`, `Inconsistent`). The start is the earliest point from
+/// which the rest can be replayed: `SiteCreated` when no segment is
+/// breaking (everything re-executed); otherwise the last breaking segment
+/// (applied from its effects), or, when that segment lacks effects, the
+/// checkpoint of the upgrade that ends it. A breaking last segment without
+/// effects is `Inconsistent` with reason [`NO_EFFECTS`].
+pub fn replay_plan(bodies: &[EventBody]) -> Result<ReplayPlan, ReplayError> {
+    let Some(EventBody::SiteCreated { engine_version, .. }) = bodies.first() else {
+        return Err(ReplayError::NotSiteCreated);
+    };
+    check_segment_engine(engine_version)?;
+    // (first index, engine) of each segment.
+    let mut markers: Vec<(usize, String)> = vec![(0, engine_version.clone())];
+    let mut current = engine_version.clone();
+    for (i, body) in bodies.iter().enumerate().skip(1) {
+        let seq = i as i64 + 1;
+        match body {
+            EventBody::SiteCreated { .. } => {
+                return Err(ReplayError::UnexpectedSiteCreated { seq });
+            }
+            EventBody::EngineUpgraded { from, to, .. } => {
+                let inconsistent = |reason: String| ReplayError::Inconsistent { seq, reason };
+                if *from != current {
+                    return Err(inconsistent(format!(
+                        "upgrade from engine {from}, but the site is on engine {current}"
+                    )));
+                }
+                check_segment_engine(to)?;
+                if engine_order(from, to) != Some(std::cmp::Ordering::Less) {
+                    return Err(inconsistent(format!(
+                        "engine {to} is not newer than engine {from}"
+                    )));
+                }
+                current = to.clone();
+                markers.push((i, to.clone()));
+            }
+            _ => {}
+        }
+    }
+    let segments: Vec<(usize, usize, String, bool)> = markers
+        .iter()
+        .enumerate()
+        .map(|(k, (first, engine))| {
+            let last = markers
+                .get(k + 1)
+                .map_or(bodies.len().saturating_sub(1), |(next, _)| next - 1);
+            let breaking = engine_replay(engine) == Some(Replay::Breaking);
+            (*first, last, engine.clone(), breaking)
+        })
+        .collect();
+    let start = match segments.iter().rposition(|(_, _, _, breaking)| *breaking) {
+        None => 0,
+        Some(l) => {
+            let missing = segments.get(l).and_then(|(first, last, _, _)| {
+                (first + 1..=*last).find(|i| {
+                    bodies.get(*i).is_some_and(|b| {
+                        !matches!(b, EventBody::CheckRecorded { .. }) && b.effects().is_none()
+                    })
+                })
+            });
+            match missing {
+                None => l,
+                Some(_) if l + 1 < segments.len() => l + 1,
+                Some(i) => {
+                    return Err(ReplayError::Inconsistent {
+                        seq: i as i64 + 1,
+                        reason: NO_EFFECTS.into(),
+                    });
+                }
+            }
+        }
+    };
+    let start_seq = segments
+        .get(start)
+        .map_or(1, |(first, _, _, _)| *first as i64 + 1);
+    Ok(ReplayPlan {
+        start_seq,
+        segments: segments
+            .into_iter()
+            .enumerate()
+            .map(|(k, (first, last, engine, breaking))| PlannedSegment {
+                engine,
+                first_seq: first as i64 + 1,
+                last_seq: last as i64 + 1,
+                mode: if k < start {
+                    SegmentMode::ChainOnly
+                } else if breaking {
+                    SegmentMode::Recorded
+                } else {
+                    SegmentMode::Reexecuted
+                },
+            })
+            .collect(),
+    })
+}
+
+/// Rebuilds a site from its events, as [`replay_plan`] plans: from
+/// `SiteCreated` or a loaded checkpoint, each later segment re-executed
+/// (running or exact engine; outputs must reproduce byte for byte) or
+/// applied from its `effects` (breaking engine, [`SiteState::apply_recorded`]),
+/// every later `EngineUpgraded` re-executed with its checkpoint compared.
 pub fn replay(
     bodies: &[EventBody],
     resolver: &dyn SourceResolver,
 ) -> Result<SiteState, ReplayError> {
-    let (first, rest) = bodies.split_first().ok_or(ReplayError::NotSiteCreated)?;
-    let mut state = SiteState::create(first, resolver)?;
-    for body in rest {
+    let plan = replay_plan(bodies)?;
+    let (first, _) = bodies.split_first().ok_or(ReplayError::NotSiteCreated)?;
+    let start = usize::try_from(plan.start_seq - 1).unwrap_or(0);
+    let mut state = match bodies.get(start) {
+        Some(upgrade) if start > 0 => {
+            SiteState::from_checkpoint(first, upgrade, plan.start_seq, resolver)?
+        }
+        _ => SiteState::create(first, resolver)?,
+    };
+    for body in bodies.iter().skip(start + 1) {
         state.apply(body, resolver)?;
     }
     Ok(state)

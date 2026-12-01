@@ -31,13 +31,14 @@ pub use dto::{
 };
 pub use effects::{
     ActivityRecord, ControlRecord, Effects, HandoverRecord, OverrideOriginRecord, OverrideRecord,
-    PermitOrigin, PermitRecord, PermitStateRecord, RoleRecord, SignatureRecord,
+    PermitOrigin, PermitRecord, PermitStateRecord, RoleRecord, SignatureRecord, Snapshot,
 };
 pub use encode::{EncodeError, decode, encode};
 pub use hash::{chain_hash, content_hash, text_hash, truncate_micros};
 pub use roles::RoleBook;
 pub use state::{
-    MemoryResolver, NO_EFFECTS, ReplayError, ResolveError, SiteState, SourceResolver, replay,
+    MemoryResolver, NO_EFFECTS, PlannedSegment, ReplayError, ReplayPlan, ResolveError, SegmentMode,
+    SiteState, SourceResolver, replay, replay_plan,
 };
 
 pub const SCHEMA_VERSION: i32 = 1;
@@ -47,17 +48,23 @@ pub const SCHEMA_VERSION: i32 = 1;
 /// semantics (0.2.0: the safety workflow — signed commands, handover,
 /// override, approval provenance; 0.3.0: the engine-upgrade machinery, no
 /// decision change) and append the previous version to [`ENGINE_HISTORY`].
-#[cfg(not(feature = "test-seams"))]
+///
+/// The shape of `Effects` and of the `EngineUpgraded` checkpoint
+/// (`Snapshot`) is part of command semantics: a change to either must be
+/// gated by the segment's engine (as [`EFFECTS_SINCE`] gates recording
+/// effects at all), so re-executed older segments still reproduce their
+/// bytes, or the new engine must declare the older ones `Breaking`.
+#[cfg(not(feature = "test-engine-variant"))]
 pub const ENGINE_VERSION: &str = "0.3.0";
-/// **Test-only** (feature `test-seams`): the engine variant `0.3.1-test`.
+/// **Test-only** (feature `test-engine-variant`): the engine variant `0.3.1-test`.
 /// It declares 0.2.0 and 0.3.0 breaking and refuses all gas-line work
 /// (`permo_runtime::test_variant`), which 0.3.0 allows.
-#[cfg(feature = "test-seams")]
+#[cfg(feature = "test-engine-variant")]
 pub const ENGINE_VERSION: &str = "0.3.1-test";
 
-#[cfg(all(feature = "test-seams", not(debug_assertions)))]
+#[cfg(all(feature = "test-engine-variant", not(debug_assertions)))]
 compile_error!(
-    "the `test-seams` feature (test-only engine variant 0.3.1-test) must never be in a release build"
+    "the `test-engine-variant` feature (test-only engine variant 0.3.1-test) must never be in a release build"
 );
 
 /// The first engine that records `effects` on its events.
@@ -79,15 +86,19 @@ pub enum Replay {
 /// running engine replays a segment recorded by it. Ends with
 /// [`ENGINE_VERSION`], marked [`Replay::Current`]. 0.3.0 changed no decision,
 /// so 0.2.0 logs replay exactly.
-#[cfg(not(feature = "test-seams"))]
+#[cfg(not(feature = "test-engine-variant"))]
 pub const ENGINE_HISTORY: &[(&str, Replay)] =
     &[("0.2.0", Replay::Exact), ("0.3.0", Replay::Current)];
-/// **Test-only** (feature `test-seams`): 0.3.0 segments are applied from
-/// their recorded effects; 0.2.0 ones have none and are refused.
-#[cfg(feature = "test-seams")]
+/// **Test-only** (feature `test-engine-variant`): 0.2.0 and 0.3.0 are
+/// breaking (0.3.0 segments are applied from their effects; 0.2.0 ones have
+/// none, so they are only reachable through a later checkpoint).
+/// `0.3.1-exact-test` is a made-up engine the variant replays exactly, for
+/// logs with an exact hop (recorded with `SiteState::upgrade_to`).
+#[cfg(feature = "test-engine-variant")]
 pub const ENGINE_HISTORY: &[(&str, Replay)] = &[
     ("0.2.0", Replay::Breaking),
     ("0.3.0", Replay::Breaking),
+    ("0.3.1-exact-test", Replay::Exact),
     ("0.3.1-test", Replay::Current),
 ];
 

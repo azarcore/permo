@@ -213,6 +213,26 @@ pub struct ActivityRecord {
     pub reach: Aabb,
 }
 
+/// The whole site state after an `EngineUpgraded` (spec §9), in id order:
+/// what [`SiteState::same_state`] compares, with each activity's derived
+/// effect volumes left to be rebuilt. Every permit carries its `created`
+/// origin. A breaking engine opens a site from the latest checkpoint it can
+/// replay from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Snapshot {
+    pub engine: String,
+    pub seq: i64,
+    pub last_now: Option<Timestamp>,
+    pub packs: Vec<PackPin>,
+    /// Every (actor, role) held, in actor then role order.
+    pub roles: Vec<RoleRecord>,
+    /// Every permit, terminal ones included, in id order.
+    pub permits: Vec<PermitRecord>,
+    /// Every activity with its reach, in id order.
+    pub activities: Vec<ActivityRecord>,
+}
+
 // ---- conversions ----
 
 impl From<&Override> for OverrideRecord {
@@ -718,6 +738,101 @@ pub(crate) fn compute(before: &Before, after: &SiteState, body: &EventBody) -> E
     }
 }
 
+// ---- checkpoints ----
+
+/// The checkpoint of `state`.
+pub(crate) fn snapshot(state: &SiteState) -> Snapshot {
+    Snapshot {
+        engine: state.engine.clone(),
+        seq: state.seq,
+        last_now: state.last_now,
+        packs: state.packs.clone(),
+        roles: role_records(role_pairs(&state.roles).into_iter()),
+        permits: state
+            .runtime
+            .permits
+            .permits()
+            .map(|p| PermitRecord::of(p, true))
+            .collect(),
+        activities: state
+            .runtime
+            .site
+            .activities()
+            .map(ActivityRecord::of)
+            .collect(),
+    }
+}
+
+/// Fills `state` (built from `SiteCreated` with the checkpoint's packs, no
+/// permits, activities or roles) from checkpoint `cp`, checking it is well
+/// formed: ids unique and in order, every permit with its origin and of a
+/// permit type of the packs, every signature's role one the permit type
+/// requires for that transition, activities rebuilding to their recorded
+/// reach, the permit-activity rule, and at least one site admin.
+pub(crate) fn fill_checkpoint(state: &mut SiteState, cp: &Snapshot) -> Result<(), String> {
+    let roles_ordered = cp
+        .roles
+        .windows(2)
+        .all(|w| matches!(w, [a, b] if (&a.actor, &a.role) < (&b.actor, &b.role)));
+    if !ordered(cp.permits.iter().map(|p| p.id.as_str()))
+        || !ordered(cp.activities.iter().map(|a| a.id.as_str()))
+        || !roles_ordered
+    {
+        return Err("checkpoint lists an id twice or out of order".into());
+    }
+    for record in &cp.activities {
+        let activity = record.to_activity()?;
+        let id = activity.id.clone();
+        state
+            .runtime
+            .site
+            .add_activity(activity)
+            .map_err(|e| format!("activity {}: {e}", record.id))?;
+        let rebuilt = state.runtime.site.activity(&id).map(|ia| ia.reach_bounds);
+        if rebuilt != Some(record.reach) {
+            return Err(format!(
+                "activity {}: recorded reach differs from the rebuilt one",
+                record.id
+            ));
+        }
+    }
+    for record in &cp.permits {
+        if record.created.is_none() {
+            return Err(format!("permit {} has no origin", record.id));
+        }
+        let permit = record.to_permit(None)?;
+        let packs = state.runtime.site.packs();
+        let Some((_, pt)) = packs.permit_type(&permit.permit_type) else {
+            return Err(format!(
+                "permit {}: unknown permit type {}",
+                record.id, permit.permit_type
+            ));
+        };
+        for sig in &permit.signatures {
+            let known = pt
+                .approvals
+                .get(&sig.transition)
+                .is_some_and(|roles| roles.contains(&sig.role));
+            if !known {
+                return Err(format!(
+                    "permit {}: role {} does not sign {:?}",
+                    record.id, sig.role, sig.transition
+                ));
+            }
+        }
+        state.runtime.permits.put_recorded(permit);
+    }
+    for r in &cp.roles {
+        state
+            .roles
+            .grant(ActorId::new(r.actor.clone()), RoleId::new(r.role.clone()));
+    }
+    if state.roles.holders_of(SITE_ADMIN).is_empty() {
+        return Err("checkpoint names no site admin".into());
+    }
+    check_permit_activities(state)
+}
+
 // ---- recorded apply ----
 
 /// The state transition `t` gives from `from` (its `outcome` name).
@@ -799,7 +914,12 @@ fn target<'a>(body: &'a EventBody, id: &str) -> Target<'a> {
 }
 
 /// Checks a recorded permit change against the lifecycle.
-fn check_permit(prior: Option<&Permit>, after: &Permit, body: &EventBody) -> Result<(), String> {
+fn check_permit(
+    prior: Option<&Permit>,
+    after: &Permit,
+    body: &EventBody,
+    signer: Option<&str>,
+) -> Result<(), String> {
     let id = after.id.as_str();
     let Some(prior) = prior else {
         let EventBody::PermitCreated {
@@ -819,7 +939,9 @@ fn check_permit(prior: Option<&Permit>, after: &Permit, body: &EventBody) -> Res
             && after.permit_type == *permit_type
             && after.holder.as_str() == holder
             && after.volume == *volume
-            && WindowDto::from(&after.window) == *window;
+            && WindowDto::from(&after.window) == *window
+            && after.signatures.is_empty()
+            && after.overrides.is_empty();
         return if origin_ok {
             Ok(())
         } else {
@@ -885,7 +1007,103 @@ fn check_permit(prior: Option<&Permit>, after: &Permit, body: &EventBody) -> Res
     if after.holder != prior.holder && !accepting {
         return Err(format!("permit {id}: holder changed without a handover"));
     }
+    // Signatures and overrides only ever grow, by the command's own act.
+    let (old, new) = (&prior.signatures, &after.signatures);
+    let kept = new.get(..old.len()) == Some(old.as_slice());
+    let signed = match (&target, new.get(old.len()..)) {
+        (_, Some([])) => true,
+        (Target::Transition(t, OutcomeDto::State { .. }), Some([sig])) => {
+            Some(sig.actor.as_str()) == body.actor()
+                && Some(sig.role.as_str()) == signer
+                && sig.transition == Transition::from(*t).name()
+                && Some(sig.at) == body.now()
+        }
+        _ => false,
+    };
+    if !kept || !signed {
+        return Err(format!(
+            "permit {id}: signatures are not the earlier ones plus the command's own"
+        ));
+    }
+    let (old, new) = (&prior.overrides, &after.overrides);
+    let kept = new.get(..old.len()) == Some(old.as_slice());
+    let overridden = match (&target, new.get(old.len()..)) {
+        (_, Some([])) => true,
+        (Target::Override(OutcomeDto::State { .. }), Some([o])) => {
+            Some(o.by.as_str()) == body.actor() && Some(o.signed_at) == body.now()
+        }
+        _ => false,
+    };
+    if !kept || !overridden {
+        return Err(format!(
+            "permit {id}: overrides are not the earlier ones plus the command's own"
+        ));
+    }
     Ok(())
+}
+
+/// Whether the permit's state comes with its gated site activity
+/// (`permit:<id>`): from approval (or an override) until it is closed;
+/// an expired or completed permit keeps blocking until `Close`.
+fn has_activity(state: &PermitState) -> bool {
+    matches!(
+        state,
+        PermitState::Approved { .. }
+            | PermitState::Active
+            | PermitState::ActiveOverridden { .. }
+            | PermitState::Suspended { .. }
+            | PermitState::AwaitingClose
+            | PermitState::Expired
+    )
+}
+
+/// Every permit in a state with an activity has its gated permit activity,
+/// no other permit has one, and every permit activity belongs to a permit.
+pub(crate) fn check_permit_activities(state: &SiteState) -> Result<(), String> {
+    let site = &state.runtime.site;
+    for p in state.runtime.permits.permits() {
+        let aid = permo_mod_permits::permit_activity_id(&p.id);
+        let name = state_name(&p.state);
+        match (has_activity(&p.state), site.activity(&aid)) {
+            (true, None) => {
+                return Err(format!("permit {} is {name} but has no activity", p.id));
+            }
+            (true, Some(ia))
+                if !ia.activity.gated
+                    || ia.activity.source.as_str() != permo_mod_permits::MODULE_ID =>
+            {
+                return Err(format!(
+                    "permit {}: its activity is not a gated permit activity",
+                    p.id
+                ));
+            }
+            (false, Some(_)) => {
+                return Err(format!("permit {} is {name} but has an activity", p.id));
+            }
+            _ => {}
+        }
+    }
+    for ia in site.activities() {
+        let a = &ia.activity;
+        if a.source.as_str() != permo_mod_permits::MODULE_ID {
+            continue;
+        }
+        let owned = state
+            .runtime
+            .permits
+            .permits()
+            .any(|p| permo_mod_permits::permit_activity_id(&p.id) == a.id);
+        if !owned {
+            return Err(format!("activity {} belongs to no permit", a.id));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `ids` are strictly increasing (so unique and in id order).
+fn ordered<'a>(ids: impl IntoIterator<Item = &'a str>) -> bool {
+    let ids: Vec<&str> = ids.into_iter().collect();
+    ids.windows(2).all(|w| matches!(w, [a, b] if a < b))
 }
 
 /// Applies `effects` of `body` (event `seq`) to `state`, checking that the
@@ -902,6 +1120,20 @@ pub(crate) fn apply(
     let fail = |reason: String| ReplayError::Inconsistent { seq, reason };
     let ok = succeeded(body);
     let by = body.actor().map(|a| ActorId::new(a.to_string()));
+    let roles_ordered = |rs: &[RoleRecord]| {
+        rs.windows(2)
+            .all(|w| matches!(w, [a, b] if (&a.actor, &a.role) < (&b.actor, &b.role)))
+    };
+    let unique = ordered(effects.permits.iter().map(|p| p.id.as_str()))
+        && ordered(effects.activities_added.iter().map(|a| a.id.as_str()))
+        && ordered(effects.activities_removed.iter().map(String::as_str))
+        && ordered(effects.areas_closed.iter().map(String::as_str))
+        && ordered(effects.areas_reopened.iter().map(String::as_str))
+        && roles_ordered(&effects.roles_granted)
+        && roles_ordered(&effects.roles_revoked);
+    if !unique {
+        return Err(fail("effects list an id twice or out of order".into()));
+    }
 
     // Who acted, with which role.
     if let Some(role) = &effects.signer_role {
@@ -1014,7 +1246,7 @@ pub(crate) fn apply(
             .get(&PermitId::new(record.id.clone()))
             .cloned();
         let permit = record.to_permit(prior.as_ref()).map_err(fail)?;
-        check_permit(prior.as_ref(), &permit, body).map_err(fail)?;
+        check_permit(prior.as_ref(), &permit, body, signer).map_err(fail)?;
         if let Target::Transition(_, OutcomeDto::State { .. }) = target(body, &record.id) {
             let added = prior
                 .as_ref()
@@ -1088,7 +1320,8 @@ pub(crate) fn apply(
         state.roles.revoke(&actor, &RoleId::new(r.role.clone()));
     }
 
-    // Every re-checked activity exists.
+    // Permits and their activities agree; every re-checked activity exists.
+    check_permit_activities(state).map_err(fail)?;
     for r in rechecks_of(body) {
         if state
             .runtime

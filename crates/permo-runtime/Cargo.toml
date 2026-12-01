@@ -22,8 +22,8 @@ semver = { workspace = true, optional = true }
 
 [features]
 # Test-only engine variant 0.3.1-test; enabled only through
-# `permo-events/test-seams`, never by default or in release builds.
-test-seams = ["dep:semver"]
+# `permo-events/test-engine-variant`, never by default or in release builds.
+test-engine-variant = ["dep:semver"]
 
 [dev-dependencies]
 chrono = { workspace = true }

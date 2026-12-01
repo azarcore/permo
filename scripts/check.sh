@@ -20,9 +20,9 @@ if [ -z "${DATABASE_URL:-}" ]; then
 fi
 cargo test --workspace
 # The test-only engine variant 0.3.1-test (breaking upgrades). No
-# dependency enables `permo-events/test-seams`, so it is built separately.
-cargo clippy -p permo-events --all-targets --features test-seams -- -D warnings
-cargo test -p permo-events --features test-seams
+# dependency enables `permo-events/test-engine-variant`, so it is built separately.
+cargo clippy -p permo-events --all-targets --features test-engine-variant -- -D warnings
+cargo test -p permo-events --features test-engine-variant
 if command -v cargo-deny >/dev/null 2>&1; then
   cargo deny check
 else

@@ -1,7 +1,7 @@
 //! Breaking upgrades, run against the test-only engine `0.3.1-test`
-//! (`--features test-seams`), which declares 0.2.0 and 0.3.0 breaking and
+//! (`--features test-engine-variant`), which declares 0.2.0 and 0.3.0 breaking and
 //! refuses all gas-line work (see `permo_runtime::test_variant`).
-#![cfg(feature = "test-seams")]
+#![cfg(feature = "test-engine-variant")]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -290,10 +290,17 @@ fn recorded_apply_refuses_tampering() {
         })
         .unwrap();
     let seq = request as i64 + 1;
+    let approve = bodies
+        .iter()
+        .position(|b| {
+            matches!(b, EventBody::PermitTransitioned { permit, transition: TransitionDto::Approve, .. } if permit == "gas")
+        })
+        .unwrap();
     let illegal = |body: &mut EventBody| {
         let effects = body.effects_mut().unwrap();
         let gas = effects.permits.iter_mut().find(|p| p.id == "gas").unwrap();
-        // Draft -> Active is no lifecycle transition.
+        // The recorded `request` gives Requested; Requested -> Active is no
+        // lifecycle change.
         gas.state = PermitStateRecord::Active;
     };
 
@@ -373,6 +380,30 @@ fn recorded_apply_refuses_tampering() {
                 e.packs.clear();
             }),
         ),
+        (
+            "approved permit without its activity",
+            Box::new(move |b: &mut Vec<EventBody>| {
+                let e = b[approve].effects_mut().unwrap();
+                e.activities_added.clear();
+            }),
+        ),
+        (
+            "an id twice",
+            Box::new(move |b: &mut Vec<EventBody>| {
+                let e = b[issue].effects_mut().unwrap();
+                let twice = e.permits[0].clone();
+                e.permits.push(twice);
+            }),
+        ),
+        (
+            "a signature not made by the command",
+            Box::new(move |b: &mut Vec<EventBody>| {
+                let e = b[issue].effects_mut().unwrap();
+                let mut extra = e.permits[0].signatures[0].clone();
+                extra.actor = "mallory".into();
+                e.permits[0].signatures.insert(0, extra);
+            }),
+        ),
     ];
     for (what, forge) in forgeries {
         let mut forged = bodies.clone();
@@ -384,7 +415,10 @@ fn recorded_apply_refuses_tampering() {
             "time backwards" => "is before the previous",
             "role not held" => "actor ivan does not hold role site-admin",
             "revoke a role nobody holds" => "revoked from nobody not as recorded",
-            _ => "packs changed without an activation",
+            "packs changed without an activation" => "packs changed without an activation",
+            "approved permit without its activity" => "permit gas is approved but has no activity",
+            "an id twice" => "an id twice or out of order",
+            _ => "signatures are not the earlier ones plus the command's own",
         };
         assert!(reason.contains(expected), "{what}: {reason}");
     }
@@ -404,4 +438,166 @@ fn breaking_upgrade_over_log_without_effects_refused() {
     let (seq, reason) = inconsistent_at(replay(&stripped, &resolver()));
     assert_eq!(seq, 4);
     assert_eq!(reason, "breaking upgrade over a log without effects");
+}
+
+// ---- checkpoints (spec §9) ----
+
+const UPGRADED: &str = include_str!("golden/zero_two_upgraded_log.jsonl");
+
+/// Created on 0.2.0, upgraded to 0.3.0 at seq 10 (gas Active), then 0.3.0
+/// work (`zero_two_upgraded_day` in `tests/replay.rs`).
+fn upgraded() -> Vec<EventBody> {
+    // Captured from engine 0.3.0; must never change.
+    let digest = hex::encode(sha2::Sha256::digest(UPGRADED.as_bytes()));
+    assert_eq!(
+        digest,
+        "0720b12598b91e0955f5a8454349f93e0b269047830ddd6b2e33910a88f083ca"
+    );
+    UPGRADED.lines().map(|l| decode(l).unwrap()).collect()
+}
+
+#[test]
+fn zero_two_site_opens_from_zero_three_checkpoint() {
+    let resolver = resolver();
+    let mut bodies = upgraded();
+    // 0.2.0 (breaking, no effects) is only chain-checked; the 0.3.0
+    // segment starts from the upgrade's checkpoint and applies as recorded.
+    let plan = replay_plan(&bodies).unwrap();
+    assert_eq!(plan.start_seq, 10);
+    let modes: Vec<SegmentMode> = plan.segments.iter().map(|s| s.mode).collect();
+    assert_eq!(modes, [SegmentMode::ChainOnly, SegmentMode::Recorded]);
+    assert_eq!(
+        (plan.segments[0].first_seq, plan.segments[0].last_seq),
+        (1, 9)
+    );
+    let mut state = replay(&bodies, &resolver).unwrap();
+    assert_eq!(state.effective_engine(), "0.3.0");
+    assert_eq!(state.seq, bodies.len() as i64);
+    assert_eq!(state_of(&state, "gas"), "active");
+    assert_eq!(state_of(&state, "hot"), "requested");
+
+    // The upgrade into 0.3.1-test suspends the gas-line permit, and the
+    // whole log reopens: checkpoint, recorded segment, re-executed upgrade.
+    let up = state.upgrade(at(8, 30)).unwrap();
+    bodies.push(up);
+    assert_eq!(state_of(&state, "gas"), "suspended_system");
+    let plan = replay_plan(&bodies).unwrap();
+    assert_eq!(plan.start_seq, 10);
+    assert_eq!(plan.segments[2].mode, SegmentMode::Reexecuted);
+    let reopened = replay(&bodies, &resolver).unwrap();
+    assert!(reopened.same_state(&state));
+}
+
+#[test]
+fn exact_hop_opens_under_breaking_engine() {
+    let resolver = resolver();
+    let mut bodies = zero_three();
+    let mut state = replay(&bodies, &resolver).unwrap();
+    // A release between 0.3.0 and the running engine, which the running
+    // engine replays exactly, upgraded the site first.
+    let hop = state.upgrade_to(at(11, 12), "0.3.1-exact-test").unwrap();
+    bodies.push(hop);
+    assert!(state.needs_upgrade());
+    let up = state.upgrade(at(11, 15)).unwrap();
+    bodies.push(up);
+    assert_eq!(state_of(&state, "gas"), "suspended_system");
+
+    // Everything is replayable: 0.3.0 from effects, both upgrades re-run.
+    let plan = replay_plan(&bodies).unwrap();
+    assert_eq!(plan.start_seq, 1);
+    let modes: Vec<SegmentMode> = plan.segments.iter().map(|s| s.mode).collect();
+    assert_eq!(
+        modes,
+        [
+            SegmentMode::Recorded,
+            SegmentMode::Reexecuted,
+            SegmentMode::Reexecuted
+        ]
+    );
+    assert!(replay(&bodies, &resolver).unwrap().same_state(&state));
+
+    // Without effects in the 0.3.0 segment, the site opens from the exact
+    // hop's checkpoint (the latest upgrade before the one into 0.3.1-test).
+    let mut stripped = bodies.clone();
+    if let Some(e) = stripped[3].effects_slot() {
+        *e = None;
+    }
+    let plan = replay_plan(&stripped).unwrap();
+    let hop_seq = zero_three().len() as i64 + 1;
+    assert_eq!(plan.start_seq, hop_seq);
+    assert_eq!(plan.segments[0].mode, SegmentMode::ChainOnly);
+    assert!(replay(&stripped, &resolver).unwrap().same_state(&state));
+}
+
+#[test]
+fn forged_checkpoint_refused() {
+    let resolver = resolver();
+    let bodies = upgraded();
+    let site = site_of(&bodies);
+    let up = 9; // index of the 0.3.0 upgrade (seq 10)
+    assert!(matches!(bodies[up], EventBody::EngineUpgraded { .. }));
+    type Forge = Box<dyn Fn(&mut Snapshot)>;
+    let forgeries: Vec<(&str, Forge)> = vec![
+        (
+            "permit gas is active but has no activity",
+            Box::new(|c: &mut Snapshot| c.activities.retain(|a| a.id != "permit:gas")),
+        ),
+        (
+            "checkpoint lists an id twice or out of order",
+            Box::new(|c: &mut Snapshot| {
+                let twice = c.permits[0].clone();
+                c.permits.push(twice);
+            }),
+        ),
+        (
+            "role site-admin does not sign",
+            Box::new(|c: &mut Snapshot| c.permits[0].signatures[0].role = "site-admin".into()),
+        ),
+        (
+            "checkpoint seq, time or engine differ from its event",
+            Box::new(|c: &mut Snapshot| c.seq += 1),
+        ),
+        (
+            "checkpoint names no site admin",
+            Box::new(|c: &mut Snapshot| c.roles.retain(|r| r.role != "site-admin")),
+        ),
+        (
+            "has no origin",
+            Box::new(|c: &mut Snapshot| c.permits[0].created = None),
+        ),
+    ];
+    for (expected, forge) in forgeries {
+        let mut forged = bodies.clone();
+        if let EventBody::EngineUpgraded { checkpoint, .. } = &mut forged[up] {
+            forge(checkpoint);
+        }
+        // Re-hashed throughout: the chain verifies, the checkpoint does not.
+        let reread = verify(&site, &chain(&site, &forged)).unwrap();
+        let (seq, reason) = inconsistent_at(replay(&reread, &resolver));
+        assert_eq!(seq, 10, "{reason}");
+        assert!(reason.contains(expected), "{expected}: {reason}");
+    }
+    // A checkpoint pinning a pack that does not resolve is refused too.
+    let mut forged = bodies.clone();
+    if let EventBody::EngineUpgraded { checkpoint, .. } = &mut forged[up] {
+        checkpoint.packs[0].content_hash = "0".repeat(64);
+    }
+    assert!(matches!(
+        replay(&forged, &resolver),
+        Err(ReplayError::Resolve { .. } | ReplayError::PackHashMismatch { .. })
+    ));
+}
+
+#[test]
+fn checkpoint_tamper_without_rehash_breaks_chain() {
+    let bodies = upgraded();
+    let site = site_of(&bodies);
+    let mut stored = chain(&site, &bodies);
+    let mut forged = bodies[9].clone();
+    if let EventBody::EngineUpgraded { checkpoint, .. } = &mut forged {
+        // A harmless-looking edit: the gas permit's last decision dropped.
+        checkpoint.permits[0].decision = None;
+    }
+    stored[9].payload = encode(&forged).unwrap();
+    assert_eq!(verify(&site, &stored).err(), Some(10));
 }

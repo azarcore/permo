@@ -54,13 +54,13 @@ pub struct SiteRuntime {
 }
 
 fn build_engine(packs: &PackSet) -> Result<Engine, RuntimeError> {
-    #[cfg_attr(not(feature = "test-seams"), allow(unused_mut))]
+    #[cfg_attr(not(feature = "test-engine-variant"), allow(unused_mut))]
     let mut modules: Vec<Box<dyn Module>> = vec![
         Box::new(ZonesModule),
         Box::new(ConflictsModule),
         Box::new(PermitsModule),
     ];
-    #[cfg(feature = "test-seams")]
+    #[cfg(feature = "test-engine-variant")]
     modules.push(Box::new(test_variant::TestVariantModule));
     Ok(ModuleRegistry::new(modules)?.build_engine(packs)?)
 }
@@ -339,18 +339,18 @@ impl SiteRuntime {
     }
 }
 
-#[cfg(all(feature = "test-seams", not(debug_assertions)))]
+#[cfg(all(feature = "test-engine-variant", not(debug_assertions)))]
 compile_error!(
-    "the `test-seams` feature (test-only engine variant 0.3.1-test) must never be in a release build"
+    "the `test-engine-variant` feature (test-only engine variant 0.3.1-test) must never be in a release build"
 );
 
-/// **Test-only** (feature `test-seams`, enabled through
-/// `permo-events/test-seams`): the extra rule of engine `0.3.1-test`. It
+/// **Test-only** (feature `test-engine-variant`, enabled through
+/// `permo-events/test-engine-variant`): the extra rule of engine `0.3.1-test`. It
 /// refuses (Red) every check of work type
 /// `facility-maintenance/gas-line-work`, which engine 0.3.0 allows when
 /// nothing conflicts, so a permit 0.3.0 made Active is suspended by the
 /// upgrade's re-check.
-#[cfg(feature = "test-seams")]
+#[cfg(feature = "test-engine-variant")]
 pub mod test_variant {
     use permo_core::{ModuleId, Reason, ReasonCode, Verdict};
     use permo_engine::{Constraint, ConstraintError, ConstraintResult, EvalContext};

@@ -190,6 +190,11 @@ impl IntoResponse for ApiError {
                 tracing::error!(%detail, "command outcome unknown");
                 OUTCOME_UNKNOWN.to_string()
             }
+            ApiError::Rejected(CommandRejected::Unrecordable { reason }) => {
+                // Includes the recorded-effects guard: worth an operator's look.
+                tracing::warn!(%reason, "command refused as unrecordable");
+                self.to_string()
+            }
             ApiError::Rejected(CommandRejected::MissingActor) => {
                 tracing::error!("command reached the service without an actor");
                 "internal server error".to_string()

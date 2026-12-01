@@ -1,6 +1,6 @@
-// The engine-variant build (`test-seams`) runs `tests/breaking.rs`; these
+// The engine-variant build (`test-engine-variant`) runs `tests/breaking.rs`; these
 // tests describe the 0.3.0 engine.
-#![cfg(not(feature = "test-seams"))]
+#![cfg(not(feature = "test-engine-variant"))]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -1068,11 +1068,14 @@ fn upgrade_event_rechecks_live_permits_and_replays() {
         to,
         now,
         rechecks,
+        checkpoint,
     } = &body
     else {
         panic!("{body:?}");
     };
     assert_eq!((from.as_str(), to.as_str()), ("0.2.0", ENGINE_VERSION));
+    assert_eq!(*checkpoint, log.state.checkpoint());
+    assert_eq!(checkpoint.seq, log.state.seq);
     assert_eq!(*now, at(8, 5));
     assert_eq!(body.kind(), "engine_upgraded");
     assert_eq!(body.now(), Some(at(8, 5)));
@@ -1181,6 +1184,7 @@ fn second_engine_marker_after_valid_upgrade_is_inconsistent() {
             to: to.into(),
             now: at(8, 6),
             rechecks: vec![],
+            checkpoint: log.state.checkpoint(),
         });
         assert!(
             matches!(
@@ -1241,10 +1245,19 @@ fn encoding_of_existing_events_unchanged() {
         to: "0.3.0".into(),
         now: t,
         rechecks: vec![],
+        checkpoint: Snapshot {
+            engine: "0.3.0".into(),
+            seq: 2,
+            last_now: Some(t),
+            packs: vec![],
+            roles: vec![],
+            permits: vec![],
+            activities: vec![],
+        },
     };
     assert_eq!(
         encode(&up).unwrap(),
-        r#"{"kind":"engine_upgraded","from":"0.2.0","to":"0.3.0","now":"2026-11-23T08:00:00Z","rechecks":[]}"#
+        r#"{"kind":"engine_upgraded","from":"0.2.0","to":"0.3.0","now":"2026-11-23T08:00:00Z","rechecks":[],"checkpoint":{"engine":"0.3.0","seq":2,"last_now":"2026-11-23T08:00:00Z","packs":[],"roles":[],"permits":[],"activities":[]}}"#
     );
 }
 
@@ -2034,4 +2047,344 @@ fn effects_absent_on_zero_two_events() {
         replay(&tampered, &golden_resolver()),
         Err(ReplayError::Divergence { seq: 2, .. })
     ));
+}
+
+// ---- checkpoints (spec §9) ----
+
+const GOLDEN_UPGRADED: &str = include_str!("golden/zero_two_upgraded_log.jsonl");
+
+/// A site created on 0.2.0 (the golden log's first nine events, the gas
+/// permit Active), upgraded to 0.3.0 at 08:05, then a little 0.3.0 work.
+/// Behind `golden/zero_two_upgraded_log.jsonl`, read by `tests/breaking.rs`.
+fn zero_two_upgraded_day() -> Log {
+    let mut log = old_site(9);
+    let up = log.state.upgrade(at(8, 5)).unwrap();
+    log.bodies.push(up);
+    log.create(at(8, 10), "hot", "hot-work", near_plant_room());
+    log.transition(at(8, 12), "alice", "hot", Transition::Request);
+    log.run(None, at(8, 20), Command::Tick);
+    log
+}
+
+#[test]
+fn checkpoint_recorded_and_compared_on_reexecution() {
+    let log = zero_two_upgraded_day();
+    let up_at = log
+        .bodies
+        .iter()
+        .position(|b| matches!(b, EventBody::EngineUpgraded { .. }))
+        .unwrap();
+    let EventBody::EngineUpgraded { checkpoint, .. } = &log.bodies[up_at] else {
+        panic!("engine_upgraded");
+    };
+    assert_eq!(checkpoint.seq, up_at as i64 + 1);
+    assert_eq!(checkpoint.engine, "0.3.0");
+    assert!(checkpoint.permits.iter().all(|p| p.created.is_some()));
+    assert!(checkpoint.activities.iter().any(|a| a.id == "permit:gas"));
+
+    // All segments are re-executed under 0.3.0 (0.2.0 is exact).
+    let plan = replay_plan(&log.bodies).unwrap();
+    assert_eq!(plan.start_seq, 1);
+    assert!(
+        plan.segments
+            .iter()
+            .all(|s| s.mode == SegmentMode::Reexecuted)
+    );
+    assert_eq!(
+        (plan.segments[1].first_seq, plan.segments[1].last_seq),
+        (up_at as i64 + 1, log.bodies.len() as i64)
+    );
+    let replayed = replay(&log.bodies, &log.resolver).unwrap();
+    assert!(replayed.same_state(&log.state));
+
+    // The checkpoint is compared byte for byte when the upgrade is re-run.
+    let mut tampered = log.bodies.clone();
+    if let EventBody::EngineUpgraded { checkpoint, .. } = &mut tampered[up_at] {
+        checkpoint.roles.retain(|r| r.actor != "ivan");
+    }
+    match replay(&tampered, &log.resolver) {
+        Err(ReplayError::Divergence { seq, .. }) => assert_eq!(seq, up_at as i64 + 1),
+        other => panic!("expected Divergence, got {:?}", other.err()),
+    }
+
+    // A checkpoint loads into the same state it was taken from.
+    let loaded = SiteState::from_checkpoint(
+        &log.bodies[0],
+        &log.bodies[up_at],
+        up_at as i64 + 1,
+        &log.resolver,
+    )
+    .unwrap();
+    let at_upgrade = replay(&log.bodies[..=up_at], &log.resolver).unwrap();
+    assert!(loaded.same_state(&at_upgrade));
+
+    // The golden copy read by the engine-variant tests.
+    let text: String = log
+        .bodies
+        .iter()
+        .map(|b| encode(b).unwrap() + "\n")
+        .collect();
+    assert_eq!(text, GOLDEN_UPGRADED);
+}
+
+// ---- the live guard never refuses a legal command (proptest) ----
+
+mod guard {
+    use super::*;
+    use proptest::prelude::*;
+
+    const TYPES: [&str; 4] = [
+        "gas-line-work",
+        "hot-work",
+        "electrical-work",
+        "general-maintenance",
+    ];
+    /// Picks below 8 name an actor outright (mostly refused); higher picks
+    /// choose one holding the role the action needs.
+    const ACTORS: [&str; 8] = [
+        "root", "alice", "bob", "ivan", "fran", "oscar", "gina", "carl",
+    ];
+    const CONTROLS: [&str; 3] = ["fire-watch", "gas-test", "barrier-erected"];
+
+    #[derive(Clone, Debug)]
+    enum Op {
+        Create { permit: u8, ty: u8, place: u8 },
+        Transition { permit: u8, t: u8, actor: u8 },
+        Confirm { permit: u8, control: u8, actor: u8 },
+        Override { permit: u8, minutes: u8 },
+        Close { place: u8 },
+        Reopen,
+        Tick,
+    }
+
+    fn place(i: u8) -> Shape {
+        match i % 4 {
+            0 => plant_room(),
+            1 => near_plant_room(),
+            2 => far_box(30.0),
+            _ => far_box(50.0),
+        }
+    }
+
+    fn transition(t: u8, to: &str) -> Transition {
+        match t % 12 {
+            0 => Transition::Request,
+            1 => Transition::Approve,
+            2 => Transition::Reject,
+            3 => Transition::Issue,
+            4 => Transition::Suspend {
+                reason: "check".into(),
+            },
+            5 => Transition::Resume,
+            6 => Transition::Complete,
+            7 => Transition::Close,
+            8 => Transition::Cancel,
+            9 => Transition::Handover {
+                to: ActorId::new(to),
+            },
+            10 => Transition::AcceptHandover,
+            _ => Transition::WithdrawHandover,
+        }
+    }
+
+    fn op() -> impl Strategy<Value = Op> {
+        prop_oneof![
+            1 => (0u8..3, 0u8..4, 0u8..4)
+                .prop_map(|(permit, ty, place)| Op::Create { permit, ty, place }),
+            6 => (0u8..3, 0u8..32, 0u8..32)
+                .prop_map(|(permit, t, actor)| Op::Transition { permit, t, actor }),
+            2 => (0u8..3, 0u8..3, 0u8..32)
+                .prop_map(|(permit, control, actor)| Op::Confirm { permit, control, actor }),
+            1 => (0u8..3, 1u8..90).prop_map(|(permit, minutes)| Op::Override { permit, minutes }),
+            1 => (0u8..4).prop_map(|place| Op::Close { place }),
+            1 => Just(Op::Reopen),
+            2 => Just(Op::Tick),
+        ]
+    }
+
+    /// A transition the lifecycle allows from the permit's state (`t`
+    /// varies the choice).
+    fn forward(state: &SiteState, id: &PermitId, t: u8, to: &str) -> Transition {
+        use permo_mod_permits::PermitState as S;
+        let Some(p) = state.runtime.permits.get(id) else {
+            return Transition::Request;
+        };
+        let pick = |options: &[Transition]| options[t as usize % options.len()].clone();
+        match &p.state {
+            S::Draft => pick(&[
+                Transition::Request,
+                Transition::Request,
+                Transition::Request,
+                Transition::Cancel,
+            ]),
+            S::Requested => pick(&[Transition::Approve, Transition::Approve, Transition::Reject]),
+            S::Approved { .. } => pick(&[Transition::Issue, Transition::Issue, Transition::Cancel]),
+            S::Active if p.pending_handover.is_some() => {
+                pick(&[Transition::AcceptHandover, Transition::WithdrawHandover])
+            }
+            S::Active => pick(&[
+                Transition::Suspend {
+                    reason: "check".into(),
+                },
+                Transition::Complete,
+                Transition::Handover {
+                    to: ActorId::new(to),
+                },
+            ]),
+            S::Suspended { .. } => pick(&[Transition::Resume, Transition::Approve]),
+            S::ActiveOverridden { .. } => pick(&[
+                Transition::Suspend {
+                    reason: "check".into(),
+                },
+                Transition::Complete,
+            ]),
+            _ => Transition::Close,
+        }
+    }
+
+    fn actor_for(state: &SiteState, permit: &PermitId, t: &Transition, pick: u8) -> String {
+        if let Some(a) = ACTORS.get(pick as usize) {
+            return (*a).to_string();
+        }
+        let p = state.runtime.permits.get(permit);
+        let holder = p.map_or("alice".to_string(), |p| p.holder.as_str().to_string());
+        match t {
+            Transition::Request
+            | Transition::Complete
+            | Transition::Cancel
+            | Transition::Handover { .. }
+            | Transition::WithdrawHandover => holder,
+            Transition::AcceptHandover => p
+                .and_then(|p| p.pending_handover.as_ref())
+                .map_or("carl".to_string(), |h| h.to.as_str().to_string()),
+            Transition::Approve | Transition::Reject | Transition::Close => "bob".into(),
+            Transition::Issue | Transition::Resume | Transition::Suspend { .. } => "ivan".into(),
+        }
+    }
+
+    fn command(state: &SiteState, op: &Op) -> (Option<String>, Command) {
+        let pid = |p: u8| PermitId::new(format!("p{p}"));
+        match op {
+            Op::Create {
+                permit,
+                ty,
+                place: pl,
+            } => (
+                Some("alice".into()),
+                Command::CreatePermit {
+                    permit: pid(*permit),
+                    permit_type: format!("facility-maintenance/{}", TYPES[*ty as usize % 4]),
+                    holder: ActorId::new("alice"),
+                    volume: place(*pl),
+                    window: win(8, 12),
+                },
+            ),
+            Op::Transition { permit, t, actor } => {
+                let id = pid(*permit);
+                let holder = state
+                    .runtime
+                    .permits
+                    .get(&id)
+                    .map_or("alice".to_string(), |p| p.holder.as_str().to_string());
+                let to = if holder == "alice" { "carl" } else { "alice" };
+                let t = if *t < 12 {
+                    transition(*t, to)
+                } else {
+                    forward(state, &id, *t, to)
+                };
+                let actor = actor_for(state, &id, &t, *actor);
+                (
+                    Some(actor),
+                    Command::Transition {
+                        permit: id,
+                        transition: t,
+                        signature: None,
+                    },
+                )
+            }
+            Op::Confirm {
+                permit,
+                control,
+                actor,
+            } => (
+                Some(match ACTORS.get(*actor as usize) {
+                    Some(a) => (*a).to_string(),
+                    None => ["fran", "gina", "bob"][*control as usize % 3].to_string(),
+                }),
+                Command::ConfirmControl {
+                    permit: pid(*permit),
+                    control: ControlKindId::new(CONTROLS[*control as usize % 3]),
+                    signature: None,
+                },
+            ),
+            Op::Override { permit, minutes } => (
+                Some("oscar".into()),
+                Command::Override {
+                    permit: pid(*permit),
+                    reason: "emergency".into(),
+                    category: "life-safety".into(),
+                    duration_minutes: u32::from(*minutes),
+                    signature: None,
+                },
+            ),
+            Op::Close { place: pl } => (
+                Some("bob".into()),
+                Command::CloseArea {
+                    area: ActivityId::new("closure"),
+                    label: "closed".into(),
+                    volume: place(*pl),
+                    window: win(8, 11),
+                },
+            ),
+            Op::Reopen => (
+                Some("bob".into()),
+                Command::ReopenArea {
+                    area: ActivityId::new("closure"),
+                },
+            ),
+            Op::Tick => (None, Command::Tick),
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(160))]
+
+        /// Random days (overrides, handovers, expiry, rejection and
+        /// cancellation included): the guard in `execute` never refuses a
+        /// command, and recorded apply rebuilds the executed state.
+        #[test]
+        fn guard_never_refuses_a_legal_command(
+            ops in proptest::collection::vec((op(), 1u32..9), 1..60)
+        ) {
+            let mut log = staffed();
+            log.grant(at(7, 0), "oscar", "override-authority");
+            log.grant(at(7, 0), "gina", "gas-tester");
+            log.grant(at(7, 0), "carl", "requester");
+            let mut now = at(7, 50);
+            let creates = (0u8..3).map(|permit| {
+                (Op::Create { permit, ty: permit, place: permit }, 1)
+            });
+            for (op, minutes) in creates.chain(ops.iter().cloned()) {
+                now += chrono::TimeDelta::minutes(i64::from(minutes));
+                let (actor, cmd) = command(&log.state, &op);
+                let cmd = signed(&log.state, cmd, now);
+                let env = CommandEnvelope {
+                    actor: actor.map(ActorId::new),
+                    now,
+                    command: cmd,
+                };
+                match log.state.execute(env, &log.resolver) {
+                    Ok(body) => log.bodies.push(body),
+                    Err(CommandRejected::Unrecordable { reason }) => {
+                        prop_assert!(false, "guard refused {op:?}: {reason}");
+                    }
+                    Err(_) => {}
+                }
+            }
+            let replayed = replay(&log.bodies, &log.resolver).unwrap();
+            prop_assert!(replayed.same_state(&log.state));
+            let rebuilt = recorded(&log.bodies, &log.resolver).unwrap();
+            prop_assert!(rebuilt.same_state(&log.state));
+        }
+    }
 }

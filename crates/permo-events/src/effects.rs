@@ -43,7 +43,7 @@ use permo_mod_permits::{
     AttachedControl, Override, OverrideOrigin, PendingHandover, Permit, PermitState, Signature,
     Transition, transition_allowed,
 };
-use permo_pack::{PackSet, TransitionName};
+use permo_pack::{Pack, TransitionName};
 use permo_spatial::{Aabb, Shape};
 use serde::{Deserialize, Serialize};
 
@@ -94,6 +94,7 @@ pub struct Effects {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SigningRecord {
+    pub permit_type: String,
     pub transition: TransitionName,
     pub role: String,
 }
@@ -234,8 +235,12 @@ pub struct Snapshot {
     pub packs: Vec<PackPin>,
     /// Every (actor, role) held, in actor then role order.
     pub roles: Vec<RoleRecord>,
-    /// Every (transition, role) any pack set active on this site allowed to
-    /// sign, in transition then role order (see `SiteState`'s signing set).
+    /// Every pack pin the site has had active, in first-activation order,
+    /// each once. Resolved and hash-checked on load.
+    pub pack_history: Vec<PackPin>,
+    /// Every (permit type, transition, role) the packs of `pack_history`
+    /// allow to sign, in that order; on load it must equal the set derived
+    /// from the resolved history.
     pub signing: Vec<SigningRecord>,
     /// Every permit, terminal ones included, in id order.
     pub permits: Vec<PermitRecord>,
@@ -758,10 +763,12 @@ pub(crate) fn snapshot(state: &SiteState) -> Snapshot {
         last_now: state.last_now,
         packs: state.packs.clone(),
         roles: role_records(role_pairs(&state.roles).into_iter()),
+        pack_history: state.pack_history.clone(),
         signing: state
             .signing
             .iter()
-            .map(|(transition, role)| SigningRecord {
+            .map(|(permit_type, transition, role)| SigningRecord {
+                permit_type: permit_type.clone(),
                 transition: *transition,
                 role: role.clone(),
             })
@@ -781,18 +788,35 @@ pub(crate) fn snapshot(state: &SiteState) -> Snapshot {
     }
 }
 
-/// Every (transition, role) pair `packs` allow to sign, over all their
-/// permit types' approvals.
-pub(crate) fn signing_pairs(packs: &PackSet) -> BTreeSet<(TransitionName, String)> {
-    packs
-        .permit_types()
-        .into_iter()
-        .flat_map(|(_, pt)| {
-            pt.approvals
-                .iter()
-                .flat_map(|(t, roles)| roles.iter().map(move |r| (*t, r.as_str().to_string())))
-        })
-        .collect()
+/// Every (namespaced permit type, transition, role) `pack` allows to sign.
+/// For a permit type the pack defines twice, the first definition, as
+/// `PackSet::permit_type` resolves it.
+pub(crate) fn signing_of(pack: &Pack) -> BTreeSet<(String, TransitionName, String)> {
+    let mut seen = BTreeSet::new();
+    let mut out = BTreeSet::new();
+    for pt in &pack.permit_types {
+        if !seen.insert(pt.id.clone()) {
+            continue;
+        }
+        let id = format!("{}/{}", pack.manifest.id, pt.id);
+        for (t, roles) in &pt.approvals {
+            for r in roles {
+                out.insert((id.clone(), *t, r.as_str().to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// `history` followed by the `pins` not already in it.
+pub(crate) fn history_with(history: &[PackPin], pins: &[PackPin]) -> Vec<PackPin> {
+    let mut out = history.to_vec();
+    for pin in pins {
+        if !out.contains(pin) {
+            out.push(pin.clone());
+        }
+    }
+    out
 }
 
 /// The predicates every site state meets, checked on a loaded checkpoint
@@ -803,8 +827,12 @@ pub(crate) fn signing_pairs(packs: &PackSet) -> BTreeSet<(TransitionName, String
 pub(crate) fn check_state(state: &SiteState) -> Result<(), String> {
     for p in state.runtime.permits.permits() {
         for sig in &p.signatures {
-            let pair = (sig.transition, sig.role.as_str().to_string());
-            if !state.signing.contains(&pair) {
+            let key = (
+                p.permit_type.clone(),
+                sig.transition,
+                sig.role.as_str().to_string(),
+            );
+            if !state.signing.contains(&key) {
                 return Err(format!(
                     "permit {}: role {} never signed {:?} on this site",
                     p.id, sig.role, sig.transition
@@ -820,37 +848,61 @@ pub(crate) fn check_state(state: &SiteState) -> Result<(), String> {
 
 /// Fills `state` (the site's model and the checkpoint's pack set, no
 /// permits, activities or roles) from checkpoint `cp`, checking it is well
-/// formed: ids unique and in order, every permit with its origin, the
-/// signing set covering the active packs' approvals, activities rebuilding
-/// to their recorded reach, and [`check_state`]. A permit's type is not
+/// formed (event `seq`): the pack history unique and containing the
+/// active pins, every history pin resolved and hash-checked, the signing set
+/// equal to the one derived from those packs, ids unique and in order,
+/// every permit with its origin, activities rebuilding to their recorded
+/// reach, and [`check_state`]. A permit's type is not
 /// required to exist in the active packs: an activation may drop a permit
 /// type (only the work types of activities are re-validated, and are here
 /// too, by `add_activity`).
-pub(crate) fn fill_checkpoint(state: &mut SiteState, cp: &Snapshot) -> Result<(), String> {
+pub(crate) fn fill_checkpoint(
+    state: &mut SiteState,
+    cp: &Snapshot,
+    resolver: &dyn SourceResolver,
+    seq: i64,
+) -> Result<(), ReplayError> {
+    let fail = |reason: String| ReplayError::Inconsistent { seq, reason };
+    // The signing set is derived from the pinned pack history, never taken
+    // on the checkpoint's word.
+    let mut unique = BTreeSet::new();
+    if !cp.pack_history.iter().all(|p| unique.insert(p))
+        || !cp.packs.iter().all(|p| cp.pack_history.contains(p))
+    {
+        return Err(fail(
+            "checkpoint pack history repeats a pin or omits an active one".into(),
+        ));
+    }
+    let mut signing = BTreeSet::new();
+    for pin in &cp.pack_history {
+        signing.extend(signing_of(&load_pinned(pin, resolver, seq)?));
+    }
+    let recorded: Vec<(String, TransitionName, String)> = cp
+        .signing
+        .iter()
+        .map(|s| (s.permit_type.clone(), s.transition, s.role.clone()))
+        .collect();
+    if !recorded.iter().eq(signing.iter()) {
+        return Err(fail(
+            "checkpoint signing roles differ from its pack history's".into(),
+        ));
+    }
+    state.signing = signing;
+    state.pack_history = cp.pack_history.clone();
+    fill_state(state, cp).map_err(fail)
+}
+
+fn fill_state(state: &mut SiteState, cp: &Snapshot) -> Result<(), String> {
     let roles_ordered = cp
         .roles
         .windows(2)
         .all(|w| matches!(w, [a, b] if (&a.actor, &a.role) < (&b.actor, &b.role)));
-    let signing_ordered = cp
-        .signing
-        .windows(2)
-        .all(|w| matches!(w, [a, b] if (a.transition, &a.role) < (b.transition, &b.role)));
     if !ordered(cp.permits.iter().map(|p| p.id.as_str()))
         || !ordered(cp.activities.iter().map(|a| a.id.as_str()))
         || !roles_ordered
-        || !signing_ordered
     {
         return Err("checkpoint lists an id twice or out of order".into());
     }
-    let signing: BTreeSet<(TransitionName, String)> = cp
-        .signing
-        .iter()
-        .map(|s| (s.transition, s.role.clone()))
-        .collect();
-    if !state.signing.is_subset(&signing) {
-        return Err("checkpoint signing roles omit the active packs' approvals".into());
-    }
-    state.signing = signing;
     for record in &cp.activities {
         let activity = record.to_activity()?;
         let id = activity.id.clone();
@@ -1219,8 +1271,10 @@ pub(crate) fn apply(
                 .iter()
                 .map(|pin| load_pinned(pin, resolver, seq))
                 .collect::<Result<Vec<_>, _>>()?;
+            let signing: Vec<_> = loaded.iter().flat_map(signing_of).collect();
             let set = pack_set(loaded, &state.vocabulary)?;
-            state.signing.extend(signing_pairs(&set));
+            state.signing.extend(signing);
+            state.pack_history = history_with(&state.pack_history, pins);
             state
                 .runtime
                 .install_packs(set)

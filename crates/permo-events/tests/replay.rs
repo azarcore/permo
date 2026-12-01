@@ -948,7 +948,7 @@ fn unknown_or_newer_engine_refused() {
     // An upgrade to a version this build does not know, or a made-up
     // upgrade that goes backwards.
     let mut log = Log::on("0.2.0");
-    let up = log.state.upgrade(at(7, 0)).unwrap();
+    let up = log.state.upgrade(at(7, 0), &log.resolver).unwrap();
     for to in ["0.4.0", "0.1.0"] {
         let mut bad = up.clone();
         if let EventBody::EngineUpgraded { to: t, .. } = &mut bad {
@@ -1055,13 +1055,13 @@ fn upgrade_event_rechecks_live_permits_and_replays() {
     // Rejected upgrades change nothing.
     let (seq, last_now) = (log.state.seq, log.state.last_now);
     assert!(matches!(
-        log.state.upgrade(at(7, 59)),
+        log.state.upgrade(at(7, 59), &log.resolver),
         Err(CommandRejected::TimeWentBackwards { .. })
     ));
     assert_eq!((log.state.seq, log.state.last_now), (seq, last_now));
     assert!(log.state.needs_upgrade());
 
-    let body = log.state.upgrade(at(8, 5)).unwrap();
+    let body = log.state.upgrade(at(8, 5), &log.resolver).unwrap();
     log.bodies.push(body.clone());
     let EventBody::EngineUpgraded {
         from,
@@ -1167,14 +1167,14 @@ fn command_on_site_needing_upgrade_rejected() {
     }
     assert_eq!((log.state.seq, log.state.last_now), (seq, last_now));
     // After the upgrade the same command is accepted.
-    log.state.upgrade(at(8, 5)).unwrap();
+    log.state.upgrade(at(8, 5), &log.resolver).unwrap();
     log.run(None, at(9, 0), Command::Tick);
 }
 
 #[test]
 fn second_engine_marker_after_valid_upgrade_is_inconsistent() {
     let mut log = old_site(9);
-    let up = log.state.upgrade(at(8, 5)).unwrap();
+    let up = log.state.upgrade(at(8, 5), &log.resolver).unwrap();
     log.bodies.push(up);
     assert!(replay(&log.bodies, &log.resolver).is_ok());
     for (from, to) in [("0.3.0", "0.3.0"), ("0.3.0", "0.2.0")] {
@@ -1203,16 +1203,16 @@ fn upgrade_when_current_is_rejected() {
     assert!(!log.state.needs_upgrade());
     let (seq, last_now) = (log.state.seq, log.state.last_now);
     assert!(matches!(
-        log.state.upgrade(at(8, 0)),
+        log.state.upgrade(at(8, 0), &log.resolver),
         Err(CommandRejected::InvalidInput { .. })
     ));
     assert_eq!((log.state.seq, log.state.last_now), (seq, last_now));
     // And after an upgrade there is nothing left to do either.
     let mut old = Log::on("0.2.0");
-    old.state.upgrade(at(8, 0)).unwrap();
+    old.state.upgrade(at(8, 0), &old.resolver).unwrap();
     assert!(!old.state.needs_upgrade());
     assert!(matches!(
-        old.state.upgrade(at(8, 1)),
+        old.state.upgrade(at(8, 1), &old.resolver),
         Err(CommandRejected::InvalidInput { .. })
     ));
 }
@@ -1251,6 +1251,7 @@ fn encoding_of_existing_events_unchanged() {
             last_now: Some(t),
             packs: vec![],
             roles: vec![],
+            pack_history: vec![],
             signing: vec![],
             permits: vec![],
             activities: vec![],
@@ -1258,7 +1259,7 @@ fn encoding_of_existing_events_unchanged() {
     };
     assert_eq!(
         encode(&up).unwrap(),
-        r#"{"kind":"engine_upgraded","from":"0.2.0","to":"0.3.0","now":"2026-11-23T08:00:00Z","rechecks":[],"checkpoint":{"engine":"0.3.0","seq":2,"last_now":"2026-11-23T08:00:00Z","packs":[],"roles":[],"signing":[],"permits":[],"activities":[]}}"#
+        r#"{"kind":"engine_upgraded","from":"0.2.0","to":"0.3.0","now":"2026-11-23T08:00:00Z","rechecks":[],"checkpoint":{"engine":"0.3.0","seq":2,"last_now":"2026-11-23T08:00:00Z","packs":[],"roles":[],"pack_history":[],"signing":[],"permits":[],"activities":[]}}"#
     );
 }
 
@@ -2019,7 +2020,7 @@ fn effects_absent_on_zero_two_events() {
         assert!(body.effects().is_none(), "{body:?}");
     }
     let mut log = old_site(9);
-    let up = log.state.upgrade(at(8, 5)).unwrap();
+    let up = log.state.upgrade(at(8, 5), &log.resolver).unwrap();
     assert!(up.effects().is_none());
     log.bodies.push(up);
     let body = log.transition(
@@ -2059,7 +2060,7 @@ const GOLDEN_UPGRADED: &str = include_str!("golden/zero_two_upgraded_log.jsonl")
 /// Behind `golden/zero_two_upgraded_log.jsonl`, read by `tests/breaking.rs`.
 fn zero_two_upgraded_day() -> Log {
     let mut log = old_site(9);
-    let up = log.state.upgrade(at(8, 5)).unwrap();
+    let up = log.state.upgrade(at(8, 5), &log.resolver).unwrap();
     log.bodies.push(up);
     log.create(at(8, 10), "hot", "hot-work", near_plant_room());
     log.transition(at(8, 12), "alice", "hot", Transition::Request);
@@ -2149,13 +2150,32 @@ mod guard {
 
     #[derive(Clone, Debug)]
     enum Op {
-        Create { permit: u8, ty: u8, place: u8 },
-        Transition { permit: u8, t: u8, actor: u8 },
-        Confirm { permit: u8, control: u8, actor: u8 },
-        Override { permit: u8, minutes: u8 },
-        Close { place: u8 },
+        Create {
+            permit: u8,
+            ty: u8,
+            place: u8,
+        },
+        Transition {
+            permit: u8,
+            t: u8,
+            actor: u8,
+        },
+        Confirm {
+            permit: u8,
+            control: u8,
+            actor: u8,
+        },
+        Override {
+            permit: u8,
+            minutes: u8,
+        },
+        Close {
+            place: u8,
+        },
         Reopen,
         Tick,
+        /// Activates the live pack (false) or the vendored 0.2.1 (true).
+        Activate(bool),
     }
 
     fn place(i: u8) -> Shape {
@@ -2200,6 +2220,7 @@ mod guard {
             1 => (0u8..4).prop_map(|place| Op::Close { place }),
             1 => Just(Op::Reopen),
             2 => Just(Op::Tick),
+            1 => any::<bool>().prop_map(Op::Activate),
         ]
     }
 
@@ -2344,6 +2365,20 @@ mod guard {
                 },
             ),
             Op::Tick => (None, Command::Tick),
+            Op::Activate(v2) => {
+                let pin = if *v2 {
+                    pin_of(&read_pack_sources(Path::new(GOLDEN_PACK_V2)).unwrap())
+                } else {
+                    pin()
+                };
+                (
+                    Some("root".into()),
+                    Command::ActivatePacks {
+                        packs: vec![pin],
+                        signature: None,
+                    },
+                )
+            }
         }
     }
 
@@ -2358,6 +2393,8 @@ mod guard {
             ops in proptest::collection::vec((op(), 1u32..9), 1..60)
         ) {
             let mut log = staffed();
+            let v2 = read_pack_sources(Path::new(GOLDEN_PACK_V2)).unwrap();
+            log.resolver.0.insert(pin_of(&v2), v2);
             log.grant(at(7, 0), "oscar", "override-authority");
             log.grant(at(7, 0), "gina", "gas-tester");
             log.grant(at(7, 0), "carl", "requester");

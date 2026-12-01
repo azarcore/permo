@@ -183,7 +183,7 @@ fn breaking_upgrade_suspends_refused_permit() {
     let mut state = replay(&bodies, &resolver).unwrap();
     assert_eq!(state_of(&state, "gas"), "active");
 
-    let up = state.upgrade(at(11, 15)).unwrap();
+    let up = state.upgrade(at(11, 15), &resolver).unwrap();
     let EventBody::EngineUpgraded {
         from, to, rechecks, ..
     } = &up
@@ -451,7 +451,7 @@ fn upgraded() -> Vec<EventBody> {
     let digest = hex::encode(sha2::Sha256::digest(UPGRADED.as_bytes()));
     assert_eq!(
         digest,
-        "9610d423b85fd6e24a0bfdc5fe155e9fbed2a225957ce305d5e82d702d97ea8e"
+        "b6bafdb347cf5922699e1cd8eafad9d9834c8d2d1e972e63186a351486599e4b"
     );
     UPGRADED.lines().map(|l| decode(l).unwrap()).collect()
 }
@@ -478,7 +478,7 @@ fn zero_two_site_opens_from_zero_three_checkpoint() {
 
     // The upgrade into 0.3.1-test suspends the gas-line permit, and the
     // whole log reopens: checkpoint, recorded segment, re-executed upgrade.
-    let up = state.upgrade(at(8, 30)).unwrap();
+    let up = state.upgrade(at(8, 30), &resolver).unwrap();
     bodies.push(up);
     assert_eq!(state_of(&state, "gas"), "suspended_system");
     let plan = replay_plan(&bodies).unwrap();
@@ -495,10 +495,12 @@ fn exact_hop_opens_under_breaking_engine() {
     let mut state = replay(&bodies, &resolver).unwrap();
     // A release between 0.3.0 and the running engine, which the running
     // engine replays exactly, upgraded the site first.
-    let hop = state.upgrade_to(at(11, 12), "0.3.1-exact-test").unwrap();
+    let hop = state
+        .upgrade_to(at(11, 12), "0.3.1-exact-test", &resolver)
+        .unwrap();
     bodies.push(hop);
     assert!(state.needs_upgrade());
-    let up = state.upgrade(at(11, 15)).unwrap();
+    let up = state.upgrade(at(11, 15), &resolver).unwrap();
     bodies.push(up);
     assert_eq!(state_of(&state, "gas"), "suspended_system");
 
@@ -564,6 +566,30 @@ fn forged_checkpoint_refused() {
         (
             "has no origin",
             Box::new(|c: &mut Snapshot| c.permits[0].created = None),
+        ),
+        (
+            // The forger vouches for its own approval role.
+            "checkpoint signing roles differ from its pack history's",
+            Box::new(|c: &mut Snapshot| {
+                c.signing.push(SigningRecord {
+                    permit_type: "facility-maintenance/gas-line-work".into(),
+                    transition: permo_pack::TransitionName::Approve,
+                    role: "site-admin".into(),
+                });
+                c.signing.sort_by(|a, b| {
+                    (&a.permit_type, a.transition, &a.role).cmp(&(
+                        &b.permit_type,
+                        b.transition,
+                        &b.role,
+                    ))
+                });
+                let gas = c.permits.iter_mut().find(|p| p.id == "gas").unwrap();
+                gas.signatures[1].role = "site-admin".into();
+            }),
+        ),
+        (
+            "checkpoint pack history repeats a pin or omits an active one",
+            Box::new(|c: &mut Snapshot| c.pack_history.clear()),
         ),
     ];
     for (expected, forge) in forgeries {
@@ -637,7 +663,7 @@ fn checkpoint_after_pack_change_loads_under_variant() {
     assert_eq!(state_of(&state, "gm"), "closed");
     // gm's permit type is gone from 0.2.1 and bob's approval role no longer
     // approves hot work; the upgrade's checkpoint still loads.
-    let up = state.upgrade(at(9, 10)).unwrap();
+    let up = state.upgrade(at(9, 10), &resolver).unwrap();
     let seq = state.seq;
     bodies.push(up.clone());
     let loaded = SiteState::from_checkpoint(&bodies[0], &up, seq, &resolver).unwrap();
@@ -659,10 +685,12 @@ fn with_hop() -> (Vec<EventBody>, usize) {
     let resolver = resolver();
     let mut bodies = zero_three();
     let mut state = replay(&bodies, &resolver).unwrap();
-    let hop = state.upgrade_to(at(11, 12), "0.3.1-exact-test").unwrap();
+    let hop = state
+        .upgrade_to(at(11, 12), "0.3.1-exact-test", &resolver)
+        .unwrap();
     bodies.push(hop);
     let hop_at = bodies.len() - 1;
-    bodies.push(state.upgrade(at(11, 15)).unwrap());
+    bodies.push(state.upgrade(at(11, 15), &resolver).unwrap());
     (bodies, hop_at)
 }
 
@@ -712,6 +740,17 @@ fn earlier_start_checks_no_less_than_checkpoint_load() {
     let (seq, reason) = inconsistent_at(replay(&reread, &resolver));
     assert_eq!(seq, gas_approve as i64 + 1, "{reason}");
     assert!(reason.contains("role site-admin does not sign"), "{reason}");
+    // Loading that forged hop checkpoint directly is refused too.
+    match SiteState::from_checkpoint(&forged[0], &forged[hop_at], hop_at as i64 + 1, &resolver) {
+        Err(ReplayError::Inconsistent { seq, reason }) => {
+            assert_eq!(seq, hop_at as i64 + 1);
+            assert!(
+                reason.contains("role site-admin never signed Approve"),
+                "{reason}"
+            );
+        }
+        other => panic!("expected Inconsistent, got {:?}", other.err()),
+    }
 
     // 2. The last site admin revoked, mirrored into the hop's checkpoint.
     let mut forged = bodies.clone();

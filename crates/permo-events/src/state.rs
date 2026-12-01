@@ -3,6 +3,7 @@
 //! (re-executing the inputs must reproduce the outputs byte-for-byte).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use chrono::Datelike;
 use permo_core::{
@@ -143,11 +144,15 @@ pub struct SiteState {
     /// Engine named by the latest `SiteCreated` or `EngineUpgraded`.
     pub(crate) engine: String,
     pub(crate) vocabulary: Vocabulary,
-    /// Every (transition, role) pair any pack set this site has had active
-    /// allowed to sign: the roles a recorded signature may carry, which
-    /// survives later pack activations (they may change approvals or drop
-    /// permit types).
-    pub(crate) signing: BTreeSet<(TransitionName, String)>,
+    /// Every pack pin this site has had active, in first-activation order
+    /// (`SiteCreated`'s first), each once.
+    pub(crate) pack_history: Vec<PackPin>,
+    /// Every (permit type, transition, role) the packs of `pack_history`
+    /// allow to sign: what a recorded signature may carry, which survives
+    /// later activations (they may change approvals or drop permit types).
+    pub(crate) signing: BTreeSet<(String, TransitionName, String)>,
+    /// The site's `SiteCreated` (model and vocabulary for checkpoint loads).
+    pub(crate) created: Arc<EventBody>,
 }
 
 /// Resolves, hash-checks and loads one pinned pack. `Resolve`,
@@ -643,8 +648,8 @@ impl SiteState {
             .iter()
             .map(|pin| load_pinned(pin, resolver, seq))
             .collect::<Result<Vec<_>, _>>()?;
+        let signing = loaded.iter().flat_map(effects::signing_of).collect();
         let set = pack_set(loaded, &vocabulary)?;
-        let signing = effects::signing_pairs(&set);
         let mut runtime = SiteRuntime::new(model, set)?;
         runtime.take_recheck_log();
         Ok(SiteState {
@@ -656,7 +661,9 @@ impl SiteState {
             seq: 1,
             engine: engine.to_string(),
             vocabulary,
+            pack_history: effects::history_with(&[], pins),
             signing,
+            created: Arc::new(body.clone()),
         })
     }
 
@@ -687,37 +694,10 @@ impl SiteState {
         }
         check_segment_engine(to)?;
         let mut state = SiteState::base(created, &checkpoint.packs, resolver, seq, to)?;
-        effects::fill_checkpoint(&mut state, checkpoint).map_err(inconsistent)?;
+        effects::fill_checkpoint(&mut state, checkpoint, resolver, seq)?;
         state.seq = seq;
         state.last_now = Some(*now);
         Ok(state)
-    }
-
-    /// This site's model, vocabulary and active pack set (as `pins`), with
-    /// no roles, permits or activities: the base a checkpoint fills.
-    fn base_from_state(&self, pins: &[PackPin]) -> SiteState {
-        let mut runtime = self.runtime.clone();
-        for id in runtime
-            .site
-            .activities()
-            .map(|ia| ia.activity.id.clone())
-            .collect::<Vec<_>>()
-        {
-            runtime.site.remove_activity(&id);
-        }
-        runtime.permits = permo_mod_permits::PermitBook::new();
-        runtime.take_recheck_log();
-        SiteState {
-            site: self.site.clone(),
-            runtime,
-            roles: RoleBook::default(),
-            packs: pins.to_vec(),
-            last_now: None,
-            seq: 1,
-            engine: self.engine.clone(),
-            vocabulary: self.vocabulary.clone(),
-            signing: effects::signing_pairs(self.runtime.site.packs()),
-        }
     }
 
     /// The checkpoint of the current state (what `EngineUpgraded` records).
@@ -743,7 +723,11 @@ impl SiteState {
     /// Rejected, changing nothing, when the site is already on the running
     /// engine, `now` is earlier than the last command time or outside the
     /// recordable years, or the event cannot be recorded faithfully.
-    pub fn upgrade(&mut self, now: Timestamp) -> Result<EventBody, CommandRejected> {
+    pub fn upgrade(
+        &mut self,
+        now: Timestamp,
+        resolver: &dyn SourceResolver,
+    ) -> Result<EventBody, CommandRejected> {
         if !self.needs_upgrade() {
             return Err(invalid(format!(
                 "site is on engine {}; no upgrade to {ENGINE_VERSION} is needed",
@@ -751,7 +735,7 @@ impl SiteState {
             )));
         }
         let mut next = self.clone();
-        let body = next.upgrade_inner(now, ENGINE_VERSION)?;
+        let body = next.upgrade_inner(now, ENGINE_VERSION, resolver)?;
         ensure_recordable(&body)?;
         *self = next;
         Ok(body)
@@ -762,20 +746,30 @@ impl SiteState {
     /// (an exact hop, as a release between two others would have recorded
     /// it). Like [`SiteState::upgrade`] otherwise.
     #[cfg(feature = "test-engine-variant")]
-    pub fn upgrade_to(&mut self, now: Timestamp, to: &str) -> Result<EventBody, CommandRejected> {
+    pub fn upgrade_to(
+        &mut self,
+        now: Timestamp,
+        to: &str,
+        resolver: &dyn SourceResolver,
+    ) -> Result<EventBody, CommandRejected> {
         let newer = engine_order(&self.engine, to) == Some(std::cmp::Ordering::Less);
         if !newer || !matches!(engine_replay(to), Some(Replay::Exact | Replay::Current)) {
             return Err(invalid(format!("no upgrade from {} to {to}", self.engine)));
         }
         let mut next = self.clone();
-        let body = next.upgrade_inner(now, to)?;
+        let body = next.upgrade_inner(now, to, resolver)?;
         ensure_recordable(&body)?;
         *self = next;
         Ok(body)
     }
 
     /// Re-checks every live permit and records the move to engine `to`.
-    fn upgrade_inner(&mut self, now: Timestamp, to: &str) -> Result<EventBody, CommandRejected> {
+    fn upgrade_inner(
+        &mut self,
+        now: Timestamp,
+        to: &str,
+        resolver: &dyn SourceResolver,
+    ) -> Result<EventBody, CommandRejected> {
         check_time("upgrade time", now)?;
         if let Some(last) = self.last_now
             && now < last
@@ -788,42 +782,35 @@ impl SiteState {
         let from = std::mem::replace(&mut self.engine, to.to_string());
         self.last_now = Some(now);
         self.seq += 1;
-        let checkpoint = effects::snapshot(self);
-        // The checkpoint must load back into exactly this state, or a later
-        // breaking engine could not open the site: refused now, at write
-        // time, rather than found at read time.
-        let mut reloaded = self.base_from_state(&checkpoint.packs);
-        let round_trip = effects::fill_checkpoint(&mut reloaded, &checkpoint).map(|()| {
-            reloaded.seq = self.seq;
-            reloaded.last_now = self.last_now;
-            reloaded.same_state(self)
-        });
-        match round_trip {
-            Ok(true) => {}
-            Ok(false) => {
-                return Err(CommandRejected::Unrecordable {
-                    reason: "the checkpoint does not load back into the upgraded state".into(),
-                });
-            }
-            Err(reason) => {
-                return Err(CommandRejected::Unrecordable {
-                    reason: format!("the checkpoint is not well formed: {reason}"),
-                });
-            }
-        }
-        Ok(EventBody::EngineUpgraded {
+        let body = EventBody::EngineUpgraded {
             from,
             to: to.to_string(),
             now,
             rechecks,
-            checkpoint,
-        })
+            checkpoint: effects::snapshot(self),
+        };
+        // The checkpoint must load back, through the path a breaking engine
+        // opens the site by, into exactly this state: refused now, at write
+        // time, rather than found at read time.
+        let unrecordable = |reason: String| CommandRejected::Unrecordable { reason };
+        let reloaded = SiteState::from_checkpoint(&self.created, &body, self.seq, resolver)
+            .map_err(|e| unrecordable(format!("the checkpoint does not load: {e}")))?;
+        if !reloaded.same_state(self) {
+            return Err(unrecordable(
+                "the checkpoint does not load back into the upgraded state".into(),
+            ));
+        }
+        Ok(body)
     }
 
     /// Replays a recorded `EngineUpgraded`: it must follow from the
     /// effective engine to a newer one the running engine replays (itself or
     /// an exact one), and re-executing the upgrade must reproduce it.
-    fn apply_upgrade(&mut self, body: &EventBody) -> Result<(), ReplayError> {
+    fn apply_upgrade(
+        &mut self,
+        body: &EventBody,
+        resolver: &dyn SourceResolver,
+    ) -> Result<(), ReplayError> {
         let seq = self.seq + 1;
         let EventBody::EngineUpgraded { from, to, now, .. } = body else {
             return Err(ReplayError::Inconsistent {
@@ -851,7 +838,7 @@ impl SiteState {
             )));
         }
         let produced = self
-            .upgrade_inner(*now, to)
+            .upgrade_inner(*now, to, resolver)
             .map_err(|source| ReplayError::Rejected { seq, source })?;
         let expected = encode(body)?;
         let produced = encode(&produced)?;
@@ -989,7 +976,7 @@ impl SiteState {
         resolver: &dyn SourceResolver,
     ) -> Result<(), ReplayError> {
         if matches!(body, EventBody::EngineUpgraded { .. }) {
-            return self.apply_upgrade(body);
+            return self.apply_upgrade(body, resolver);
         }
         let seq = self.seq + 1;
         if engine_replay(&self.engine) == Some(Replay::Breaking) {
@@ -1080,6 +1067,7 @@ impl SiteState {
             && self.seq == other.seq
             && self.engine == other.engine
             && self.signing == other.signing
+            && self.pack_history == other.pack_history
             && self
                 .runtime
                 .permits
@@ -1167,16 +1155,16 @@ impl SiteState {
         loaded: Result<Vec<Pack>, ReplayError>,
         now: Timestamp,
     ) -> OutcomeDto {
-        let result = loaded
-            .and_then(|packs| pack_set(packs, &self.vocabulary))
-            .and_then(|set| {
-                let signing = effects::signing_pairs(&set);
-                self.runtime.activate_packs(set, now)?;
-                Ok(signing)
-            });
+        let result = loaded.and_then(|packs| {
+            let signing: Vec<_> = packs.iter().flat_map(effects::signing_of).collect();
+            let set = pack_set(packs, &self.vocabulary)?;
+            self.runtime.activate_packs(set, now)?;
+            Ok(signing)
+        });
         match result {
             Ok(signing) => {
                 self.packs = pins.to_vec();
+                self.pack_history = effects::history_with(&self.pack_history, pins);
                 self.signing.extend(signing);
                 OutcomeDto::Ok
             }

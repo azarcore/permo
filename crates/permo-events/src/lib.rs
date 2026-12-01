@@ -31,7 +31,8 @@ pub use dto::{
 };
 pub use effects::{
     ActivityRecord, ControlRecord, Effects, HandoverRecord, OverrideOriginRecord, OverrideRecord,
-    PermitOrigin, PermitRecord, PermitStateRecord, RoleRecord, SignatureRecord, Snapshot,
+    PermitOrigin, PermitRecord, PermitStateRecord, RoleRecord, SignatureRecord, SigningRecord,
+    Snapshot,
 };
 pub use encode::{EncodeError, decode, encode};
 pub use hash::{chain_hash, content_hash, text_hash, truncate_micros};

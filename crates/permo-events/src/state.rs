@@ -2,7 +2,7 @@
 //! exactly one event recording its inputs and outputs) and verified replay
 //! (re-executing the inputs must reproduce the outputs byte-for-byte).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::Datelike;
 use permo_core::{
@@ -12,8 +12,8 @@ use permo_core::{
 use permo_mod_permits::{ActorContext, PermitError, Transition};
 use permo_mod_zones::{SiteModel, ZonesError};
 use permo_pack::{
-    Pack, PackError, PackSet, PackSources, SignableAction, Vocabulary, load_pack_from_sources,
-    load_vocabulary_from_str, statement_hash,
+    Pack, PackError, PackSet, PackSources, SignableAction, TransitionName, Vocabulary,
+    load_pack_from_sources, load_vocabulary_from_str, statement_hash,
 };
 use permo_runtime::{RuntimeError, SiteRuntime};
 use permo_spatial::Shape;
@@ -143,6 +143,11 @@ pub struct SiteState {
     /// Engine named by the latest `SiteCreated` or `EngineUpgraded`.
     pub(crate) engine: String,
     pub(crate) vocabulary: Vocabulary,
+    /// Every (transition, role) pair any pack set this site has had active
+    /// allowed to sign: the roles a recorded signature may carry, which
+    /// survives later pack activations (they may change approvals or drop
+    /// permit types).
+    pub(crate) signing: BTreeSet<(TransitionName, String)>,
 }
 
 /// Resolves, hash-checks and loads one pinned pack. `Resolve`,
@@ -639,6 +644,7 @@ impl SiteState {
             .map(|pin| load_pinned(pin, resolver, seq))
             .collect::<Result<Vec<_>, _>>()?;
         let set = pack_set(loaded, &vocabulary)?;
+        let signing = effects::signing_pairs(&set);
         let mut runtime = SiteRuntime::new(model, set)?;
         runtime.take_recheck_log();
         Ok(SiteState {
@@ -650,6 +656,7 @@ impl SiteState {
             seq: 1,
             engine: engine.to_string(),
             vocabulary,
+            signing,
         })
     }
 
@@ -684,6 +691,33 @@ impl SiteState {
         state.seq = seq;
         state.last_now = Some(*now);
         Ok(state)
+    }
+
+    /// This site's model, vocabulary and active pack set (as `pins`), with
+    /// no roles, permits or activities: the base a checkpoint fills.
+    fn base_from_state(&self, pins: &[PackPin]) -> SiteState {
+        let mut runtime = self.runtime.clone();
+        for id in runtime
+            .site
+            .activities()
+            .map(|ia| ia.activity.id.clone())
+            .collect::<Vec<_>>()
+        {
+            runtime.site.remove_activity(&id);
+        }
+        runtime.permits = permo_mod_permits::PermitBook::new();
+        runtime.take_recheck_log();
+        SiteState {
+            site: self.site.clone(),
+            runtime,
+            roles: RoleBook::default(),
+            packs: pins.to_vec(),
+            last_now: None,
+            seq: 1,
+            engine: self.engine.clone(),
+            vocabulary: self.vocabulary.clone(),
+            signing: effects::signing_pairs(self.runtime.site.packs()),
+        }
     }
 
     /// The checkpoint of the current state (what `EngineUpgraded` records).
@@ -754,12 +788,35 @@ impl SiteState {
         let from = std::mem::replace(&mut self.engine, to.to_string());
         self.last_now = Some(now);
         self.seq += 1;
+        let checkpoint = effects::snapshot(self);
+        // The checkpoint must load back into exactly this state, or a later
+        // breaking engine could not open the site: refused now, at write
+        // time, rather than found at read time.
+        let mut reloaded = self.base_from_state(&checkpoint.packs);
+        let round_trip = effects::fill_checkpoint(&mut reloaded, &checkpoint).map(|()| {
+            reloaded.seq = self.seq;
+            reloaded.last_now = self.last_now;
+            reloaded.same_state(self)
+        });
+        match round_trip {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(CommandRejected::Unrecordable {
+                    reason: "the checkpoint does not load back into the upgraded state".into(),
+                });
+            }
+            Err(reason) => {
+                return Err(CommandRejected::Unrecordable {
+                    reason: format!("the checkpoint is not well formed: {reason}"),
+                });
+            }
+        }
         Ok(EventBody::EngineUpgraded {
             from,
             to: to.to_string(),
             now,
             rechecks,
-            checkpoint: effects::snapshot(self),
+            checkpoint,
         })
     }
 
@@ -805,7 +862,9 @@ impl SiteState {
                 produced,
             });
         }
-        Ok(())
+        // The same predicates a loaded checkpoint must meet, so opening
+        // from an earlier start never checks less than loading it would.
+        effects::check_state(self).map_err(inconsistent)
     }
 
     /// Executes one command. Rejections produce no event and change
@@ -1020,6 +1079,7 @@ impl SiteState {
             && self.last_now == other.last_now
             && self.seq == other.seq
             && self.engine == other.engine
+            && self.signing == other.signing
             && self
                 .runtime
                 .permits
@@ -1109,10 +1169,15 @@ impl SiteState {
     ) -> OutcomeDto {
         let result = loaded
             .and_then(|packs| pack_set(packs, &self.vocabulary))
-            .and_then(|set| Ok(self.runtime.activate_packs(set, now)?));
+            .and_then(|set| {
+                let signing = effects::signing_pairs(&set);
+                self.runtime.activate_packs(set, now)?;
+                Ok(signing)
+            });
         match result {
-            Ok(_) => {
+            Ok(signing) => {
                 self.packs = pins.to_vec();
+                self.signing.extend(signing);
                 OutcomeDto::Ok
             }
             Err(e) => error(&activation_error(&e)),

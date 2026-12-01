@@ -1251,13 +1251,14 @@ fn encoding_of_existing_events_unchanged() {
             last_now: Some(t),
             packs: vec![],
             roles: vec![],
+            signing: vec![],
             permits: vec![],
             activities: vec![],
         },
     };
     assert_eq!(
         encode(&up).unwrap(),
-        r#"{"kind":"engine_upgraded","from":"0.2.0","to":"0.3.0","now":"2026-11-23T08:00:00Z","rechecks":[],"checkpoint":{"engine":"0.3.0","seq":2,"last_now":"2026-11-23T08:00:00Z","packs":[],"roles":[],"permits":[],"activities":[]}}"#
+        r#"{"kind":"engine_upgraded","from":"0.2.0","to":"0.3.0","now":"2026-11-23T08:00:00Z","rechecks":[],"checkpoint":{"engine":"0.3.0","seq":2,"last_now":"2026-11-23T08:00:00Z","packs":[],"roles":[],"signing":[],"permits":[],"activities":[]}}"#
     );
 }
 
@@ -2385,6 +2386,123 @@ mod guard {
             prop_assert!(replayed.same_state(&log.state));
             let rebuilt = recorded(&log.bodies, &log.resolver).unwrap();
             prop_assert!(rebuilt.same_state(&log.state));
+            // The state's checkpoint loads back into the same state.
+            if let Some(now) = log.state.last_now {
+                let up = EventBody::EngineUpgraded {
+                    from: "0.2.0".into(),
+                    to: ENGINE_VERSION.into(),
+                    now,
+                    rechecks: vec![],
+                    checkpoint: log.state.checkpoint(),
+                };
+                let loaded =
+                    SiteState::from_checkpoint(&log.bodies[0], &up, log.state.seq, &log.resolver)
+                        .unwrap();
+                prop_assert!(loaded.same_state(&log.state));
+            }
         }
     }
+}
+
+// ---- checkpoints survive pack changes ----
+
+const GOLDEN_PACK_V2: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/golden/facility-maintenance-v2"
+);
+const GOLDEN_PACK_CHANGE: &str = include_str!("golden/pack_change_log.jsonl");
+
+/// The vendored pack and its 0.2.1, which approves hot work by `issuer`
+/// (not `area-authority`) and drops the `general-maintenance` permit type.
+fn two_pack_resolver() -> (MemoryResolver, PackPin) {
+    let mut resolver = golden_resolver();
+    let v2 = read_pack_sources(Path::new(GOLDEN_PACK_V2)).unwrap();
+    let pin = pin_of(&v2);
+    resolver.0.insert(pin.clone(), v2);
+    (resolver, pin)
+}
+
+/// A 0.3.0 day behind `golden/pack_change_log.jsonl`: a general-maintenance
+/// permit is closed and a hot-work permit approved (by `area-authority`)
+/// under 0.2.0; then 0.2.1 is activated.
+fn pack_change_day() -> Log {
+    let mut log = golden_log("0.3.0");
+    let (resolver, v2) = two_pack_resolver();
+    log.resolver = resolver;
+    log.grant(at(7, 0), "alice", "requester");
+    log.grant(at(7, 0), "bob", "area-authority");
+    log.grant(at(7, 0), "ivan", "issuer");
+    log.create(at(7, 5), "gm", "general-maintenance", far_box(50.0));
+    log.transition(at(7, 10), "alice", "gm", Transition::Request);
+    log.transition(at(7, 15), "bob", "gm", Transition::Approve);
+    log.transition(at(8, 0), "ivan", "gm", Transition::Issue);
+    log.transition(at(8, 30), "alice", "gm", Transition::Complete);
+    log.transition(at(8, 35), "bob", "gm", Transition::Close);
+    log.create(at(8, 40), "hot", "hot-work", far_box(30.0));
+    log.transition(at(8, 45), "alice", "hot", Transition::Request);
+    log.transition(at(8, 50), "bob", "hot", Transition::Approve);
+    let activated = log.run(
+        Some("root"),
+        at(9, 0),
+        Command::ActivatePacks {
+            packs: vec![v2],
+            signature: None,
+        },
+    );
+    assert_eq!(outcome(&activated), OutcomeDto::Ok);
+    log.run(None, at(9, 5), Command::Tick);
+    log
+}
+
+#[test]
+fn checkpoint_survives_pack_changes() {
+    let log = pack_change_day();
+    assert_eq!(log.state_of("gm"), "closed");
+    assert_eq!(log.state_of("hot"), "approved");
+    // The active packs no longer know gm's type, nor bob's approval role.
+    let packs = log.state.runtime.site.packs();
+    assert!(
+        packs
+            .permit_type("facility-maintenance/general-maintenance")
+            .is_none()
+    );
+    let (_, hot) = packs.permit_type("facility-maintenance/hot-work").unwrap();
+    assert!(
+        !hot.approvals[&permo_pack::TransitionName::Approve]
+            .contains(&RoleId::new("area-authority"))
+    );
+    // The checkpoint keeps every role that signed and loads back.
+    let cp = log.state.checkpoint();
+    assert!(
+        cp.signing
+            .iter()
+            .any(|s| s.role == "area-authority"
+                && s.transition == permo_pack::TransitionName::Approve)
+    );
+    let up = EventBody::EngineUpgraded {
+        from: "0.2.0".into(),
+        to: ENGINE_VERSION.into(),
+        now: log.state.last_now.unwrap(),
+        rechecks: vec![],
+        checkpoint: cp,
+    };
+    let loaded =
+        SiteState::from_checkpoint(&log.bodies[0], &up, log.state.seq, &log.resolver).unwrap();
+    assert!(loaded.same_state(&log.state));
+    assert!(
+        replay(&log.bodies, &log.resolver)
+            .unwrap()
+            .same_state(&log.state)
+    );
+    assert!(
+        recorded(&log.bodies, &log.resolver)
+            .unwrap()
+            .same_state(&log.state)
+    );
+    let text: String = log
+        .bodies
+        .iter()
+        .map(|b| encode(b).unwrap() + "\n")
+        .collect();
+    assert_eq!(text, GOLDEN_PACK_CHANGE);
 }

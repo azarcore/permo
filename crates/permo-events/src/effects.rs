@@ -43,7 +43,7 @@ use permo_mod_permits::{
     AttachedControl, Override, OverrideOrigin, PendingHandover, Permit, PermitState, Signature,
     Transition, transition_allowed,
 };
-use permo_pack::TransitionName;
+use permo_pack::{PackSet, TransitionName};
 use permo_spatial::{Aabb, Shape};
 use serde::{Deserialize, Serialize};
 
@@ -89,6 +89,13 @@ pub struct Effects {
     /// succeeded and needed one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signer_role: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SigningRecord {
+    pub transition: TransitionName,
+    pub role: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,6 +234,9 @@ pub struct Snapshot {
     pub packs: Vec<PackPin>,
     /// Every (actor, role) held, in actor then role order.
     pub roles: Vec<RoleRecord>,
+    /// Every (transition, role) any pack set active on this site allowed to
+    /// sign, in transition then role order (see `SiteState`'s signing set).
+    pub signing: Vec<SigningRecord>,
     /// Every permit, terminal ones included, in id order.
     pub permits: Vec<PermitRecord>,
     /// Every activity with its reach, in id order.
@@ -748,6 +758,14 @@ pub(crate) fn snapshot(state: &SiteState) -> Snapshot {
         last_now: state.last_now,
         packs: state.packs.clone(),
         roles: role_records(role_pairs(&state.roles).into_iter()),
+        signing: state
+            .signing
+            .iter()
+            .map(|(transition, role)| SigningRecord {
+                transition: *transition,
+                role: role.clone(),
+            })
+            .collect(),
         permits: state
             .runtime
             .permits
@@ -763,23 +781,76 @@ pub(crate) fn snapshot(state: &SiteState) -> Snapshot {
     }
 }
 
-/// Fills `state` (built from `SiteCreated` with the checkpoint's packs, no
+/// Every (transition, role) pair `packs` allow to sign, over all their
+/// permit types' approvals.
+pub(crate) fn signing_pairs(packs: &PackSet) -> BTreeSet<(TransitionName, String)> {
+    packs
+        .permit_types()
+        .into_iter()
+        .flat_map(|(_, pt)| {
+            pt.approvals
+                .iter()
+                .flat_map(|(t, roles)| roles.iter().map(move |r| (*t, r.as_str().to_string())))
+        })
+        .collect()
+}
+
+/// The predicates every site state meets, checked on a loaded checkpoint
+/// and after every re-executed upgrade: the permit-activity rule, every
+/// signature's (transition, role) one the site's packs have allowed (the
+/// accumulated `signing` set, which survives pack activations that change
+/// approvals or drop permit types), and at least one site admin.
+pub(crate) fn check_state(state: &SiteState) -> Result<(), String> {
+    for p in state.runtime.permits.permits() {
+        for sig in &p.signatures {
+            let pair = (sig.transition, sig.role.as_str().to_string());
+            if !state.signing.contains(&pair) {
+                return Err(format!(
+                    "permit {}: role {} never signed {:?} on this site",
+                    p.id, sig.role, sig.transition
+                ));
+            }
+        }
+    }
+    if state.roles.holders_of(SITE_ADMIN).is_empty() {
+        return Err("no site admin remains".into());
+    }
+    check_permit_activities(state)
+}
+
+/// Fills `state` (the site's model and the checkpoint's pack set, no
 /// permits, activities or roles) from checkpoint `cp`, checking it is well
-/// formed: ids unique and in order, every permit with its origin and of a
-/// permit type of the packs, every signature's role one the permit type
-/// requires for that transition, activities rebuilding to their recorded
-/// reach, the permit-activity rule, and at least one site admin.
+/// formed: ids unique and in order, every permit with its origin, the
+/// signing set covering the active packs' approvals, activities rebuilding
+/// to their recorded reach, and [`check_state`]. A permit's type is not
+/// required to exist in the active packs: an activation may drop a permit
+/// type (only the work types of activities are re-validated, and are here
+/// too, by `add_activity`).
 pub(crate) fn fill_checkpoint(state: &mut SiteState, cp: &Snapshot) -> Result<(), String> {
     let roles_ordered = cp
         .roles
         .windows(2)
         .all(|w| matches!(w, [a, b] if (&a.actor, &a.role) < (&b.actor, &b.role)));
+    let signing_ordered = cp
+        .signing
+        .windows(2)
+        .all(|w| matches!(w, [a, b] if (a.transition, &a.role) < (b.transition, &b.role)));
     if !ordered(cp.permits.iter().map(|p| p.id.as_str()))
         || !ordered(cp.activities.iter().map(|a| a.id.as_str()))
         || !roles_ordered
+        || !signing_ordered
     {
         return Err("checkpoint lists an id twice or out of order".into());
     }
+    let signing: BTreeSet<(TransitionName, String)> = cp
+        .signing
+        .iter()
+        .map(|s| (s.transition, s.role.clone()))
+        .collect();
+    if !state.signing.is_subset(&signing) {
+        return Err("checkpoint signing roles omit the active packs' approvals".into());
+    }
+    state.signing = signing;
     for record in &cp.activities {
         let activity = record.to_activity()?;
         let id = activity.id.clone();
@@ -800,37 +871,14 @@ pub(crate) fn fill_checkpoint(state: &mut SiteState, cp: &Snapshot) -> Result<()
         if record.created.is_none() {
             return Err(format!("permit {} has no origin", record.id));
         }
-        let permit = record.to_permit(None)?;
-        let packs = state.runtime.site.packs();
-        let Some((_, pt)) = packs.permit_type(&permit.permit_type) else {
-            return Err(format!(
-                "permit {}: unknown permit type {}",
-                record.id, permit.permit_type
-            ));
-        };
-        for sig in &permit.signatures {
-            let known = pt
-                .approvals
-                .get(&sig.transition)
-                .is_some_and(|roles| roles.contains(&sig.role));
-            if !known {
-                return Err(format!(
-                    "permit {}: role {} does not sign {:?}",
-                    record.id, sig.role, sig.transition
-                ));
-            }
-        }
-        state.runtime.permits.put_recorded(permit);
+        state.runtime.permits.put_recorded(record.to_permit(None)?);
     }
     for r in &cp.roles {
         state
             .roles
             .grant(ActorId::new(r.actor.clone()), RoleId::new(r.role.clone()));
     }
-    if state.roles.holders_of(SITE_ADMIN).is_empty() {
-        return Err("checkpoint names no site admin".into());
-    }
-    check_permit_activities(state)
+    check_state(state)
 }
 
 // ---- recorded apply ----
@@ -1172,6 +1220,7 @@ pub(crate) fn apply(
                 .map(|pin| load_pinned(pin, resolver, seq))
                 .collect::<Result<Vec<_>, _>>()?;
             let set = pack_set(loaded, &state.vocabulary)?;
+            state.signing.extend(signing_pairs(&set));
             state
                 .runtime
                 .install_packs(set)
@@ -1247,6 +1296,23 @@ pub(crate) fn apply(
             .cloned();
         let permit = record.to_permit(prior.as_ref()).map_err(fail)?;
         check_permit(prior.as_ref(), &permit, body, signer).map_err(fail)?;
+        let signed_before = prior.as_ref().map_or(0, |p| p.signatures.len());
+        if let Some(sig) = permit.signatures.get(signed_before) {
+            // Signed under the packs active now: their approvals decide.
+            let allowed = state
+                .runtime
+                .site
+                .packs()
+                .permit_type(&permit.permit_type)
+                .and_then(|(_, pt)| pt.approvals.get(&sig.transition))
+                .is_some_and(|roles| roles.contains(&sig.role));
+            if !allowed {
+                return Err(fail(format!(
+                    "permit {}: role {} does not sign {:?}",
+                    record.id, sig.role, sig.transition
+                )));
+            }
+        }
         if let Target::Transition(_, OutcomeDto::State { .. }) = target(body, &record.id) {
             let added = prior
                 .as_ref()
@@ -1318,6 +1384,9 @@ pub(crate) fn apply(
             )));
         }
         state.roles.revoke(&actor, &RoleId::new(r.role.clone()));
+    }
+    if state.roles.holders_of(SITE_ADMIN).is_empty() {
+        return Err(fail("the last site admin was revoked".into()));
     }
 
     // Permits and their activities agree; every re-checked activity exists.

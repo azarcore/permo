@@ -123,6 +123,20 @@ pub enum ReplayError {
     },
 }
 
+impl ReplayError {
+    /// Whether this error means the build is unable to check the log (an
+    /// engine it does not know, pack sources absent, a breaking replay over
+    /// events without effects), as opposed to the log or its packs being
+    /// wrong. Allow-list: every other error is a failure.
+    pub fn is_inability(&self) -> bool {
+        match self {
+            ReplayError::UnknownEngine { .. } | ReplayError::Resolve { .. } => true,
+            ReplayError::Inconsistent { reason, .. } => reason == NO_EFFECTS,
+            _ => false,
+        }
+    }
+}
+
 /// Why a command produced no event.
 enum Refusal {
     Rejected(CommandRejected),
@@ -1725,7 +1739,11 @@ fn value_diffs(mut recorded: serde_json::Value, mut produced: serde_json::Value)
     if rec_fx != new_fx && (!out.is_empty() || !rec_fx.is_null()) {
         let mut fx = Vec::new();
         diff_json("effects", &rec_fx, &new_fx, &mut fx);
-        out.push(format!("effects differ ({} fields)", fx.len().max(1)));
+        let n = fx.len().max(1);
+        out.push(format!(
+            "effects differ ({n} field{})",
+            if n == 1 { "" } else { "s" }
+        ));
     }
     out
 }
@@ -1866,7 +1884,7 @@ mod tests {
             both,
             vec![
                 "decision.verdict: \"green\" -> \"red\"".to_string(),
-                "effects differ (1 fields)".to_string()
+                "effects differ (1 field)".to_string()
             ]
         );
         // Decision differs, recorded effects null: the event is reported for

@@ -415,6 +415,7 @@ async fn verify_without_pack_sources_keeps_its_chain_verdict(pool: PgPool) {
         let lines: Vec<&str> = out.lines().collect();
         assert!(lines[0].starts_with("ok: 13 events, head 13 "), "{out}");
         assert!(lines[1].starts_with("segments: not checked ("), "{out}");
+        assert!(lines[1].contains("PackNotFound"), "{out}");
         assert!(!out.contains("segment engine"), "{out}");
     }
 }
@@ -454,4 +455,32 @@ async fn verify_fails_on_a_divergence_in_a_re_executed_segment(pool: PgPool) {
     let msg = format!("{err}");
     assert!(msg.contains("Divergence"), "{msg}");
     assert!(msg.contains("hash chain itself verified"), "{msg}");
+}
+
+/// Tampered pack files are an integrity failure, not an inability: verify
+/// fails (naming the variant) and the chain verdict is still in the message.
+#[sqlx::test]
+async fn verify_fails_on_tampered_pack_files(pool: PgPool) {
+    let store = Store::from_pool(pool.clone());
+    seed_bodies(&store, &golden_bodies(), true).await;
+    sqlx::query("ALTER TABLE pack_files DISABLE TRIGGER ALL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE pack_files SET content = content || ' ' WHERE file_name = 'pack.toml'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE pack_files ENABLE TRIGGER ALL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for recheck in [false, true] {
+        let err = store_cmd::events_verify(&store, "demo", recheck)
+            .await
+            .unwrap_err();
+        let msg = format!("{err}");
+        assert!(msg.contains("PackHashMismatch"), "{msg}");
+        assert!(msg.contains("ok: 13 events, head 13 "), "{msg}");
+    }
 }

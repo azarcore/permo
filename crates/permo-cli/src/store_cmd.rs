@@ -15,7 +15,7 @@ use permo_events::{
 };
 use permo_pack::read_pack_sources;
 use permo_service::SiteService;
-use permo_store::{Store, TokenId};
+use permo_store::{Store, StoreError, TokenId};
 
 /// A usage error (exit code 2).
 #[derive(Debug, thiserror::Error)]
@@ -96,33 +96,30 @@ enum Segments {
     NotChecked(String),
 }
 
-/// A segment failure that is a verdict, not an inability to check.
-fn is_segment_failure(e: &ReplayError) -> bool {
-    matches!(
-        e,
-        ReplayError::Divergence { .. }
-            | ReplayError::Rejected { .. }
-            | ReplayError::Inconsistent { .. }
-    )
-}
-
-/// Plans and replays the verified log (read-only). Only a `Divergence`,
-/// `Rejected` or `Inconsistent` is an error.
+/// Plans and replays the verified log (read-only). Only genuine inability
+/// is "not checked" (`ReplayError::is_inability`; a pin that was never
+/// published, `StoreError::PackNotFound`); every other error, pack integrity
+/// failures included, is an error.
 async fn check_segments(store: &Store, bodies: &[EventBody]) -> Result<Segments> {
     let failed = |e: ReplayError| anyhow!("replay failed: {e} ({e:?})");
     let plan = match replay_plan(bodies) {
         Ok(plan) => plan,
-        Err(e) if is_segment_failure(&e) => return Err(failed(e)),
-        Err(e) => return Ok(Segments::NotChecked(e.to_string())),
+        Err(e) if e.is_inability() => return Ok(Segments::NotChecked(format!("{e} ({e:?})"))),
+        Err(e) => return Err(failed(e)),
     };
     let resolver = match store.resolver_for(bodies).await {
         Ok(r) => r,
-        Err(e) => return Ok(Segments::NotChecked(format!("pack sources: {e}"))),
+        Err(e @ StoreError::PackNotFound { .. }) => {
+            return Ok(Segments::NotChecked(format!(
+                "pack sources absent: {e} ({e:?})"
+            )));
+        }
+        Err(e) => return Err(anyhow!("pack sources failed: {e} ({e:?})")),
     };
     match replay(bodies, &resolver) {
         Ok(_) => Ok(Segments::Checked(plan, resolver)),
-        Err(e) if is_segment_failure(&e) => Err(failed(e)),
-        Err(e) => Ok(Segments::NotChecked(e.to_string())),
+        Err(e) if e.is_inability() => Ok(Segments::NotChecked(format!("{e} ({e:?})"))),
+        Err(e) => Err(failed(e)),
     }
 }
 
@@ -132,10 +129,11 @@ async fn check_segments(store: &Store, bodies: &[EventBody]) -> Result<Segments>
 /// starting checkpoint). With `recheck`, every segment of an older engine is
 /// also re-executed under the running engine and each event it would decide
 /// differently is listed (informational). The chain verdict is always
-/// printed first; a log this build cannot plan or resolve prints
-/// `segments: not checked (reason)` and still succeeds. Failure (with the
-/// error's variant name) is only a broken chain or a `Divergence`,
-/// `Rejected` or `Inconsistent` in a re-executed or recorded segment.
+/// printed first; a build that is unable to check the segments (unknown
+/// engine, pack sources absent, a breaking replay without effects) prints
+/// `segments: not checked (reason)` and still succeeds. Anything else (a
+/// broken chain, a pack that fails its integrity checks, a divergence, ...)
+/// fails, with the error's variant name.
 pub async fn events_verify(store: &Store, site: &str, recheck: bool) -> Result<String> {
     let (report, bodies) = store
         .verify_chain_bodies(&SiteId::new(site))

@@ -931,7 +931,7 @@ fn engine_history_is_ordered_and_ends_with_current() {
 }
 
 #[test]
-fn unknown_or_newer_engine_refused() {
+fn sr_eng_013_unknown_or_newer_engine_refused() {
     // Unknown at the start of a log, and newer than the running engine.
     for version in ["0.0.0-other", "0.1.0", "0.4.0", "9.9.9"] {
         match SiteState::create(&site_created_by(version), &resolver()) {
@@ -1022,7 +1022,7 @@ fn golden_bodies() -> Vec<EventBody> {
 }
 
 #[test]
-fn zero_two_log_replays_exactly_under_zero_three() {
+fn sr_eng_011_zero_two_log_replays_exactly_under_zero_three() {
     let bodies = golden_bodies();
     assert_eq!(bodies.len(), 18);
     let EventBody::SiteCreated { engine_version, .. } = &bodies[0] else {
@@ -1045,7 +1045,7 @@ fn zero_two_log_replays_exactly_under_zero_three() {
 }
 
 #[test]
-fn upgrade_event_rechecks_live_permits_and_replays() {
+fn sr_eng_012_upgrade_event_rechecks_live_permits_and_replays() {
     // The golden log's first nine events leave the gas permit active.
     let mut log = old_site(9);
     assert_eq!(log.state_of("gas"), "active");

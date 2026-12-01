@@ -2,7 +2,7 @@
 
 Notes for whoever runs `permo serve`. Design and rules:
 `docs/design/2026-11-24-permo-multi-instance-design.md`. Safety
-requirements: SR-SRV-013 to SR-SRV-017 in `docs/safety/requirements.md`.
+requirements: SR-SRV-013 to SR-SRV-017, SR-ENG-011 to SR-ENG-013 in `docs/safety/requirements.md`.
 
 ## Running several instances
 
@@ -114,17 +114,84 @@ permit) before retrying after `timeout`. `503 outcome_unknown` means the same.
   instance of another engine version could start next to it. Fix the
   connection or stop the instance.
 
-### Upgrades: stop all, then start
+### Upgrades
 
-Instances of different engine versions must never run together. Each instance
-records its version in a heartbeat row (refreshed every 10 s, removed on a
-graceful stop). An instance that starts while a peer with another version has
-been seen in the last 30 s **refuses to start** and names the peer
-(SR-SRV-017).
+Each instance records its engine version in a heartbeat row (refreshed every
+10 s, removed on a graceful stop). A site is upgraded to a newer engine the
+first time a new instance opens it: the instance records an `EngineUpgraded`
+event, which re-checks every live permit under the new engine (a permit the new
+engine judges unsafe is suspended) and records the result in the log. This
+happens at startup, before the instance serves the site, and only on an
+instance that is not fenced. A site that is not opened stays on its old engine.
+Until the upgrade is recorded the site refuses every command.
 
-So an upgrade is: stop every instance, wait for them to stop (a killed
-instance's row expires after 30 s), start the new build. No rolling upgrades
-yet.
+**An instance refuses to start** while a peer seen in the last 30 s runs an
+engine it does not know, or one older than 0.3.0, and names the peer
+(SR-SRV-017). Versions from 0.3.0 on can run together.
+
+**From 0.2.0 to 0.3.0 (stop all, then start).** 0.2.0 cannot read
+`engine_upgraded` and cannot drain, so it must never run beside a newer
+build. Stop every instance, wait for them to stop (a killed instance's row
+expires after 30 s), then start the new build. The first start upgrades each
+site; the old 0.2.0 events are replayed and re-proved under the new engine.
+
+**From 0.3.0 on (rolling).**
+
+1. Start the new instances. Each upgrades the sites it opens.
+2. Watch the old instances' `GET /api/ready` (no authentication needed). It
+   answers `200 {"ready": true}` while the instance serves every site, and
+   `503 {"ready": false, "reason": "draining"}` once any site has been
+   upgraded past it. Take a draining instance out of the load balancer.
+3. Stop the old instances.
+
+A site upgraded past an old instance answers `503 upgraded` there, for reads,
+writes and streams: the old instance never writes to it and the site is not
+quarantined. Clients retry (the web UI shows the site unavailable and retries);
+the new instances serve it. Until the old instance is stopped it can still show
+reads from its pre-upgrade state, and an instance that is fenced, or that has
+opened a site but not yet upgraded it, serves reads from the old engine's
+state while it refuses writes; route reads to the new instances.
+
+An instance that finds a log it does not know how to read (a corrupt version,
+an older or unrecognised one) does not drain: it fails loudly instead.
+
+Always run `scripts/check.sh` in CI, not a bare `cargo test`: the rolling-peer
+tests need the engine-variant builds that the script runs.
+
+### Verifying a site's log
+
+`permo events verify --site S [--recheck]` (with the store's database URL as for
+the other `events` commands) verifies the hash chain, then replays the log as
+a server open would, read-only. It never records anything. Lines:
+
+| Line | Meaning |
+|------|---------|
+| `ok: N events, head SEQ HASH` | The hash chain is sound. Always printed first, even when the next steps cannot run. |
+| `prefix to seq N: chain only` | Events up to N lie before the checkpoint the replay starts from, and are checked by the hash chain only. |
+| `segment engine V seq A..B: re-executed` | That stretch was written by an engine that the running engine replays exactly; every event was re-executed and compared. |
+| `segment engine V seq A..B: applied as recorded` | A breaking older engine: its recorded `effects` were applied after consistency checks, not re-proved. |
+| `segment ... : chain only` | Checked by the hash chain only. |
+| `segments: not checked (reason)` | This build cannot plan or resolve the log (an unknown engine, a pack source that is missing). The chain verdict above still stands; the command succeeds. |
+
+The command fails (exit 1) on a broken chain, or on a divergence, rejection or
+inconsistency in a re-executed or recorded segment; the error says that the
+chain itself verified when it did.
+
+`--recheck` additionally re-executes every older segment under the running
+engine and lists the events it would decide differently:
+
+| Line | Meaning |
+|------|---------|
+| `recheck under engine V: no older event decides differently` | The running engine agrees with every older decision. |
+| `recheck under engine V: N older event(s) would decide differently` | Followed by one `seq N kind` line per such event with the changed fields (for example `decision.verdict green -> red`) and one `effects differ (N fields)` line. |
+| `recheck note: ...` | A note on events the recheck skipped or could not compare. |
+| `recheck: not run (segments not checked)` | The segments could not be planned. |
+
+The recheck is information only and does not change the exit code. Run it
+after an upgrade, and whenever the log's history is in doubt: it is the one
+check that catches a forgery that was re-hashed along the whole chain and made
+internally consistent in a segment applied as recorded (see H21 in
+`docs/safety/hazard-log.md`).
 
 ### Old single-instance servers
 
@@ -132,7 +199,7 @@ A server from before multi-instance support holds the database's instance
 lock exclusively. It and the new instances exclude each other, in both
 directions: a new instance is refused while an old server runs, and an old
 server is refused while any new instance runs. Move to the new build by
-stopping the old server first, as for any upgrade.
+stopping the old server first, as for the 0.2.0 to 0.3.0 upgrade.
 
 ### What an instance does when the database is away
 

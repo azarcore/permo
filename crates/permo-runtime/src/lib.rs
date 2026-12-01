@@ -126,7 +126,9 @@ impl SiteRuntime {
     }
 
     /// Re-checks every gated activity (every live permit) against the
-    /// current engine (the site-wide re-check of pack activation and ticks),
+    /// current engine. Not for live command paths outside `SiteState`: every
+    /// re-check must be recorded in an event, which `SiteState::upgrade` does.
+    /// (The site-wide re-check of pack activation and ticks),
     /// without changing the pack set or expiring anything. Results are also
     /// appended to the re-check log.
     pub fn recheck_all(&mut self, now: Timestamp) -> Vec<RecheckOutcome> {

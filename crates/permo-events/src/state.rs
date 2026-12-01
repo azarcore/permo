@@ -630,7 +630,8 @@ impl SiteState {
         &self.engine
     }
 
-    /// Whether the effective engine is older than the running one.
+    /// Whether the effective engine is older than the running one. False for
+    /// an unknown engine, which `create` refuses, so no built state has one.
     pub fn needs_upgrade(&self) -> bool {
         engine_order(&self.engine, ENGINE_VERSION) == Some(std::cmp::Ordering::Less)
     }
@@ -729,6 +730,15 @@ impl SiteState {
         env: CommandEnvelope,
         resolver: &dyn SourceResolver,
     ) -> Result<EventBody, CommandRejected> {
+        if self.needs_upgrade() {
+            // A site never takes a write from a newer engine than the one
+            // its last segment names: it must be upgraded first (replay
+            // goes through `apply`, which is unaffected).
+            return Err(invalid(format!(
+                "site is on engine {}; upgrade it to {ENGINE_VERSION} first",
+                self.engine
+            )));
+        }
         let mut next = self.clone();
         let body = next
             .execute_inner(env, resolver, false)

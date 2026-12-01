@@ -20,6 +20,7 @@ use permo_pack::{
     PackSources, SignableAction, load_pack_from_sources, read_pack_sources, statement_hash,
 };
 use permo_spatial::{Aabb, Shape, Vec3};
+use sha2::Digest;
 
 const VOCAB: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -980,8 +981,40 @@ fn unknown_or_newer_engine_refused() {
 }
 
 const GOLDEN: &str = include_str!("golden/zero_two_log.jsonl");
+const GOLDEN_PACK: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/golden/facility-maintenance"
+);
+
+/// Resolves the golden log's pinned pack from the vendored copy, so the
+/// fixture does not move when `packs/facility-maintenance` is edited.
+fn golden_resolver() -> MemoryResolver {
+    let s = read_pack_sources(Path::new(GOLDEN_PACK)).unwrap();
+    MemoryResolver(BTreeMap::from([(pin_of(&s), s)]))
+}
+
+/// A site on engine 0.2.0 built by replaying the first `n` events of the
+/// golden log (the only way to hold an old-engine site: commands on one are
+/// refused).
+fn old_site(n: usize) -> Log {
+    let bodies = golden_bodies()[..n].to_vec();
+    let resolver = golden_resolver();
+    let state = replay(&bodies, &resolver).unwrap();
+    assert_eq!(state.effective_engine(), "0.2.0");
+    Log {
+        state,
+        bodies,
+        resolver,
+    }
+}
 
 fn golden_bodies() -> Vec<EventBody> {
+    // Captured from 0.2.0 code at base commit 5f715aa; must never change.
+    let digest = hex::encode(sha2::Sha256::digest(GOLDEN.as_bytes()));
+    assert_eq!(
+        digest,
+        "690cd75707fcba7fe74c68730a310ce8ab348dcdabd81d2ac04f712849cd0139"
+    );
     GOLDEN.lines().map(|l| decode(l).unwrap()).collect()
 }
 
@@ -993,7 +1026,7 @@ fn zero_two_log_replays_exactly_under_zero_three() {
         panic!("site_created");
     };
     assert_eq!(engine_version, "0.2.0");
-    let state = replay(&bodies, &resolver()).unwrap();
+    let state = replay(&bodies, &golden_resolver()).unwrap();
     assert_eq!(state.seq, 18);
     assert_eq!(state.effective_engine(), "0.2.0");
     assert!(state.needs_upgrade());
@@ -1003,21 +1036,15 @@ fn zero_two_log_replays_exactly_under_zero_three() {
         changed.clear();
     }
     assert!(matches!(
-        replay(&tampered, &resolver()),
+        replay(&tampered, &golden_resolver()),
         Err(ReplayError::Divergence { .. })
     ));
 }
 
 #[test]
 fn upgrade_event_rechecks_live_permits_and_replays() {
-    let mut log = Log::on("0.2.0");
-    log.grant(at(7, 0), "alice", "requester");
-    log.grant(at(7, 0), "bob", "area-authority");
-    log.grant(at(7, 0), "ivan", "issuer");
-    log.create(at(7, 5), "gas", "gas-line-work", plant_room());
-    log.transition(at(7, 10), "alice", "gas", Transition::Request);
-    log.transition(at(7, 20), "bob", "gas", Transition::Approve);
-    log.transition(at(8, 0), "ivan", "gas", Transition::Issue);
+    // The golden log's first nine events leave the gas permit active.
+    let mut log = old_site(9);
     assert_eq!(log.state_of("gas"), "active");
     assert_eq!(log.state.effective_engine(), "0.2.0");
     assert!(log.state.needs_upgrade());
@@ -1101,7 +1128,65 @@ fn upgrade_event_rechecks_live_permits_and_replays() {
     if let EventBody::EngineUpgraded { now, .. } = &mut tampered[upgrade_at] {
         *now = at(8, 6);
     }
-    assert!(replay(&tampered, &log.resolver).is_err());
+    match replay(&tampered, &log.resolver) {
+        Err(ReplayError::Divergence { seq, .. }) => assert_eq!(seq, upgrade_at as i64 + 1),
+        other => panic!("expected Divergence, got {:?}", other.err()),
+    }
+}
+
+#[test]
+fn command_on_site_needing_upgrade_rejected() {
+    let mut log = old_site(9);
+    assert!(log.state.needs_upgrade());
+    let (seq, last_now) = (log.state.seq, log.state.last_now);
+    for command in [
+        Command::Tick,
+        Command::GrantRole {
+            actor: ActorId::new("zed"),
+            role: RoleId::new("requester"),
+        },
+    ] {
+        let actor = matches!(command, Command::Tick)
+            .then_some(None)
+            .unwrap_or(Some("root"));
+        let env = CommandEnvelope {
+            actor: actor.map(ActorId::new),
+            now: at(9, 0),
+            command,
+        };
+        assert!(matches!(
+            log.state.execute(env, &log.resolver),
+            Err(CommandRejected::InvalidInput { .. })
+        ));
+    }
+    assert_eq!((log.state.seq, log.state.last_now), (seq, last_now));
+    // After the upgrade the same command is accepted.
+    log.state.upgrade(at(8, 5)).unwrap();
+    log.run(None, at(9, 0), Command::Tick);
+}
+
+#[test]
+fn second_engine_marker_after_valid_upgrade_is_inconsistent() {
+    let mut log = old_site(9);
+    let up = log.state.upgrade(at(8, 5)).unwrap();
+    log.bodies.push(up);
+    assert!(replay(&log.bodies, &log.resolver).is_ok());
+    for (from, to) in [("0.3.0", "0.3.0"), ("0.3.0", "0.2.0")] {
+        let mut bodies = log.bodies.clone();
+        bodies.push(EventBody::EngineUpgraded {
+            from: from.into(),
+            to: to.into(),
+            now: at(8, 6),
+            rechecks: vec![],
+        });
+        assert!(
+            matches!(
+                replay(&bodies, &log.resolver),
+                Err(ReplayError::Inconsistent { seq: 11, .. })
+            ),
+            "{from}->{to}"
+        );
+    }
 }
 
 #[test]
@@ -1144,7 +1229,7 @@ fn encoding_of_existing_events_unchanged() {
     // Re-executing the 0.2.0 log under the running engine reproduces the
     // same bytes.
     let bodies = golden_bodies();
-    let replayed = replay(&bodies, &resolver()).unwrap();
+    let replayed = replay(&bodies, &golden_resolver()).unwrap();
     assert_eq!(replayed.seq, lines.len() as i64);
     // The new event is additive: its own encoding.
     let t = at(8, 0);

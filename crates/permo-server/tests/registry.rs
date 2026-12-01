@@ -96,6 +96,8 @@ fn cfg() -> ActorConfig {
         tick_interval: Duration::from_secs(30),
         hook: None,
         event_time: permo_server::EventTime::Injected,
+        write_bound: Duration::from_secs(3600),
+        fence: None,
     }
 }
 

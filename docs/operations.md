@@ -38,11 +38,21 @@ reconnects and catches every open site up, so a lost notification is never
 lost for good (SR-SRV-015).
 
 That connection must be a **direct** PostgreSQL connection. `LISTEN` does not
-work through a pooler in transaction mode (PgBouncer's default). If
-`database_url` goes through such a pooler, set `listen_database_url` (file
-key; environment `PERMO_LISTEN_DATABASE_URL`) to a direct URL of the same
-database. Unset, the listener uses `database_url`. Everything else, including
-the advisory locks, works through transaction pooling.
+work through a pooler in transaction mode (PgBouncer's default), and neither
+do the two other things that need a session: the **instance lock** (a
+session-level shared advisory lock, held for as long as the instance runs) and
+the **migrations** (sqlx takes a session-level advisory lock). So
+`listen_database_url` (file key; environment `PERMO_LISTEN_DATABASE_URL`) is
+"the direct URL": the listener, the instance lock and the migrations all use
+it. Unset, they use `database_url`. If `database_url` goes through a
+transaction-mode pooler, set `listen_database_url` to a direct URL of the same
+database. Everything else works through transaction pooling: site writes and
+the sign-in throttle take transaction-scoped advisory locks only.
+
+An instance checks its lock connection every 10 s. If the session was lost it
+takes the shared lock again. If an old single-instance server holds the key
+exclusively by then, the instance logs an error and **refuses writes**
+(`503 fenced`) until the lock can be taken again; reads still work.
 
 ### Connections
 
@@ -51,7 +61,7 @@ their own, apart from reads, sign-in and the throttle. `writer_max_connections`
 (environment `PERMO_WRITER_MAX_CONNECTIONS`, default 8) sizes it: it caps how
 many writes one instance can have in flight at once. A server uses that
 pool, a main pool of 10 connections (fixed), one listener connection and one
-that holds the instance lock, so plan for `writer_max_connections + 12` database
+that holds the instance lock (both direct, see above), so plan for `writer_max_connections + 12` database
 connections per instance, and
 keep the sum over all instances below PostgreSQL's `max_connections`.
 
@@ -81,6 +91,24 @@ reply window and answer `503 timeout`. That means the **outcome is unknown**:
 the command may still run when its turn comes. Read the site's events (or the
 permit) before retrying after `timeout`. `503 outcome_unknown` means the same.
 
+### When an instance or the database misbehaves
+
+- **A frozen or partitioned instance** cannot hold a site for good. A write's
+  transaction is ended by the database after 10 s idle (and no statement may
+  run longer than 10 s), which releases the site lock; the instance's actor
+  gives up on a write after 12 s (`503 outcome_unknown`, then the site is
+  reopened from the log). Until then other instances answer `503 busy`.
+- **Saturated writers.** A write that cannot get a writer connection within
+  2 s answers `503 busy` too.
+- **The database clock steps back** (for instance a failover to a server with
+  a slower clock): event times may not go backwards, so writes are refused
+  with `time_went_backwards` until the clock has caught up. Nothing is
+  recorded meanwhile; reads are unaffected.
+- **Heartbeats fail for more than 30 s** (logged at error level: "heartbeats
+  keep failing"): the other instances now treat this one as gone, so a new
+  instance of another engine version could start next to it. Fix the
+  connection or stop the instance.
+
 ### Upgrades: stop all, then start
 
 Instances of different engine versions must never run together. Each instance
@@ -107,3 +135,10 @@ It stops serving writes and answers with the usual errors. When the database
 is back, its listener reconnects and every open site catches up. A site that
 fails its checks on one instance (quarantine) can still be served by another;
 the event log is the shared truth.
+
+### Release builds
+
+The test seams (`test-seams` in `permo-server`, `test-faults` in
+`permo-store`) refuse to compile without debug assertions, so a release build
+can never contain them. Build releases with `cargo build --release -p
+permo-cli`; `cargo test --release` is not supported.

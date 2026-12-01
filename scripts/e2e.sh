@@ -101,6 +101,8 @@ wait_healthy() { # <base url> <pid>
     fi
     sleep 0.2
   done
+  echo "error: the server at $1 did not become healthy in time" >&2
+  exit 1
 }
 
 # A starts first and migrates; B starts once A answers.

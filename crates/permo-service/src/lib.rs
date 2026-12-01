@@ -575,6 +575,16 @@ impl SiteService {
             body: body.clone(),
             recorded_at,
         };
+        // The event chains to the database's head hash: it must be the hash
+        // of the last event this service verified, or the head row was
+        // tampered with. Fail closed, nothing written.
+        // (A head that is merely behind is the append's `SeqConflict`.)
+        if write.head() == self.state.seq && write.head_hash() != self.head_hash {
+            drop(write);
+            return Err(ServiceError::Chain(ChainError::HashMismatch {
+                seq: self.state.seq,
+            }));
+        }
         let result = match write
             .append(self.state.seq, std::slice::from_ref(&event))
             .await

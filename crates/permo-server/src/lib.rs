@@ -36,3 +36,9 @@ pub use routes::serve_on_with;
 pub use routes::{
     ApiJson, ApiQuery, AppState, MIN_SEQ_HEADER, MinSeq, StrictJson, router, serve, serve_on,
 };
+
+#[cfg(all(feature = "test-seams", not(debug_assertions)))]
+compile_error!(
+    "the `test-seams` feature (injected event clock) must never be in a release build; \
+     build with `cargo build --release -p permo-cli`, which does not enable it"
+);

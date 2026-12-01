@@ -45,7 +45,7 @@
 use std::any::Any;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Duration;
 
 use futures::FutureExt;
@@ -54,6 +54,7 @@ use permo_events::{Command, EventBody, SiteState, decode};
 #[cfg(feature = "test-seams")]
 use permo_events::{CommandEnvelope, truncate_micros};
 use permo_service::{CaughtUp, Executed, ServiceError, SiteService};
+use permo_store::StoreError;
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
@@ -187,6 +188,16 @@ pub struct ActorConfig {
     pub hook: Option<Hook>,
     /// Where command times come from (default: the database clock).
     pub event_time: EventTime,
+    /// Longest a locked write (or tick) may take before the actor gives up
+    /// on it (default 12 s, above the store's 4 s lock wait and below its
+    /// 10 s idle/statement bounds plus a margin): the caller gets
+    /// `OutcomeUnknown` and the actor is restarted from the log, so a write
+    /// stuck on a dead connection never wedges the site.
+    pub write_bound: Duration,
+    /// When set, the instance lost its right to write (an old single-instance
+    /// server took the instance lock): every write and tick is refused
+    /// (fail-closed); reads still work.
+    pub fence: Option<Arc<AtomicBool>>,
 }
 
 impl Default for ActorConfig {
@@ -197,6 +208,8 @@ impl Default for ActorConfig {
             tick_interval: Duration::from_secs(30),
             hook: None,
             event_time: EventTime::Database,
+            write_bound: Duration::from_secs(12),
+            fence: None,
         }
     }
 }
@@ -231,6 +244,9 @@ pub struct SiteHandle {
     /// A catch-up is wanted and not started yet; shared with the actor,
     /// which clears it when it starts one. Coalesces notification floods.
     catch_up_pending: Arc<AtomicBool>,
+    /// The seq of the last event the actor published (its head): a catch-up
+    /// announced for a head at or below it is skipped.
+    seen: Arc<AtomicI64>,
 }
 
 impl SiteHandle {
@@ -276,6 +292,16 @@ impl SiteHandle {
     /// channel is full the wake-up is skipped on purpose: the flag stays
     /// set and the actor checks it after every request it handles.
     pub fn request_catch_up(&self) {
+        self.request_catch_up_to(None);
+    }
+
+    /// [`SiteHandle::request_catch_up`] for a write announced up to `head`:
+    /// nothing to do when the actor already has it (the notification of its
+    /// own write, for one).
+    pub fn request_catch_up_to(&self, head: Option<i64>) {
+        if head.is_some_and(|head| self.seen.load(Ordering::Acquire) >= head) {
+            return;
+        }
         if !self.catch_up_pending.swap(true, Ordering::AcqRel) {
             // Full or closed: see above (a closed actor needs nothing).
             let _ = self.tx.try_send(SiteRequest::CatchUp);
@@ -318,11 +344,13 @@ pub fn spawn_site_actor(
     let mut ticker = tokio::time::interval_at(Instant::now() + period, period);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let catch_up_pending = Arc::new(AtomicBool::new(false));
+    let seen = Arc::new(AtomicI64::new(service.state().seq));
     let handle = SiteHandle {
         site: service.site().clone(),
         tx,
         live: live.clone(),
         catch_up_pending: catch_up_pending.clone(),
+        seen: seen.clone(),
     };
     let actor = Actor {
         published: service.state().seq,
@@ -332,6 +360,10 @@ pub fn spawn_site_actor(
         hook: cfg.hook,
         event_time: cfg.event_time,
         catch_up_pending,
+        seen,
+        write_bound: cfg.write_bound,
+        fence: cfg.fence,
+        failed: None,
     };
     let join = tokio::spawn(actor.run(rx, ticker));
     (handle, join)
@@ -350,9 +382,41 @@ struct Actor {
     /// Seq of the last event published to `live` (the head when the actor
     /// started): nothing at or below it is published again.
     published: i64,
+    /// Mirrors `published` for the handle (see `SiteHandle::seen`).
+    seen: Arc<AtomicI64>,
+    write_bound: Duration,
+    fence: Option<Arc<AtomicBool>>,
+    /// Set when a write exceeded `write_bound`: the actor ends (failed)
+    /// after answering, so the supervisor reopens the site from the log.
+    failed: Option<String>,
 }
 
 impl Actor {
+    /// `Err` when this instance may not write (see `ActorConfig::fence`).
+    fn check_fence(&self) -> Result<(), ServiceError> {
+        match &self.fence {
+            Some(fence) if fence.load(Ordering::SeqCst) => {
+                Err(ServiceError::Store(StoreError::InstanceLocked))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// A locked write exceeded `write_bound`: the caller gets
+    /// `OutcomeUnknown` and the actor ends after answering (see `failed`),
+    /// so the supervisor reopens the site from the log. Dropping the write
+    /// rolled its transaction back (or the server ends it, when its
+    /// connection is dead).
+    fn write_timed_out(&mut self) -> ServiceError {
+        let message = format!("a write exceeded {:?}", self.write_bound);
+        tracing::error!(site = %self.service.site(), "{message}; restarting the site from the log");
+        self.failed = Some(message);
+        ServiceError::OutcomeUnknown(StoreError::Db(sqlx::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "write timed out",
+        ))))
+    }
+
     async fn run(
         mut self,
         mut rx: mpsc::Receiver<SiteRequest>,
@@ -373,6 +437,11 @@ impl Actor {
                     Some(request) => self.handle(request, &mut rx).await,
                 },
                 _ = ticker.tick() => self.tick().await,
+            };
+            // A write that exceeded its bound ends the actor (answered).
+            let step = match (step, self.failed.take()) {
+                (Ok(()), Some(message)) => Err(message),
+                (step, _) => step,
             };
             // Requests that could not be queued (channel full) wait here.
             let step = match step {
@@ -536,17 +605,30 @@ impl Actor {
         actor: Option<ActorId>,
         command: Command,
     ) -> Result<Executed, ServiceError> {
-        match self.event_time {
-            EventTime::Database => self.service.execute_now(actor, command).await,
-            #[cfg(feature = "test-seams")]
-            EventTime::Injected => {
-                let env = CommandEnvelope {
-                    actor,
-                    now: truncate_micros(self.clock.now()),
-                    command,
-                };
-                self.service.execute(env).await
+        self.check_fence()?;
+        let event_time = self.event_time;
+        #[cfg(feature = "test-seams")]
+        let now = truncate_micros(self.clock.now());
+        let service = &mut self.service;
+        let write = async move {
+            match event_time {
+                EventTime::Database => service.execute_now(actor, command).await,
+                #[cfg(feature = "test-seams")]
+                EventTime::Injected => {
+                    let env = CommandEnvelope {
+                        actor,
+                        now,
+                        command,
+                    };
+                    service.execute(env).await
+                }
             }
+        };
+        // `bounded` needs `&mut self` while `write` borrows the service:
+        // run the timeout here.
+        match tokio::time::timeout(self.write_bound, write).await {
+            Ok(result) => result,
+            Err(_) => Err(self.write_timed_out()),
         }
     }
 
@@ -600,13 +682,22 @@ impl Actor {
     async fn tick(&mut self) -> Result<(), String> {
         let before = self.service.state().seq;
         let outcome = AssertUnwindSafe(async {
-            let result = match self.event_time {
-                EventTime::Database => self.service.execute_tick().await,
-                #[cfg(feature = "test-seams")]
-                EventTime::Injected => {
-                    let now = truncate_micros(self.clock.now());
-                    self.service.execute_tick_at(now).await
+            let fenced = self.check_fence();
+            let event_time = self.event_time;
+            #[cfg(feature = "test-seams")]
+            let now = truncate_micros(self.clock.now());
+            let service = &mut self.service;
+            let write = async move {
+                fenced?;
+                match event_time {
+                    EventTime::Database => service.execute_tick().await,
+                    #[cfg(feature = "test-seams")]
+                    EventTime::Injected => service.execute_tick_at(now).await,
                 }
+            };
+            let result = match tokio::time::timeout(self.write_bound, write).await {
+                Ok(result) => result,
+                Err(_) => Err(self.write_timed_out()),
             };
             match result {
                 Ok((executed, caught_up)) => {
@@ -690,6 +781,7 @@ impl Actor {
             return;
         }
         self.published = seq;
+        self.seen.store(seq, Ordering::Release);
         let _ = self.live.send(LiveEvent {
             site: self.service.site().clone(),
             seq,

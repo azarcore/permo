@@ -26,7 +26,7 @@ use permo_store::Store;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use sqlx::{ConnectOptions, PgPool};
+use sqlx::{ConnectOptions, Connection, PgPool};
 use tokio::sync::oneshot;
 
 /// The header a client sends with a read to see its own writes.
@@ -88,6 +88,24 @@ async fn try_start(
 
 async fn start(cfg: &ServerConfig, http: &reqwest::Client) -> Server {
     try_start(cfg, Arc::new(SystemClock), http).await.unwrap()
+}
+
+/// An instance whose `LISTEN` connection is cut right after startup (the
+/// instance lock and the migrations use the same direct URL, so it has to be
+/// reachable while starting): it hears of no write by notification. The
+/// forwarder must outlive the instance.
+async fn blind_instance(w: &World, opts: &PgConnectOptions) -> (Server, Proxy) {
+    let proxy = Proxy::start(([127, 0, 0, 1], opts.get_port()).into()).await;
+    let via_proxy = opts
+        .clone()
+        .host("127.0.0.1")
+        .port(proxy.addr.port())
+        .to_url_lossy()
+        .to_string();
+    let cfg = config(opts, &[("PERMO_LISTEN_DATABASE_URL", &via_proxy)]);
+    let b = start(&cfg, &w.client.http).await;
+    proxy.cut();
+    (b, proxy)
 }
 
 /// A world with two instances (A and B) running before any site exists.
@@ -286,7 +304,8 @@ async fn two_instances_conflicting_approvals_over_http(
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
             let waiting: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
             )
             .fetch_one(&admin)
             .await
@@ -300,6 +319,10 @@ async fn two_instances_conflicting_approvals_over_http(
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        // Both writers are parked at the lock with state that has neither
+        // approval: the log still ends where it did, so each decides on
+        // state the other's write is about to make stale.
+        assert_eq!(w.store.head(&demo).await.unwrap().0, seq);
         drop(held);
     };
     let (results, ()) = tokio::join!(futures::future::join_all(posts), release);
@@ -400,14 +423,7 @@ async fn min_seq_read_sees_write_from_other_instance(_pool: PgPoolOptions, opts:
     let a = start(&w.cfg, &w.client.http).await;
     // B's `LISTEN` connection cannot connect: it learns of nothing by
     // notification, so only the header can make its read current.
-    let blind = config(
-        &opts,
-        &[(
-            "PERMO_LISTEN_DATABASE_URL",
-            "postgres://nobody:x@127.0.0.1:1/none",
-        )],
-    );
-    let b = start(&blind, &w.client.http).await;
+    let (b, _proxy) = blind_instance(&w, &opts).await;
     w.demo_site(&a, &[("alice", "requester")]).await;
     let before = site_seq(&w, &b, None).await;
     let written = grant(&w, &a, "carol", "requester").await;
@@ -449,7 +465,7 @@ async fn min_seq_read_sees_write_from_other_instance(_pool: PgPoolOptions, opts:
     let beyond = (again + 100).to_string();
     let (status, body) = get_at(&w, &b, "root", "/api/sites/demo", Some(&beyond)).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert_eq!(body["error"], "invalid_input", "{body}");
+    assert_eq!(body["error"], "beyond_head", "{body}");
     a.stop().await;
     b.stop().await;
 }
@@ -884,14 +900,7 @@ async fn site_created_while_listener_down_is_reconciled(
 async fn role_granted_on_a_works_at_once_on_b(_pool: PgPoolOptions, opts: PgConnectOptions) {
     let w = World::new(&opts, NAMES).await;
     let a = start(&w.cfg, &w.client.http).await;
-    let blind = config(
-        &opts,
-        &[(
-            "PERMO_LISTEN_DATABASE_URL",
-            "postgres://nobody:x@127.0.0.1:1/none",
-        )],
-    );
-    let b = start(&blind, &w.client.http).await;
+    let (b, _proxy) = blind_instance(&w, &opts).await;
     w.demo_site(&a, &[("alice", "requester")]).await;
     // B opens the site; carol is nobody there yet.
     let (status, _) = get_at(&w, &b, "carol", "/api/sites/demo", None).await;
@@ -913,14 +922,7 @@ async fn role_granted_on_a_works_at_once_on_b(_pool: PgPoolOptions, opts: PgConn
 async fn command_by_new_member_works_at_once_on_b(_pool: PgPoolOptions, opts: PgConnectOptions) {
     let w = World::new(&opts, NAMES).await;
     let a = start(&w.cfg, &w.client.http).await;
-    let blind = config(
-        &opts,
-        &[(
-            "PERMO_LISTEN_DATABASE_URL",
-            "postgres://nobody:x@127.0.0.1:1/none",
-        )],
-    );
-    let b = start(&blind, &w.client.http).await;
+    let (b, _proxy) = blind_instance(&w, &opts).await;
     w.demo_site(&a, &[("alice", "requester")]).await;
     assert_eq!(site_seq(&w, &b, None).await, 2);
     grant(&w, &a, "carol", "requester").await;
@@ -1173,4 +1175,116 @@ async fn database_time_expiry_is_recorded_by_the_tick(
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     a.stop().await;
+}
+
+/// A build that must refuse because a live peer runs another engine version
+/// changes nothing: the version check comes before the migrations (when the
+/// `instances` table exists to check against).
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn refusal_comes_before_any_migration(_pool: PgPoolOptions, opts: PgConnectOptions) {
+    let cfg = config(&opts, &[]);
+    let http = reqwest::Client::new();
+    let pool = PgPool::connect_with(opts.clone()).await.unwrap();
+    let store = Store::from_pool(pool.clone());
+    store
+        .register_instance("peer-on-another-version", "0.0.0-other")
+        .await
+        .unwrap();
+    // The newest migration looks pending: running migrations would try to
+    // apply it again (and fail with something else than the refusal).
+    sqlx::query(
+        "DELETE FROM _sqlx_migrations WHERE version = (SELECT max(version) FROM _sqlx_migrations)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let err = try_start(&cfg, Arc::new(SystemClock), &http)
+        .await
+        .err()
+        .expect("a live peer on another engine version must refuse the start");
+    let message = format!("{err:#}");
+    assert!(message.contains("engine version"), "{message}");
+    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(before, after, "no migration was applied");
+    // Only the peer is registered.
+    assert_eq!(store.live_instances(30).await.unwrap().len(), 1);
+}
+
+async fn kill_lock_session(admin: &PgPool) {
+    let pids: Vec<i32> = sqlx::query_scalar(
+        "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted \
+         AND mode = 'ShareLock' \
+         AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+    )
+    .fetch_all(admin)
+    .await
+    .unwrap();
+    assert_eq!(pids.len(), 1, "{pids:?}");
+    sqlx::query("SELECT pg_terminate_backend($1)")
+        .bind(pids[0])
+        .execute(admin)
+        .await
+        .unwrap();
+    for _ in 0..100 {
+        let left: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted \
+             AND mode = 'ShareLock' AND pid = $1",
+        )
+        .bind(pids[0])
+        .fetch_one(admin)
+        .await
+        .unwrap();
+        if left == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the lock session did not end");
+}
+
+/// The upkeep's lock check: a lost session is replaced; when an old
+/// single-instance server took the key meanwhile, the instance is fenced
+/// (no writes) until the lock can be taken again.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn keep_lock_retakes_the_lock_or_fences(_pool: PgPoolOptions, opts: PgConnectOptions) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let url = opts.to_url_lossy().to_string();
+    let admin = PgPool::connect_with(opts.clone()).await.unwrap();
+    let fence = AtomicBool::new(false);
+    let mut lock = Store::acquire_instance_lock_at(url.clone()).await.unwrap();
+    assert!(permo_server::instance::keep_lock(&mut lock, &url, &fence).await);
+    // The session dies, the key is free: taken again, no fence.
+    kill_lock_session(&admin).await;
+    assert!(permo_server::instance::keep_lock(&mut lock, &url, &fence).await);
+    assert!(!fence.load(Ordering::SeqCst));
+    // The session dies and an old server takes the key first: fenced.
+    kill_lock_session(&admin).await;
+    let mut old = opts.connect().await.unwrap();
+    let (got,): (bool,) = sqlx::query_as("SELECT pg_try_advisory_lock($1)")
+        .bind(0x0050_4552_4D4F_i64)
+        .fetch_one(&mut old)
+        .await
+        .unwrap();
+    assert!(got);
+    assert!(!permo_server::instance::keep_lock(&mut lock, &url, &fence).await);
+    assert!(fence.load(Ordering::SeqCst));
+    // The old server goes away: the next check takes the lock, unfences.
+    old.close().await.unwrap();
+    let mut held = false;
+    for _ in 0..100 {
+        if permo_server::instance::keep_lock(&mut lock, &url, &fence).await {
+            held = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(held);
+    assert!(!fence.load(Ordering::SeqCst));
 }

@@ -1541,8 +1541,11 @@ async fn serve_inner(
         },
     )
     .await?;
+    // The instance lock, the migrations and `LISTEN` need direct
+    // connections (session-level advisory locks do not survive a
+    // transaction-mode pooler): all three go to `listen_url()`.
     // Lock before migrating: an old single-instance server touches nothing.
-    let lock = match store.acquire_instance_lock().await {
+    let lock = match Store::acquire_instance_lock_at(cfg.listen_url().to_string()).await {
         Ok(lock) => lock,
         Err(error @ StoreError::InstanceLocked) => {
             return Err(anyhow::Error::new(error).context(
@@ -1552,13 +1555,25 @@ async fn serve_inner(
         }
         Err(error) => return Err(error.into()),
     };
-    store.migrate().await?;
-    let check_clock = event_time == EventTime::Database;
-    if check_clock {
+    if event_time == EventTime::Database {
         instance::check_clock_at_startup(&store, clock.as_ref()).await?;
     }
+    // Checks before migrations: a build that must refuse (another engine
+    // version is running) changes nothing. A fresh database has no
+    // `instances` table yet: it is migrated first.
     let instance_id = instance::new_instance_id()?;
-    instance::register_checked(&store, &instance_id).await?;
+    let registered_early = store.instances_table_exists().await?;
+    if registered_early {
+        instance::register_checked(&store, &instance_id).await?;
+    }
+    let migrated = Store::migrate_at(cfg.listen_url().to_string()).await;
+    if migrated.is_err() && registered_early {
+        let _ = store.deregister_instance(&instance_id).await;
+    }
+    migrated?;
+    if !registered_early {
+        instance::register_checked(&store, &instance_id).await?;
+    }
     serve_registered(
         listener,
         cfg,
@@ -1584,11 +1599,17 @@ async fn serve_registered(
     lock: permo_store::InstanceLock,
 ) -> anyhow::Result<()> {
     let (upkeep_stop, upkeep_stopped) = tokio::sync::watch::channel(false);
+    let fence = Arc::new(AtomicBool::new(false));
     let upkeep = instance::spawn_upkeep(
         store.clone(),
         clock.clone(),
-        instance_id.to_string(),
-        event_time == EventTime::Database,
+        instance::Upkeep {
+            instance: instance_id.to_string(),
+            clock_check: event_time == EventTime::Database,
+            lock,
+            lock_url: cfg.listen_url().to_string(),
+            fence: fence.clone(),
+        },
         upkeep_stopped,
     );
     let registry = SiteRegistry::new(
@@ -1598,6 +1619,7 @@ async fn serve_registered(
             channel_capacity: cfg.site_channel_capacity,
             tick_interval: Duration::from_secs(cfg.tick_interval_secs),
             event_time,
+            fence: Some(fence),
             ..ActorConfig::default()
         },
     );
@@ -1635,7 +1657,7 @@ async fn serve_registered(
     listening.stop().await;
     let abandoned = registry.shutdown_within(ACTOR_SHUTDOWN_TIMEOUT).await;
     upkeep_stop.send_replace(true);
-    let _ = upkeep.await;
+    let lock = upkeep.await.ok();
     if abandoned.is_empty() {
         if let Err(error) = store.deregister_instance(instance_id).await {
             tracing::warn!(%error, "cannot deregister the instance");

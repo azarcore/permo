@@ -14,13 +14,14 @@
 //! version. Upgrades are "stop every instance, then start".
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::bail;
 use chrono::TimeDelta;
 use permo_core::Clock;
 use permo_events::ENGINE_VERSION;
-use permo_store::{Store, StoreError};
+use permo_store::{InstanceLock, Store, StoreError};
 use rand::TryRngCore;
 use rand::rngs::OsRng;
 use tokio::sync::watch;
@@ -154,16 +155,69 @@ pub(crate) async fn wait_stop(stop: &mut watch::Receiver<bool>) {
     let _ = stop.wait_for(|stopped| *stopped).await;
 }
 
-/// Registers this instance and runs its background upkeep: the heartbeat
-/// every 10 s and, with `clock_check`, the hourly clock check (warning
-/// only). Stops when `stop` turns `true` (or its sender is dropped).
+/// How long heartbeats may keep failing before it is logged as an error: a
+/// peer treats an instance silent for [`LIVE_WITHIN_SECS`] as gone.
+pub const HEARTBEAT_ALARM: Duration = Duration::from_secs(30);
+
+/// What the upkeep task looks after.
+pub struct Upkeep {
+    pub instance: String,
+    /// The hourly clock check (warning only).
+    pub clock_check: bool,
+    /// The shared instance lock (kept alive and, if its session dies,
+    /// taken again).
+    pub lock: InstanceLock,
+    /// Direct URL the lock is (re)taken on.
+    pub lock_url: String,
+    /// Set while the lock is lost to an old single-instance server: the
+    /// instance's actors refuse every write (fail-closed).
+    pub fence: Arc<AtomicBool>,
+}
+
+/// One check of the instance lock: when its session is gone, takes the
+/// shared lock again. Refused (an old single-instance server holds the key
+/// exclusively now): the instance is `fence`d, logged at error level, and
+/// stops writing until the lock is back. Returns whether the lock is held.
+pub async fn keep_lock(lock: &mut InstanceLock, url: &str, fence: &AtomicBool) -> bool {
+    if lock.is_alive().await {
+        return true;
+    }
+    tracing::warn!("the instance lock's connection was lost; taking the lock again");
+    match lock.reacquire(url.to_string()).await {
+        Ok(()) => {
+            if fence.swap(false, Ordering::SeqCst) {
+                tracing::info!("the instance lock is back; writes are accepted again");
+            }
+            true
+        }
+        Err(StoreError::InstanceLocked) => {
+            if !fence.swap(true, Ordering::SeqCst) {
+                tracing::error!(
+                    "an old single-instance server took the instance lock: this instance refuses writes until it is back"
+                );
+            }
+            false
+        }
+        Err(error) => {
+            // The database is away: the next round tries again.
+            tracing::warn!(%error, "cannot take the instance lock again yet");
+            false
+        }
+    }
+}
+
+/// Registers nothing (see [`register_checked`]): runs this instance's
+/// background upkeep. Every 10 s it refreshes the heartbeat row (errors
+/// sustained for [`HEARTBEAT_ALARM`] are logged as errors) and checks the
+/// instance lock ([`keep_lock`]); with `clock_check`, hourly, the clock check
+/// (warning only). Stops when `stop` turns `true` (or its sender is dropped)
+/// and hands the lock back.
 pub fn spawn_upkeep(
     store: Store,
     clock: Arc<dyn Clock>,
-    instance: String,
-    clock_check: bool,
+    mut up: Upkeep,
     mut stop: watch::Receiver<bool>,
-) -> JoinHandle<()> {
+) -> JoinHandle<InstanceLock> {
     tokio::spawn(async move {
         let mut heartbeat =
             tokio::time::interval_at(Instant::now() + HEARTBEAT_INTERVAL, HEARTBEAT_INTERVAL);
@@ -171,15 +225,29 @@ pub fn spawn_upkeep(
         let mut hourly =
             tokio::time::interval_at(Instant::now() + CLOCK_CHECK_INTERVAL, CLOCK_CHECK_INTERVAL);
         hourly.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut failing_since: Option<Instant> = None;
         loop {
             tokio::select! {
-                () = wait_stop(&mut stop) => return,
+                () = wait_stop(&mut stop) => return up.lock,
                 _ = heartbeat.tick() => {
-                    if let Err(error) = store.heartbeat_instance(&instance).await {
-                        tracing::warn!(%error, "instance heartbeat failed");
+                    match store.heartbeat_instance(&up.instance).await {
+                        Ok(()) => failing_since = None,
+                        Err(error) => {
+                            let since = *failing_since.get_or_insert_with(Instant::now);
+                            if since.elapsed() >= HEARTBEAT_ALARM {
+                                tracing::error!(
+                                    %error,
+                                    secs = since.elapsed().as_secs(),
+                                    "heartbeats keep failing: the other instances treat this one as gone"
+                                );
+                            } else {
+                                tracing::warn!(%error, "instance heartbeat failed");
+                            }
+                        }
                     }
+                    keep_lock(&mut up.lock, &up.lock_url, &up.fence).await;
                 }
-                _ = hourly.tick(), if clock_check => {
+                _ = hourly.tick(), if up.clock_check => {
                     match clock_skew(&store, clock.as_ref()).await {
                         Ok(skew) if judge_skew(skew) != Skew::Fine => {
                             tracing::warn!(

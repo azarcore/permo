@@ -448,7 +448,13 @@ async fn stream_requires_role(pool: PgPool) {
     for bad in ["?from=-1", "?from=x", "?from=99", "?bogus=1"] {
         let (status, body) = json_of(w.open("alice", bad).await).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}: {body}");
-        assert_eq!(body["error"], "invalid_input", "{bad}");
+        // A `from` beyond the log is its own code (clients drop the seq).
+        let code = if bad == "?from=99" {
+            "beyond_head"
+        } else {
+            "invalid_input"
+        };
+        assert_eq!(body["error"], code, "{bad}");
     }
 
     // Any role is enough; revoking it closes the door on reconnect.

@@ -91,6 +91,8 @@ fn cfg() -> ActorConfig {
         tick_interval: Duration::from_secs(30),
         hook: None,
         event_time: permo_server::EventTime::Injected,
+        write_bound: Duration::from_secs(3600),
+        fence: None,
     }
 }
 
@@ -772,4 +774,84 @@ async fn catch_up_requests_coalesce_and_survive_a_full_channel(pool: PgPool) {
     assert_eq!(drain(&mut live_b), [2, 3]);
     b.snapshot().await.unwrap();
     assert!(drain(&mut live_b).is_empty());
+}
+
+/// A write that never completes (a dead connection): the actor gives up
+/// after `write_bound`, answers `OutcomeUnknown` and ends failed, so the
+/// supervisor reopens the site from the log.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn write_exceeding_its_bound_is_outcome_unknown_and_ends_the_actor(pool: PgPool) {
+    let store = store_of(pool).await;
+    let clock = Arc::new(ManualClock::new(at(7, 0)));
+    let pin = store
+        .publish_pack(&read_pack_sources(Path::new(FACILITY)).unwrap(), at(6, 0))
+        .await
+        .unwrap();
+    let hung = SiteId::new("hang-bound");
+    let svc = SiteService::create(
+        store.clone(),
+        clock.clone(),
+        hung.clone(),
+        model_text().replacen("id = \"demo\"", "id = \"hang-bound\"", 1),
+        std::fs::read_to_string(VOCAB).unwrap(),
+        vec![pin],
+        vec![ActorId::new("root")],
+    )
+    .await
+    .unwrap();
+    Store::hang_appends_to(&hung);
+    let cfg = ActorConfig {
+        write_bound: Duration::from_millis(500),
+        ..cfg()
+    };
+    let (handle, join) = spawn(svc, clock, cfg);
+    let r = handle
+        .execute(Some(ActorId::new("root")), grant("alice", "requester"))
+        .await;
+    assert!(
+        matches!(
+            r,
+            Err(HandleError::Actor(ActorError::Service(
+                permo_service::ServiceError::OutcomeUnknown(_)
+            )))
+        ),
+        "{r:?}"
+    );
+    assert!(matches!(join.await.unwrap(), ActorExit::Failed(_)));
+    assert_eq!(store.head(&hung).await.unwrap().0, 1);
+}
+
+/// A fenced instance (it lost the instance lock to an old server) refuses
+/// writes and ticks, and still serves reads.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn fenced_actor_refuses_writes_but_serves_reads(pool: PgPool) {
+    let store = store_of(pool).await;
+    let clock = Arc::new(ManualClock::new(at(7, 0)));
+    let svc = created(&store, clock.clone()).await;
+    let fence = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let cfg = ActorConfig {
+        fence: Some(fence.clone()),
+        ..cfg()
+    };
+    let (handle, _join) = spawn(svc, clock, cfg);
+    let r = handle
+        .execute(Some(ActorId::new("root")), grant("alice", "requester"))
+        .await;
+    assert!(
+        matches!(
+            r,
+            Err(HandleError::Actor(ActorError::Service(
+                permo_service::ServiceError::Store(permo_store::StoreError::InstanceLocked)
+            )))
+        ),
+        "{r:?}"
+    );
+    assert_eq!(handle.snapshot().await.unwrap().seq, 1);
+    assert_eq!(store.head(&site()).await.unwrap().0, 1);
+    fence.store(false, std::sync::atomic::Ordering::SeqCst);
+    let r = handle
+        .execute(Some(ActorId::new("root")), grant("alice", "requester"))
+        .await
+        .unwrap();
+    assert_eq!(r.seq, 2);
 }

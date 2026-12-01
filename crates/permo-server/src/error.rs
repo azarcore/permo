@@ -43,6 +43,11 @@ pub enum ApiError {
     NotFound,
     #[error("invalid input: {0}")]
     InvalidInput(String),
+    /// A read asked for a sequence number the site's log does not reach
+    /// (`422 beyond_head`): a client holding a stale `Permo-Min-Seq` drops
+    /// it and retries.
+    #[error("the requested sequence number is beyond the last recorded event ({head})")]
+    BeyondHead { head: i64 },
     /// A request the server cannot parse (`400`), e.g. a malformed
     /// `Permo-Min-Seq` header.
     #[error("bad request: {0}")]
@@ -69,6 +74,10 @@ pub enum ApiError {
     Quarantined,
     #[error("the server is shutting down")]
     ShuttingDown,
+    /// This instance lost the database's instance lock to an old
+    /// single-instance server and refuses writes (`503`).
+    #[error("this server instance may no longer write; use another instance")]
+    Fenced,
     /// Every live-stream slot (`max_streams`) is taken (`503`).
     #[error("too many live streams are open; retry later")]
     TooManyStreams,
@@ -96,7 +105,7 @@ impl ApiError {
             ApiError::TooManyAttempts { .. } => StatusCode::TOO_MANY_REQUESTS,
             ApiError::Forbidden => StatusCode::FORBIDDEN,
             ApiError::NotFound => StatusCode::NOT_FOUND,
-            ApiError::InvalidInput(_) | ApiError::UnknownActor(_) => {
+            ApiError::InvalidInput(_) | ApiError::BeyondHead { .. } | ApiError::UnknownActor(_) => {
                 StatusCode::UNPROCESSABLE_ENTITY
             }
             ApiError::BadRequest(_) => StatusCode::BAD_REQUEST,
@@ -117,6 +126,7 @@ impl ApiError {
             | ApiError::OutcomeUnknown(_)
             | ApiError::Quarantined
             | ApiError::ShuttingDown
+            | ApiError::Fenced
             | ApiError::TooManyStreams => StatusCode::SERVICE_UNAVAILABLE,
             ApiError::Conflict | ApiError::SiteExists | ApiError::ChainBroken { .. } => {
                 StatusCode::CONFLICT
@@ -134,6 +144,7 @@ impl ApiError {
             ApiError::Forbidden => "forbidden",
             ApiError::NotFound => "not_found",
             ApiError::InvalidInput(_) => "invalid_input",
+            ApiError::BeyondHead { .. } => "beyond_head",
             ApiError::BadRequest(_) => "bad_request",
             ApiError::PayloadTooLarge => "payload_too_large",
             ApiError::Rejected(r) => match r {
@@ -151,6 +162,7 @@ impl ApiError {
             ApiError::OutcomeUnknown(_) => "outcome_unknown",
             ApiError::Quarantined => "quarantined",
             ApiError::ShuttingDown => "shutting_down",
+            ApiError::Fenced => "fenced",
             ApiError::TooManyStreams => "too_many_streams",
             ApiError::Conflict => "conflict",
             ApiError::SiteExists => "site_exists",
@@ -245,6 +257,7 @@ impl From<ServiceError> for ApiError {
             ServiceError::UnknownActor(a) => ApiError::UnknownActor(a),
             ServiceError::OutcomeUnknown(e) => ApiError::OutcomeUnknown(format!("store: {e}")),
             ServiceError::Store(StoreError::SiteExists) => ApiError::SiteExists,
+            ServiceError::Store(StoreError::InstanceLocked) => ApiError::Fenced,
             // Another instance holds the site's write lock past the 4 s
             // lock timeout: nothing was recorded; the caller retries.
             ServiceError::Store(StoreError::LockTimeout) => {
@@ -261,9 +274,7 @@ impl From<ServiceError> for ApiError {
 impl From<HandleError> for ApiError {
     fn from(e: HandleError) -> Self {
         match e {
-            HandleError::Actor(ActorError::BeyondHead { head }) => ApiError::InvalidInput(format!(
-                "the requested sequence number is beyond the last recorded event ({head})"
-            )),
+            HandleError::Actor(ActorError::BeyondHead { head }) => ApiError::BeyondHead { head },
             HandleError::Busy => ApiError::Busy,
             HandleError::Stopped | HandleError::Actor(ActorError::Stopped) => ApiError::Stopped,
             HandleError::Timeout => ApiError::Timeout,

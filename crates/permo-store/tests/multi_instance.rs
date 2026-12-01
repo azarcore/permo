@@ -334,3 +334,134 @@ async fn connect_with_makes_a_separate_writer_pool(
     drop(w);
     assert_eq!(StoreOptions::default().writer_max_connections, 8);
 }
+
+/// A write whose connection sits idle in its transaction (a frozen or
+/// partitioned instance) is ended by the server after the idle bound, which
+/// releases the site lock: another writer gets the site afterwards.
+#[sqlx::test(migrations = "./migrations")]
+async fn idle_write_transaction_is_ended_and_releases_the_lock(
+    _pool_opts: PgPoolOptions,
+    opts: PgConnectOptions,
+) {
+    let url = opts.to_url_lossy().to_string();
+    let frozen = Store::connect(&url).await.unwrap();
+    let other = Store::connect(&url).await.unwrap();
+    let a = make_site(&frozen, "a").await;
+    let held = frozen.begin_site_write(&a).await.unwrap();
+    // The holder does nothing (frozen); the other writer retries.
+    let started = Instant::now();
+    let write = loop {
+        match other.begin_site_write(&a).await {
+            Ok(write) => break write,
+            Err(StoreError::LockTimeout) => {
+                assert!(
+                    started.elapsed() < Duration::from_secs(30),
+                    "the lock was never released"
+                );
+            }
+            Err(e) => panic!("{e:?}"),
+        }
+    };
+    assert!(
+        started.elapsed() >= Duration::from_secs(9),
+        "released before the idle bound: {:?}",
+        started.elapsed()
+    );
+    drop(write);
+    // The frozen writer finds its transaction gone: nothing was recorded.
+    let mut held = held;
+    let appended = held.append(1, &[tick(8, 0)]).await;
+    assert!(appended.is_err(), "{appended:?}");
+    drop(held);
+    assert_eq!(other.head(&a).await.unwrap().0, 1);
+}
+
+/// Saturated writers (every writer connection busy) answer `LockTimeout`
+/// after the pool's acquire timeout, not after sqlx's 30 s default.
+#[sqlx::test(migrations = "./migrations")]
+async fn saturated_writer_pool_answers_lock_timeout(
+    _pool_opts: PgPoolOptions,
+    opts: PgConnectOptions,
+) {
+    let store = Store::connect_with(
+        opts.to_url_lossy().as_ref(),
+        StoreOptions {
+            max_connections: 3,
+            writer_max_connections: 1,
+        },
+    )
+    .await
+    .unwrap();
+    let a = make_site(&store, "a").await;
+    let b = make_site(&store, "b").await;
+    let held = store.begin_site_write(&a).await.unwrap();
+    let started = Instant::now();
+    let err = store.begin_site_write(&b).await.unwrap_err();
+    assert!(matches!(err, StoreError::LockTimeout), "{err:?}");
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
+    drop(held);
+}
+
+/// The instance lock's session can be checked, and taken again when it died.
+#[sqlx::test(migrations = "./migrations")]
+async fn instance_lock_survives_a_lost_session_when_free(
+    _pool_opts: PgPoolOptions,
+    opts: PgConnectOptions,
+) {
+    let url = opts.to_url_lossy().to_string();
+    let admin = PgPool::connect_with(opts.clone()).await.unwrap();
+    let mut lock = Store::acquire_instance_lock_at(url.clone()).await.unwrap();
+    assert!(lock.is_alive().await);
+    kill_lock_session(&admin).await;
+    assert!(!lock.is_alive().await);
+    lock.reacquire(url.clone()).await.unwrap();
+    assert!(lock.is_alive().await);
+    // Still shared: another instance coexists, an old binary is excluded.
+    let second = Store::acquire_instance_lock_at(url.clone()).await.unwrap();
+    drop(second);
+    let (_old, got) = exclusive_probe(&opts).await;
+    assert!(!got);
+    // Lost again, and an old server takes the key before it is taken again.
+    kill_lock_session(&admin).await;
+    assert!(!lock.is_alive().await);
+    let (_old, got) = exclusive_probe(&opts).await;
+    assert!(got, "the key must be free once the session is gone");
+    let err = lock.reacquire(url.clone()).await.unwrap_err();
+    assert!(matches!(err, StoreError::InstanceLocked), "{err:?}");
+}
+
+async fn kill_lock_session(admin: &PgPool) {
+    let pids: Vec<i32> = sqlx::query_scalar(
+        "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted \
+         AND mode = 'ShareLock' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+    )
+    .fetch_all(admin)
+    .await
+    .unwrap();
+    assert_eq!(pids.len(), 1, "{pids:?}");
+    sqlx::query("SELECT pg_terminate_backend($1)")
+        .bind(pids[0])
+        .execute(admin)
+        .await
+        .unwrap();
+    // The session is gone once the server has processed the signal.
+    for _ in 0..100 {
+        let left: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted \
+             AND mode = 'ShareLock' AND pid = $1",
+        )
+        .bind(pids[0])
+        .fetch_one(admin)
+        .await
+        .unwrap();
+        if left == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the lock session did not end");
+}

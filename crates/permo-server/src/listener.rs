@@ -112,7 +112,7 @@ async fn run(
             };
             match next {
                 Ok(Some(notification)) => match parse_notification(notification.payload()) {
-                    Some((site, _head)) => registry.catch_up(&site).await,
+                    Some((site, head)) => registry.catch_up_to(&site, Some(head)).await,
                     None => {
                         // Unparsable: any site may have changed.
                         tracing::warn!("unparsable events notification; catching every site up");

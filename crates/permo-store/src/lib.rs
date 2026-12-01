@@ -45,7 +45,27 @@ const INSTANCE_LOCK_KEY: i64 = 0x5045524D4F;
 /// server ends the session when its connection closes).
 #[derive(Debug)]
 pub struct InstanceLock {
-    _conn: PgConnection,
+    conn: PgConnection,
+}
+
+impl InstanceLock {
+    /// Whether the lock's session still answers (a cheap query). `false`
+    /// when the connection is gone: the shared lock died with it.
+    pub async fn is_alive(&mut self) -> bool {
+        sqlx::query("SELECT 1")
+            .execute(&mut self.conn)
+            .await
+            .is_ok()
+    }
+
+    /// Takes the shared lock again on a new connection to `url` (after
+    /// [`InstanceLock::is_alive`] said the old session is gone).
+    /// `InstanceLocked` when an old single-instance server holds the key
+    /// exclusively now.
+    pub async fn reacquire(&mut self, url: String) -> Result<(), StoreError> {
+        *self = Store::lock_at(url).await?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -140,8 +160,11 @@ impl Store {
             .max_connections(opts.max_connections)
             .connect(url)
             .await?;
+        // Saturated writers answer "busy" (`LockTimeout`) soon, not after
+        // sqlx's default 30 s.
         let writer = PgPoolOptions::new()
             .max_connections(opts.writer_max_connections)
+            .acquire_timeout(std::time::Duration::from_secs(2))
             .connect(url)
             .await?;
         Ok(Store::new(pool, writer))
@@ -198,7 +221,22 @@ impl Store {
     /// single-instance binary), and an exclusive `pg_try_advisory_lock` on
     /// the key fails while any guard lives.
     pub async fn acquire_instance_lock(&self) -> Result<InstanceLock, StoreError> {
-        let mut conn = self.pool.acquire().await?.detach();
+        Self::take_lock(self.pool.acquire().await?.detach()).await
+    }
+
+    /// [`Store::acquire_instance_lock`] on a fresh direct connection to
+    /// `url`: a session-level lock must not go through a transaction-mode
+    /// pooler.
+    pub async fn acquire_instance_lock_at(url: String) -> Result<InstanceLock, StoreError> {
+        Self::lock_at(url).await
+    }
+
+    async fn lock_at(url: String) -> Result<InstanceLock, StoreError> {
+        use sqlx::Connection as _;
+        Self::take_lock(PgConnection::connect(&url).await?).await
+    }
+
+    async fn take_lock(mut conn: PgConnection) -> Result<InstanceLock, StoreError> {
         let (locked,): (bool,) = sqlx::query_as("SELECT pg_try_advisory_lock_shared($1)")
             .bind(INSTANCE_LOCK_KEY)
             .fetch_one(&mut conn)
@@ -208,7 +246,33 @@ impl Store {
             let _ = conn.close().await;
             return Err(StoreError::InstanceLocked);
         }
-        Ok(InstanceLock { _conn: conn })
+        Ok(InstanceLock { conn })
+    }
+
+    /// Whether the `instances` table exists yet (a fresh database has none:
+    /// it is migrated before anything is registered).
+    pub async fn instances_table_exists(&self) -> Result<bool, StoreError> {
+        let (exists,): (bool,) =
+            sqlx::query_as("SELECT to_regclass('public.instances') IS NOT NULL")
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(exists)
+    }
+
+    /// [`Store::migrate`] on a fresh direct connection to `url` (sqlx
+    /// migrations take a session-level advisory lock, which a
+    /// transaction-mode pooler cannot carry).
+    pub async fn migrate_at(url: String) -> Result<(), StoreError> {
+        // One direct connection, as a pool of one (the migrator takes its
+        // advisory lock on it).
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await?;
+        let result = sqlx::migrate!("./migrations").run(&pool).await;
+        pool.close().await;
+        result?;
+        Ok(())
     }
 
     /// Applies the embedded migrations (`crates/permo-store/migrations`).
@@ -244,3 +308,9 @@ pub(crate) mod faults {
             .contains(site.as_str())
     }
 }
+
+#[cfg(all(feature = "test-faults", not(debug_assertions)))]
+compile_error!(
+    "the `test-faults` feature (fault-injection hooks) must never be in a release build; \
+     build with `cargo build --release -p permo-cli`, which does not enable it"
+);

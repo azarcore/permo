@@ -88,14 +88,19 @@ TOML
   pid=$!
   SERVERS+=("$pid")
   URLS+=("http://$addr")
+  healthy=0
   for _ in $(seq 1 100); do
-    if curl -sf "http://$addr/api/health" >/dev/null; then break; fi
+    if curl -sf "http://$addr/api/health" >/dev/null; then healthy=1; break; fi
     if ! kill -0 "$pid" 2>/dev/null; then
       echo "error: the server on $addr did not start" >&2
       exit 1
     fi
     sleep 0.2
   done
+  if [ "$healthy" -ne 1 ]; then
+    echo "error: the server on $addr did not become healthy in time" >&2
+    exit 1
+  fi
 done
 
 echo "== demo site and starting scenario"
@@ -114,4 +119,13 @@ olga (override authority), fiona (fire watch), gary (gas tester) or root
 (site admin). Password: see DEMO_PASSWORD in scripts/demo-seed.mjs
 (test-only). Ctrl-C stops the server(s).
 EOF
-wait "${SERVERS[0]}"
+# Stay until Ctrl-C, but notice any instance dying (not only the first).
+while true; do
+  for pid in "${SERVERS[@]}"; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      echo "error: a server instance (pid $pid) stopped; stopping the demo" >&2
+      exit 1
+    fi
+  done
+  sleep 1
+done

@@ -33,6 +33,14 @@ const SITE_LOCK_NAMESPACE: i32 = 0x5045_524D;
 /// timeout so the store answers first.
 const LOCK_TIMEOUT: &str = "4s";
 
+/// A write transaction idle for longer than this is ended by the server
+/// (its lock released): a frozen or partitioned instance cannot hold a site
+/// for good.
+pub const IDLE_IN_TRANSACTION_TIMEOUT: &str = "10s";
+
+/// No single statement of a write may run longer than this.
+pub const STATEMENT_TIMEOUT: &str = "10s";
+
 /// SQLSTATE `lock_not_available`, raised when `lock_timeout` expires.
 const LOCK_NOT_AVAILABLE: &str = "55P03";
 
@@ -50,6 +58,7 @@ fn map_lock_error(e: sqlx::Error) -> StoreError {
         sqlx::Error::Database(db) if db.code().as_deref() == Some(LOCK_NOT_AVAILABLE) => {
             StoreError::LockTimeout
         }
+        sqlx::Error::PoolTimedOut => StoreError::LockTimeout,
         _ => StoreError::Db(e),
     }
 }
@@ -95,10 +104,21 @@ impl Store {
     /// is locked too, so it also excludes a plain [`Store::append`]).
     /// A lock timeout → `LockTimeout`; unknown site → `SiteNotFound`.
     pub async fn begin_site_write(&self, site: &SiteId) -> Result<SiteWrite, StoreError> {
-        let mut tx = self.writer.begin().await?;
-        sqlx::query(&format!("SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'"))
-            .execute(&mut *tx)
-            .await?;
+        // No connection within the pool's acquire timeout: the writers are
+        // saturated; the caller is told to retry like for a lock timeout.
+        let mut tx = self.writer.begin().await.map_err(map_lock_error)?;
+        // A frozen or partitioned writer must not hold the site lock for
+        // good: the server ends a transaction that sits idle, or a statement
+        // that runs, for longer than these bounds (releasing the lock).
+        for setting in [
+            format!("SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'"),
+            format!(
+                "SET LOCAL idle_in_transaction_session_timeout = '{IDLE_IN_TRANSACTION_TIMEOUT}'"
+            ),
+            format!("SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'"),
+        ] {
+            sqlx::query(&setting).execute(&mut *tx).await?;
+        }
         sqlx::query("SELECT pg_advisory_xact_lock($1, $2)")
             .bind(SITE_LOCK_NAMESPACE)
             .bind(site_hash(site))
@@ -125,6 +145,11 @@ impl SiteWrite {
     /// The head `seq` as of the lock (moved by [`SiteWrite::append`]).
     pub fn head(&self) -> i64 {
         self.head_seq
+    }
+
+    /// The head hash as of the lock (what `sites.head_hash` says).
+    pub fn head_hash(&self) -> &str {
+        &self.head_hash
     }
 
     /// Events of this site with `seq > seq`, read in the transaction.

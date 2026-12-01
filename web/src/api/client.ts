@@ -125,7 +125,7 @@ async function request<T>(
   const token = config.getToken();
   const site = siteOf(path);
 
-  // One retry at most, and only when a stale Permo-Min-Seq was refused (422).
+  // One retry at most, and only when a stale Permo-Min-Seq was refused (422 beyond_head).
   for (let attempt = 0; ; attempt++) {
     const headers: Record<string, string> = { Accept: "application/json" };
     if (token !== null) headers.Authorization = `Bearer ${token}`;
@@ -155,7 +155,13 @@ async function request<T>(
 
     if (!res.ok) {
       const err = await errorFrom(res);
-      if (res.status === 422 && sentMin && site !== null && attempt === 0) {
+      if (
+        res.status === 422 &&
+        err.code === "beyond_head" &&
+        sentMin &&
+        site !== null &&
+        attempt === 0
+      ) {
         // The seq is beyond the log (database restored, site re-created):
         // forget it and read again without the header.
         highestSeq.delete(site);

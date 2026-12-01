@@ -307,39 +307,51 @@ impl SiteRegistry {
     /// - it is being opened or restarted, or quarantined: nothing (the open
     ///   reads the log; quarantine is released explicitly).
     pub async fn catch_up(&self, site: &SiteId) {
+        self.catch_up_to(site, None).await;
+    }
+
+    /// [`SiteRegistry::catch_up`] for a write announced up to `head`: a
+    /// running actor that already has `head` (its own write's notification)
+    /// is left alone, with no log read.
+    pub async fn catch_up_to(&self, site: &SiteId, head: Option<i64>) {
         let slot = self.inner.slots.lock().await.get(site).cloned();
         match slot {
-            Some(slot) => self.catch_up_slot(slot, true),
+            Some(slot) => self.catch_up_slot(slot, true, head),
             None => self.open_in_background(site.clone()),
         }
     }
 
-    /// [`SiteRegistry::catch_up`] for every running site (an idle slot is not
-    /// retried), and a reconciliation with
-    /// the database: every site in it that this instance does not know yet
-    /// is opened (after the `LISTEN` connection was lost or established:
-    /// notifications, including a site's creation, may have been missed).
+    /// [`SiteRegistry::catch_up`] for every running site that is behind the
+    /// database (one query for all heads; an idle slot is not retried), and
+    /// a reconciliation with it: every site in it that this instance does
+    /// not know yet is opened (after the `LISTEN` connection was lost or
+    /// established: notifications, including a site's creation, may have
+    /// been missed).
     pub async fn catch_up_all(&self) {
-        let slots: Vec<Arc<Slot>> = self.inner.slots.lock().await.values().cloned().collect();
-        for slot in slots {
-            self.catch_up_slot(slot, false);
-        }
-        match self.inner.store.list_sites().await {
-            Ok(sites) => {
-                for site in sites {
-                    let known = self.inner.slots.lock().await.contains_key(&site);
-                    if !known {
-                        self.open_in_background(site);
+        match self.inner.store.site_heads().await {
+            Ok(heads) => {
+                for (site, head) in heads {
+                    let slot = self.inner.slots.lock().await.get(&site).cloned();
+                    match slot {
+                        Some(slot) => self.catch_up_slot(slot, false, Some(head)),
+                        None => self.open_in_background(site),
                     }
                 }
             }
-            Err(error) => tracing::warn!(%error, "cannot list sites to reconcile"),
+            Err(error) => {
+                tracing::warn!(%error, "cannot read the site heads; catching every site up");
+                let slots: Vec<Arc<Slot>> =
+                    self.inner.slots.lock().await.values().cloned().collect();
+                for slot in slots {
+                    self.catch_up_slot(slot, false, None);
+                }
+            }
         }
     }
 
-    fn catch_up_slot(&self, slot: Arc<Slot>, open_idle: bool) {
+    fn catch_up_slot(&self, slot: Arc<Slot>, open_idle: bool, head: Option<i64>) {
         if let Ok(st) = slot.state.try_lock() {
-            self.react(&slot, &st.phase, open_idle);
+            self.react(&slot, &st.phase, open_idle, head);
             return;
         }
         // Busy (being opened or restarted): wait for it in one task per
@@ -351,13 +363,15 @@ impl SiteRegistry {
         tokio::spawn(async move {
             let st = slot.state.lock().await;
             slot.catch_up_waiting.store(false, Ordering::Release);
-            registry.react(&slot, &st.phase, open_idle);
+            // Notifications that arrived meanwhile are coalesced: ask for
+            // everything, whatever head the first one announced.
+            registry.react(&slot, &st.phase, open_idle, None);
         });
     }
 
-    fn react(&self, slot: &Slot, phase: &Phase, open_idle: bool) {
+    fn react(&self, slot: &Slot, phase: &Phase, open_idle: bool, head: Option<i64>) {
         match phase {
-            Phase::Running(handle) => handle.request_catch_up(),
+            Phase::Running(handle) => handle.request_catch_up_to(head),
             Phase::Idle if open_idle => self.open_in_background(slot.site.clone()),
             Phase::Idle => {}
             Phase::Restarting | Phase::Quarantined => {}

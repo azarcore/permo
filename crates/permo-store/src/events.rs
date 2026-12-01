@@ -306,6 +306,18 @@ impl Store {
     }
 
     /// All site ids, ordered.
+    /// Every site with its head seq, in site-id order.
+    pub async fn site_heads(&self) -> Result<Vec<(SiteId, i64)>, StoreError> {
+        let rows: Vec<(String, i64)> =
+            sqlx::query_as("SELECT site_id, head_seq FROM sites ORDER BY site_id")
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(site, head)| (SiteId::new(site), head))
+            .collect())
+    }
+
     pub async fn list_sites(&self) -> Result<Vec<SiteId>, StoreError> {
         let rows = sqlx::query("SELECT site_id FROM sites ORDER BY site_id")
             .fetch_all(&self.pool)

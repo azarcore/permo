@@ -1610,3 +1610,31 @@ async fn sequence_conflict_reloads_and_reports_conflict(pool: PgPool) {
     assert_eq!(r.seq, 3);
     store.verify_chain(&site()).await.unwrap();
 }
+
+/// A `sites.head_hash` that is not the hash of the last verified event
+/// (tampered head row): the write is refused, nothing is appended.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn write_refuses_a_head_hash_that_is_not_the_verified_one(pool: PgPool) {
+    use permo_store::ChainError;
+    let store = store_of(pool.clone()).await;
+    let mut a = created(&store).await;
+    for stmt in [
+        "ALTER TABLE sites DISABLE TRIGGER ALL",
+        "UPDATE sites SET head_hash = repeat('a', 64) WHERE site_id = 'demo'",
+        "ALTER TABLE sites ENABLE TRIGGER ALL",
+    ] {
+        sqlx::query(stmt).execute(&pool).await.unwrap();
+    }
+    let r = a
+        .execute_now(Some(ActorId::new("root")), grant("alice", "requester"))
+        .await;
+    assert!(
+        matches!(
+            r,
+            Err(ServiceError::Chain(ChainError::HashMismatch { seq: 1 }))
+        ),
+        "{r:?}"
+    );
+    assert_eq!(store.head(&site()).await.unwrap().0, 1);
+    assert_eq!(store.read_events(&site()).await.unwrap().len(), 1);
+}

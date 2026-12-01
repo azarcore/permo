@@ -224,7 +224,7 @@ describe("Permo-Min-Seq", () => {
     noteSeq("s1", 999);
     const { seen } = mockFetch((req) =>
       req.headers.get("Permo-Min-Seq") !== null
-        ? json(422, { error: "invalid_input", message: "beyond" })
+        ? json(422, { error: "beyond_head", message: "beyond" })
         : json(200, { ok: true }),
     );
     await expect(api.get("/api/sites/s1")).resolves.toEqual({ ok: true });
@@ -238,10 +238,19 @@ describe("Permo-Min-Seq", () => {
   it("a_second_422_surfaces_without_looping", async () => {
     configure("t");
     noteSeq("s1", 999);
-    const { seen } = mockFetch(() => json(422, { error: "invalid_input", message: "bad" }));
+    const { seen } = mockFetch(() => json(422, { error: "beyond_head", message: "bad" }));
     const err = await caught(api.get("/api/sites/s1"));
     expect(err.status).toBe(422);
     expect(seen).toHaveLength(2);
+  });
+
+  it("other_422_codes_are_not_retried", async () => {
+    configure("t");
+    noteSeq("s1", 999);
+    const { seen } = mockFetch(() => json(422, { error: "invalid_input", message: "bad" }));
+    const err = await caught(api.get("/api/sites/s1"));
+    expect(err.status).toBe(422);
+    expect(seen).toHaveLength(1);
   });
 
   it("created_sites_seq_is_noted", async () => {

@@ -51,8 +51,13 @@ the sign-in throttle take transaction-scoped advisory locks only.
 
 An instance checks its lock connection every 10 s. If the session was lost it
 takes the shared lock again. If an old single-instance server holds the key
-exclusively by then, the instance logs an error and **refuses writes**
-(`503 fenced`) until the lock can be taken again; reads still work.
+exclusively by then, or the lock cannot be confirmed at all (the database is
+unreachable or silent: each check and re-take is bounded to 5 s), the instance
+logs an error and **refuses writes** (`503 fenced`) until a later check takes
+the lock again; reads still work. Between losing the session and the next
+check (up to 10 s) the instance still accepts writes: the per-site locks keep
+those writes correct, only the exclusion of an old single-instance server is
+late.
 
 ### Connections
 

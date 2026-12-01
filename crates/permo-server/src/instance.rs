@@ -199,8 +199,11 @@ pub async fn keep_lock(lock: &mut InstanceLock, url: &str, fence: &AtomicBool) -
             false
         }
         Err(error) => {
-            // The database is away: the next round tries again.
-            tracing::warn!(%error, "cannot take the instance lock again yet");
+            // The lock cannot be confirmed (the database is away or silent):
+            // fail closed, writes stop until a later check retakes it.
+            if !fence.swap(true, Ordering::SeqCst) {
+                tracing::error!(%error, "cannot confirm the instance lock: this instance refuses writes until it can");
+            }
             false
         }
     }
@@ -245,7 +248,10 @@ pub fn spawn_upkeep(
                             }
                         }
                     }
-                    keep_lock(&mut up.lock, &up.lock_url, &up.fence).await;
+                    tokio::select! {
+                        () = wait_stop(&mut stop) => return up.lock,
+                        _ = keep_lock(&mut up.lock, &up.lock_url, &up.fence) => {}
+                    }
                 }
                 _ = hourly.tick(), if up.clock_check => {
                     match clock_skew(&store, clock.as_ref()).await {

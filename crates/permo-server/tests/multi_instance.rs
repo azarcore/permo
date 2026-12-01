@@ -477,6 +477,9 @@ struct Proxy {
     cut: Arc<std::sync::atomic::AtomicBool>,
     conns: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     accept: tokio::task::JoinHandle<()>,
+    /// While set, connections are held open but nothing is forwarded.
+    frozen: Arc<std::sync::atomic::AtomicBool>,
+    freeze_now: Arc<tokio::sync::Notify>,
 }
 
 impl Proxy {
@@ -486,7 +489,10 @@ impl Proxy {
         let addr = listener.local_addr().unwrap();
         let cut = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let conns = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let frozen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let freeze_now = Arc::new(tokio::sync::Notify::new());
         let (cut2, conns2) = (cut.clone(), conns.clone());
+        let (frozen2, freeze_now2) = (frozen.clone(), freeze_now.clone());
         let accept = tokio::spawn(async move {
             loop {
                 let Ok((mut inbound, _)) = listener.accept().await else {
@@ -495,9 +501,23 @@ impl Proxy {
                 if cut2.load(Ordering::SeqCst) {
                     continue; // dropped: the client sees a closed connection
                 }
+                let (frozen3, freeze_now3) = (frozen2.clone(), freeze_now2.clone());
                 let conn = tokio::spawn(async move {
+                    if frozen3.load(Ordering::SeqCst) {
+                        // Held open, never answered (a half-open connection).
+                        let _held = inbound;
+                        std::future::pending::<()>().await;
+                        return;
+                    }
                     if let Ok(mut outbound) = tokio::net::TcpStream::connect(target).await {
-                        let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                        let frozen_now = freeze_now3.notified();
+                        tokio::select! {
+                            _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound) => {}
+                            () = frozen_now => {
+                                let _held = (inbound, outbound);
+                                std::future::pending::<()>().await;
+                            }
+                        }
                     }
                 });
                 conns2.lock().unwrap().push(conn);
@@ -508,6 +528,8 @@ impl Proxy {
             cut,
             conns,
             accept,
+            frozen,
+            freeze_now,
         }
     }
 
@@ -521,6 +543,19 @@ impl Proxy {
 
     fn restore(&self) {
         self.cut.store(false, std::sync::atomic::Ordering::SeqCst);
+        if self.frozen.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            // Frozen connections are dropped (the peers see them close).
+            for conn in self.conns.lock().unwrap().drain(..) {
+                conn.abort();
+            }
+        }
+    }
+
+    /// Keeps every connection open (now and for new ones) but forwards
+    /// nothing: the peers hang instead of failing.
+    fn freeze(&self) {
+        self.frozen.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.freeze_now.notify_waiters();
     }
 }
 
@@ -1287,4 +1322,80 @@ async fn keep_lock_retakes_the_lock_or_fences(_pool: PgPoolOptions, opts: PgConn
     }
     assert!(held);
     assert!(!fence.load(Ordering::SeqCst));
+}
+
+/// A half-open lock connection (it accepts, never answers) is "lost" within
+/// the bound, not hung on: the check and the re-take return, the instance is
+/// fenced while the lock cannot be confirmed, and unfenced once it can.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn keep_lock_is_bounded_on_a_silent_connection(
+    _pool_opts: PgPoolOptions,
+    opts: PgConnectOptions,
+) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let proxy = Proxy::start(([127, 0, 0, 1], opts.get_port()).into()).await;
+    let url = opts
+        .clone()
+        .host("127.0.0.1")
+        .port(proxy.addr.port())
+        .to_url_lossy()
+        .to_string();
+    let fence = AtomicBool::new(false);
+    let mut lock = Store::acquire_instance_lock_at(url.clone()).await.unwrap();
+    assert!(permo_server::instance::keep_lock(&mut lock, &url, &fence).await);
+    proxy.freeze();
+    // Check (5 s bound) and re-take (5 s bound) both give up.
+    let started = Instant::now();
+    assert!(!permo_server::instance::keep_lock(&mut lock, &url, &fence).await);
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(
+        fence.load(Ordering::SeqCst),
+        "writes stop while unconfirmed"
+    );
+    // Back: the next check retakes the lock and unfences.
+    proxy.restore();
+    assert!(permo_server::instance::keep_lock(&mut lock, &url, &fence).await);
+    assert!(!fence.load(Ordering::SeqCst));
+}
+
+/// The upkeep stops promptly even while its lock check hangs.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn upkeep_stops_while_the_lock_check_hangs(
+    _pool_opts: PgPoolOptions,
+    opts: PgConnectOptions,
+) {
+    let proxy = Proxy::start(([127, 0, 0, 1], opts.get_port()).into()).await;
+    let url = opts
+        .clone()
+        .host("127.0.0.1")
+        .port(proxy.addr.port())
+        .to_url_lossy()
+        .to_string();
+    let store = Store::connect(opts.to_url_lossy().as_ref()).await.unwrap();
+    let lock = Store::acquire_instance_lock_at(url.clone()).await.unwrap();
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let upkeep = permo_server::instance::spawn_upkeep(
+        store,
+        Arc::new(SystemClock),
+        permo_server::instance::Upkeep {
+            instance: "x".into(),
+            clock_check: false,
+            lock,
+            lock_url: url,
+            fence: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        },
+        stopped,
+    );
+    proxy.freeze();
+    // The first check starts at the 10 s heartbeat and then hangs.
+    tokio::time::sleep(permo_server::instance::HEARTBEAT_INTERVAL + Duration::from_secs(1)).await;
+    stop.send_replace(true);
+    tokio::time::timeout(Duration::from_secs(2), upkeep)
+        .await
+        .expect("the upkeep did not stop")
+        .unwrap();
 }

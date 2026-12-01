@@ -35,6 +35,9 @@ pub use write::{EVENTS_CHANNEL, SiteWrite, parse_notification};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Connection, PgConnection, PgPool};
 
+/// Longest the instance lock's liveness check or re-take may take.
+const LOCK_CHECK_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Advisory lock key of the single-instance guard ("PERMO").
 const INSTANCE_LOCK_KEY: i64 = 0x5045524D4F;
 
@@ -52,10 +55,16 @@ impl InstanceLock {
     /// Whether the lock's session still answers (a cheap query). `false`
     /// when the connection is gone: the shared lock died with it.
     pub async fn is_alive(&mut self) -> bool {
-        sqlx::query("SELECT 1")
-            .execute(&mut self.conn)
-            .await
-            .is_ok()
+        // A half-open connection must not hang the caller: no answer within
+        // the bound counts as lost.
+        matches!(
+            tokio::time::timeout(
+                LOCK_CHECK_BOUND,
+                sqlx::query("SELECT 1").execute(&mut self.conn)
+            )
+            .await,
+            Ok(Ok(_))
+        )
     }
 
     /// Takes the shared lock again on a new connection to `url` (after
@@ -63,8 +72,17 @@ impl InstanceLock {
     /// `InstanceLocked` when an old single-instance server holds the key
     /// exclusively now.
     pub async fn reacquire(&mut self, url: String) -> Result<(), StoreError> {
-        *self = Store::lock_at(url).await?;
-        Ok(())
+        // Bounded like the check: an unreachable database is an error, not a hang.
+        match tokio::time::timeout(LOCK_CHECK_BOUND, Store::lock_at(url)).await {
+            Ok(lock) => {
+                *self = lock?;
+                Ok(())
+            }
+            Err(_) => Err(StoreError::Db(sqlx::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "taking the instance lock timed out",
+            )))),
+        }
     }
 }
 
@@ -252,10 +270,9 @@ impl Store {
     /// Whether the `instances` table exists yet (a fresh database has none:
     /// it is migrated before anything is registered).
     pub async fn instances_table_exists(&self) -> Result<bool, StoreError> {
-        let (exists,): (bool,) =
-            sqlx::query_as("SELECT to_regclass('public.instances') IS NOT NULL")
-                .fetch_one(&self.pool)
-                .await?;
+        let (exists,): (bool,) = sqlx::query_as("SELECT to_regclass('instances') IS NOT NULL")
+            .fetch_one(&self.pool)
+            .await?;
         Ok(exists)
     }
 

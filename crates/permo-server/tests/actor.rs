@@ -654,7 +654,10 @@ async fn database_time_actor_ignores_its_clock(pool: PgPool) {
         .await
         .unwrap();
     let event_time = recorded.body.now().unwrap();
-    let skew = (chrono::Utc::now() - event_time).num_seconds().abs();
+    // Against the database's own clock (the host and a container VM may drift).
+    let skew = (store.db_now().await.unwrap() - event_time)
+        .num_seconds()
+        .abs();
     assert!(
         skew < 60,
         "recorded {event_time}, the clock said {}",

@@ -155,6 +155,39 @@ state while it refuses writes; route reads to the new instances.
 An instance that finds a log it does not know how to read (a corrupt version,
 an older or unrecognised one) does not drain: it fails loudly instead.
 
+**There is no downgrade.** After the first upgrade of a site, an older build
+cannot be run against that database again: it opens the upgraded sites as
+drained (`503 upgraded`) and its `GET /api/ready` answers `503 draining`
+permanently. Rolling back means restoring the database from a backup taken
+before the upgrade; plan the upgrade on that basis.
+
+**Spotting a site that has not upgraded.** An instance whose upgrade of a site
+fails logs, at error level, `upgrade failed` with the site and the error. The
+site then stays on its old engine, refuses every command, and the instance
+retries the upgrade the next time the site's actor runs. To check a site from
+outside, run `permo events verify --site S`: the last `segment engine V ...`
+line names the engine of the log's final segment, which is the running
+engine's version once the site has been upgraded (the `EngineUpgraded` event
+is the start of that segment). A site whose last segment still names an older
+engine has not been upgraded. Never ignore an `upgrade failed` line: fix its
+cause (a missing pack, a database error, a fenced instance) and restart or
+wait for the retry.
+
+**Never serve with a test engine variant.** A debug build with a test engine
+variant (version ending in `-test`) refuses `permo serve` at once: it would
+record an upgrade to an engine no release knows.
+
+**Effects guard objections.** A command that records `effects` is checked
+live: the effects alone must rebuild the state the command produced.
+Commands that increase risk are refused when the check fails. Commands that
+reduce risk (suspend, reject, cancel, complete, close, close area, revoke
+role, ticks) are never refused: they are recorded, and the server logs at
+error level `effects guard objected to a risk-reducing command; recorded
+anyway` with the site and the event's sequence number. Report such a line:
+a future engine that replays that site from its recorded effects may refuse
+to open it until the log is repaired (H21 residual 8 in
+`docs/safety/hazard-log.md`).
+
 Always run `scripts/check.sh` in CI, not a bare `cargo test`: the rolling-peer
 tests need the engine-variant builds that the script runs.
 
@@ -171,7 +204,7 @@ a server open would, read-only. It never records anything. Lines:
 | `segment engine V seq A..B: re-executed` | That stretch was written by an engine that the running engine replays exactly; every event was re-executed and compared. |
 | `segment engine V seq A..B: applied as recorded` | A breaking older engine: its recorded `effects` were applied after consistency checks, not re-proved. |
 | `segment ... : chain only` | Checked by the hash chain only. |
-| `segments: not checked (reason)` | This build cannot plan or resolve the log (an unknown engine, a pack source that is missing). The chain verdict above still stands; the command succeeds. |
+| `segments: not checked (reason)` | This build cannot plan or resolve the log (an engine newer than this build, a pack source that is missing). The chain verdict above still stands; the command succeeds. A log naming a corrupt, unparseable or older-than-history engine is not this case: it is a failure (exit 1), as the server refuses to open such a site. |
 
 The command fails (exit 1) on a broken chain, or on a divergence, rejection or
 inconsistency in a re-executed or recorded segment; the error says that the

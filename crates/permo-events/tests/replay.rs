@@ -930,6 +930,18 @@ fn engine_history_is_ordered_and_ends_with_current() {
     assert_eq!(engine_order("0.3.0", "9.9.9"), None);
 }
 
+/// Only a semver-newer engine is an inability to check; a corrupt,
+/// unparseable or older-than-history one is a failure.
+#[test]
+fn only_a_newer_unknown_engine_is_an_inability() {
+    let unknown = |v: &str| ReplayError::UnknownEngine { recorded: v.into() };
+    assert!(unknown("9.9.9").is_inability());
+    assert!(unknown("0.4.0").is_inability());
+    for v in ["0.1.0", "0.0.0-other", "not-a-version", ""] {
+        assert!(!unknown(v).is_inability(), "{v}");
+    }
+}
+
 #[test]
 fn sr_eng_013_unknown_or_newer_engine_refused() {
     // Unknown at the start of a log, and newer than the running engine.

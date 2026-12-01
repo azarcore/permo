@@ -502,9 +502,31 @@ impl Actor {
                 Ok(())
             }
             Err(error) => {
+                if !matches!(error, ServiceError::Upgraded { .. }) {
+                    tracing::error!(
+                        site = %self.service.site(),
+                        %error,
+                        "upgrade failed; the site stays on its old engine and refuses commands"
+                    );
+                }
                 self.settle_failure(before, &error).await;
                 Err(error)
             }
+        }
+    }
+
+    /// The effects guard objected to a risk-reducing command that was
+    /// recorded anyway (it is never refused): operators must know, because a
+    /// future breaking open of this site may fail closed until repaired.
+    fn note_guard_objection(&self, executed: &Executed) {
+        if let Some(reason) = &executed.guard_objection {
+            tracing::error!(
+                site = %self.service.site(),
+                seq = executed.seq,
+                %reason,
+                "effects guard objected to a risk-reducing command; recorded anyway \
+                 (a future breaking engine may fail to open this site until it is repaired)"
+            );
         }
     }
 
@@ -771,6 +793,7 @@ impl Actor {
     ) -> Result<Recorded, ServiceError> {
         match result {
             Ok(executed) => {
+                self.note_guard_objection(&executed);
                 self.emit_all(executed.caught_up);
                 self.emit(executed.seq, executed.body.clone());
                 Ok(Recorded {
@@ -839,6 +862,7 @@ impl Actor {
                 Ok((executed, caught_up)) => {
                     self.emit_all(caught_up);
                     if let Some(executed) = executed {
+                        self.note_guard_objection(&executed);
                         self.emit_all(executed.caught_up);
                         self.emit(executed.seq, executed.body);
                     }

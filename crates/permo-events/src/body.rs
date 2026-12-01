@@ -179,6 +179,30 @@ pub enum EventBody {
     },
 }
 
+/// Matches every event kind that carries `effects`, binding the slot (a
+/// reference, as `self` is) to `$slot` for `$some`; the other kinds give
+/// `None`. The one list of such kinds, shared by [`EventBody::effects`] and
+/// [`EventBody::effects_slot`].
+macro_rules! with_effects_slot {
+    ($body:expr, $slot:ident => $some:expr) => {
+        match $body {
+            EventBody::PacksActivated { effects: $slot, .. }
+            | EventBody::RoleGranted { effects: $slot, .. }
+            | EventBody::RoleRevoked { effects: $slot, .. }
+            | EventBody::AreaClosed { effects: $slot, .. }
+            | EventBody::AreaReopened { effects: $slot, .. }
+            | EventBody::PermitCreated { effects: $slot, .. }
+            | EventBody::PermitTransitioned { effects: $slot, .. }
+            | EventBody::ControlConfirmed { effects: $slot, .. }
+            | EventBody::PermitOverridden { effects: $slot, .. }
+            | EventBody::Ticked { effects: $slot, .. } => $some,
+            EventBody::SiteCreated { .. }
+            | EventBody::CheckRecorded { .. }
+            | EventBody::EngineUpgraded { .. } => None,
+        }
+    };
+}
+
 impl EventBody {
     /// The snake_case tag of this variant.
     pub fn kind(&self) -> &'static str {
@@ -203,40 +227,12 @@ impl EventBody {
     /// `CheckRecorded`, `EngineUpgraded`) and for events of engines before
     /// [`crate::EFFECTS_SINCE`].
     pub fn effects(&self) -> Option<&Effects> {
-        match self {
-            EventBody::PacksActivated { effects, .. }
-            | EventBody::RoleGranted { effects, .. }
-            | EventBody::RoleRevoked { effects, .. }
-            | EventBody::AreaClosed { effects, .. }
-            | EventBody::AreaReopened { effects, .. }
-            | EventBody::PermitCreated { effects, .. }
-            | EventBody::PermitTransitioned { effects, .. }
-            | EventBody::ControlConfirmed { effects, .. }
-            | EventBody::PermitOverridden { effects, .. }
-            | EventBody::Ticked { effects, .. } => effects.as_ref(),
-            EventBody::SiteCreated { .. }
-            | EventBody::CheckRecorded { .. }
-            | EventBody::EngineUpgraded { .. } => None,
-        }
+        with_effects_slot!(self, slot => slot.as_ref())
     }
 
     /// The `effects` slot of kinds that have one.
     pub fn effects_slot(&mut self) -> Option<&mut Option<Effects>> {
-        match self {
-            EventBody::PacksActivated { effects, .. }
-            | EventBody::RoleGranted { effects, .. }
-            | EventBody::RoleRevoked { effects, .. }
-            | EventBody::AreaClosed { effects, .. }
-            | EventBody::AreaReopened { effects, .. }
-            | EventBody::PermitCreated { effects, .. }
-            | EventBody::PermitTransitioned { effects, .. }
-            | EventBody::ControlConfirmed { effects, .. }
-            | EventBody::PermitOverridden { effects, .. }
-            | EventBody::Ticked { effects, .. } => Some(effects),
-            EventBody::SiteCreated { .. }
-            | EventBody::CheckRecorded { .. }
-            | EventBody::EngineUpgraded { .. } => None,
-        }
+        with_effects_slot!(self, slot => Some(slot))
     }
 
     /// The recorded effects, mutably (`None` when there are none).

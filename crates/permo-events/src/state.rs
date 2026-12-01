@@ -33,7 +33,8 @@ use crate::encode::{EncodeError, decode, encode};
 use crate::hash::content_hash;
 use crate::roles::RoleBook;
 use crate::{
-    AREA_AUTHORITY, EFFECTS_SINCE, ENGINE_VERSION, Replay, SITE_ADMIN, engine_order, engine_replay,
+    AREA_AUTHORITY, EFFECTS_SINCE, ENGINE_VERSION, Replay, SITE_ADMIN, engine_newer_than_running,
+    engine_order, engine_replay,
 };
 
 /// Supplies the source files of a pinned pack version.
@@ -124,17 +125,71 @@ pub enum ReplayError {
 }
 
 impl ReplayError {
-    /// Whether this error means the build is unable to check the log (an
-    /// engine it does not know, pack sources absent, a breaking replay over
-    /// events without effects), as opposed to the log or its packs being
-    /// wrong. Allow-list: every other error is a failure.
+    /// Whether this error means the build is unable to check the log (a log
+    /// written by a semver-newer engine than this build, pack sources
+    /// absent, a breaking replay over events without effects), as opposed to
+    /// the log or its packs being wrong. Allow-list: every other error is a
+    /// failure; in particular a corrupt, unparseable or older-than-history
+    /// engine version is a failure, as it is for the server (which refuses
+    /// to open such a site rather than drain it).
     pub fn is_inability(&self) -> bool {
         match self {
-            ReplayError::UnknownEngine { .. } | ReplayError::Resolve { .. } => true,
+            ReplayError::UnknownEngine { recorded } => engine_newer_than_running(recorded),
+            ReplayError::Resolve { .. } => true,
             ReplayError::Inconsistent { reason, .. } => reason == NO_EFFECTS,
             _ => false,
         }
     }
+}
+
+/// Whether refusing `command` could leave a hazard standing: stopping work,
+/// closing an area, expiring time-limited authority and withdrawing
+/// authority. The effects guard never refuses these (see
+/// [`SiteState::execute_guarded`]). Exhaustive on purpose: a new command or
+/// transition must be classified here.
+fn reduces_risk(command: &Command) -> bool {
+    match command {
+        Command::Tick | Command::CloseArea { .. } | Command::RevokeRole { .. } => true,
+        Command::Transition { transition, .. } => match transition {
+            Transition::Reject
+            | Transition::Suspend { .. }
+            | Transition::Complete
+            | Transition::Close
+            | Transition::Cancel => true,
+            Transition::Request
+            | Transition::Approve
+            | Transition::Issue
+            | Transition::Resume
+            | Transition::Handover { .. }
+            | Transition::AcceptHandover
+            | Transition::WithdrawHandover => false,
+        },
+        Command::ActivatePacks { .. }
+        | Command::GrantRole { .. }
+        | Command::ReopenArea { .. }
+        | Command::CreatePermit { .. }
+        | Command::ConfirmControl { .. }
+        | Command::Override { .. }
+        | Command::Check { .. } => false,
+    }
+}
+
+#[cfg(all(feature = "test-guard-fault", not(debug_assertions)))]
+compile_error!(
+    "the `test-guard-fault` feature (test-only guard fault seam) must never be in a release build"
+);
+
+#[cfg(feature = "test-guard-fault")]
+thread_local! {
+    static FORCE_GUARD_OBJECTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// **Test-only** (feature `test-guard-fault`): makes the effects guard of
+/// [`SiteState::execute_guarded`] object to every command that records
+/// effects, on this thread only, until switched off.
+#[cfg(feature = "test-guard-fault")]
+pub fn force_guard_objection(on: bool) {
+    FORCE_GUARD_OBJECTION.with(|f| f.set(on));
 }
 
 /// Why a command produced no event.
@@ -748,11 +803,7 @@ impl SiteState {
                 self.engine
             )));
         }
-        let mut next = self.clone();
-        let body = next.upgrade_inner(now, ENGINE_VERSION, resolver)?;
-        ensure_recordable(&body)?;
-        *self = next;
-        Ok(body)
+        self.upgrade_checked(now, ENGINE_VERSION, resolver)
     }
 
     /// **Test-only** (feature `test-engine-variant`): records an upgrade to
@@ -770,6 +821,17 @@ impl SiteState {
         if !newer || !matches!(engine_replay(to), Some(Replay::Exact | Replay::Current)) {
             return Err(invalid(format!("no upgrade from {} to {to}", self.engine)));
         }
+        self.upgrade_checked(now, to, resolver)
+    }
+
+    /// Upgrades a copy to engine `to`, which replaces `self` only once the
+    /// produced event is known to decode back to itself.
+    fn upgrade_checked(
+        &mut self,
+        now: Timestamp,
+        to: &str,
+        resolver: &dyn SourceResolver,
+    ) -> Result<EventBody, CommandRejected> {
         let mut next = self.clone();
         let body = next.upgrade_inner(now, to, resolver)?;
         ensure_recordable(&body)?;
@@ -875,11 +937,41 @@ impl SiteState {
     /// The command runs on a copy of the state, which replaces `self` only
     /// once the produced body is known to decode back to itself
     /// (`Unrecordable` otherwise): every returned body can be replayed.
+    ///
+    /// The effects guard (see [`SiteState::execute_guarded`]) may object to a
+    /// command's recorded effects; a command that increases risk is then
+    /// refused (`Unrecordable`), one that reduces it is recorded anyway and
+    /// the objection is logged at error level. Callers that need the
+    /// objection itself (the server) use `execute_guarded`.
     pub fn execute(
         &mut self,
         env: CommandEnvelope,
         resolver: &dyn SourceResolver,
     ) -> Result<EventBody, CommandRejected> {
+        self.execute_guarded(env, resolver).map(|(body, _)| body)
+    }
+
+    /// [`SiteState::execute`], also returning the effects guard's objection
+    /// when a risk-reducing command was recorded despite it.
+    ///
+    /// The guard requires that the recorded `effects` alone rebuild exactly
+    /// the state the command produced, or a later breaking upgrade could not
+    /// open the log. When it objects:
+    /// - a command that increases risk (approve, issue, resume, extend,
+    ///   override, activate packs, grant role, ...) is refused with
+    ///   `Unrecordable`, as before;
+    /// - a command that reduces risk ([`reduces_risk`]: suspend, reject,
+    ///   cancel, complete, close, close area, revoke role, ticks) is
+    ///   **never refused**: stopping work and expiring authority must always
+    ///   be possible. The event is recorded, the objection is logged at
+    ///   error level and returned as `Some(reason)`. Such an event may make a
+    ///   future breaking open of this site fail closed until repaired
+    ///   (hazard log H21, residual 8).
+    pub fn execute_guarded(
+        &mut self,
+        env: CommandEnvelope,
+        resolver: &dyn SourceResolver,
+    ) -> Result<(EventBody, Option<String>), CommandRejected> {
         if self.needs_upgrade() {
             // A site never takes a write from a newer engine than the one
             // its last segment names: it must be upgraded first (replay
@@ -889,6 +981,7 @@ impl SiteState {
                 self.engine
             )));
         }
+        let reducing = reduces_risk(&env.command);
         let mut next = self.clone();
         let body = next
             .execute_inner(env, resolver, false)
@@ -900,6 +993,7 @@ impl SiteState {
                 },
             })?;
         ensure_recordable(&body)?;
+        let mut objection = None;
         if body.effects().is_some() {
             // The recorded effects alone must rebuild exactly this state,
             // or a later breaking upgrade could not open the log.
@@ -911,12 +1005,29 @@ impl SiteState {
                 }
                 Ok(()) => None,
             };
+            #[cfg(feature = "test-guard-fault")]
+            let reason = if FORCE_GUARD_OBJECTION.with(std::cell::Cell::get) {
+                Some("forced guard objection (test seam)".to_string())
+            } else {
+                reason
+            };
             if let Some(reason) = reason {
-                return Err(CommandRejected::Unrecordable { reason });
+                if !reducing {
+                    return Err(CommandRejected::Unrecordable { reason });
+                }
+                tracing::error!(
+                    site = %self.site,
+                    seq = self.seq + 1,
+                    kind = body.kind(),
+                    %reason,
+                    "the effects guard objects to a risk-reducing command; recording it anyway \
+                     (a future breaking engine may fail to open this site until it is repaired)"
+                );
+                objection = Some(reason);
             }
         }
         *self = next;
-        Ok(body)
+        Ok((body, objection))
     }
 
     /// `replaying`: re-executing a recorded event (see `apply`).

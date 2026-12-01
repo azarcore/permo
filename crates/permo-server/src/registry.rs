@@ -219,20 +219,27 @@ impl SiteRegistry {
                             }
                             Err(RegistryError::UnknownSite)
                         }
-                        Ok(Err(e)) if opened_past_this_engine(&e).is_some() => {
-                            let engine = opened_past_this_engine(&e).unwrap_or_default();
-                            self.inner.drain_slot(&slot, &mut st, engine);
-                            Err(RegistryError::Upgraded)
-                        }
-                        Ok(Err(e)) => {
-                            if let ServiceError::Replay(
-                                permo_events::ReplayError::UnknownEngine { recorded },
-                            ) = &e
-                            {
-                                tracing::error!(site = %site, recorded_engine = %recorded, running_engine = permo_events::ENGINE_VERSION, "the site's log names an engine version that is not a newer one than this build's; refusing to open it");
+                        Ok(Err(e)) => match opened_past_this_engine(&e) {
+                            Some(engine) => {
+                                self.inner.drain_slot(&slot, &mut st, engine);
+                                Err(RegistryError::Upgraded)
                             }
-                            Err(RegistryError::Open(e))
-                        }
+                            None => {
+                                if let ServiceError::Replay(
+                                    permo_events::ReplayError::UnknownEngine { recorded },
+                                ) = &e
+                                {
+                                    tracing::error!(
+                                        site = %site,
+                                        recorded_engine = %recorded,
+                                        running_engine = permo_events::ENGINE_VERSION,
+                                        "the site's log names an engine version that is not a \
+                                         newer one than this build's; refusing to open it"
+                                    );
+                                }
+                                Err(RegistryError::Open(e))
+                            }
+                        },
                         Err(_) => {
                             tracing::error!(site = %site, "opening the site panicked");
                             if self.inner.note_failure(&slot, &mut st) {
@@ -608,7 +615,13 @@ impl Inner {
     /// lock): its log needs a newer engine than this build's. Not a
     /// failure: nothing is counted toward quarantine.
     fn drain_slot(&self, slot: &Slot, st: &mut SlotState, engine: &str) {
-        tracing::error!(site = %slot.site, recorded_engine = %engine, running_engine = permo_events::ENGINE_VERSION, "the site's log was recorded by a newer engine than this instance's; draining it (readiness reports draining)");
+        tracing::error!(
+            site = %slot.site,
+            recorded_engine = %engine,
+            running_engine = permo_events::ENGINE_VERSION,
+            "the site's log was recorded by a newer engine than this instance's; \
+             draining it (readiness reports draining)"
+        );
         st.phase = Phase::Drained;
         slot.status.send_replace(SlotStatus::Drained);
         slot.changed.notify_waiters();

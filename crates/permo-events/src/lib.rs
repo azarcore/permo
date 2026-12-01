@@ -87,6 +87,20 @@ pub enum Replay {
 /// running engine replays a segment recorded by it. Ends with
 /// [`ENGINE_VERSION`], marked [`Replay::Current`]. 0.3.0 changed no decision,
 /// so 0.2.0 logs replay exactly.
+///
+/// For future engine authors:
+/// - Never remove an entry. `replay_plan` checks the engine named by
+///   `SiteCreated` against this list first, so a removed version turns every
+///   site that started on it into an `UnknownEngine` failure.
+/// - Declaring an old version [`Replay::Breaking`] makes its sites depend on
+///   checkpoints (`EngineUpgraded` snapshots) and on every historical pack
+///   version staying resolvable, because a checkpoint pins them all. Its
+///   segments are then only applied as recorded, never re-proved, and an
+///   effect-less older prefix is checked by the hash chain alone.
+/// - Declaring it [`Replay::Exact`] additionally requires the new engine to
+///   reproduce the old one's `recheck_all` results and the checkpoint
+///   round-trip (a checkpoint taken by the new engine must load back into
+///   exactly the state it was taken from), not just its command decisions.
 #[cfg(not(feature = "test-engine-variant"))]
 pub const ENGINE_HISTORY: &[(&str, Replay)] =
     &[("0.2.0", Replay::Exact), ("0.3.0", Replay::Current)];

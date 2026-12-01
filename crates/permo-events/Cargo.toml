@@ -13,6 +13,9 @@ workspace = true
 # explicitly (`cargo test -p permo-events --features test-engine-variant`). No
 # dependency enables it, so workspace builds and tests keep engine 0.3.0.
 test-engine-variant = ["permo-runtime/test-engine-variant"]
+# Test-only seam that makes the effects guard of `SiteState::execute_guarded`
+# object (`state::force_guard_objection`); never in a release build.
+test-guard-fault = []
 
 [dependencies]
 permo-core = { path = "../permo-core" }
@@ -29,6 +32,9 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 semver = { workspace = true }
 thiserror = { workspace = true }
+tracing = { workspace = true }
 
 [dev-dependencies]
+# Enables the test-only guard fault seam for this crate's tests.
+permo-events = { path = ".", features = ["test-guard-fault"] }
 proptest = { workspace = true }

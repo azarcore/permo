@@ -29,3 +29,5 @@ permo-pack = { path = "../permo-pack" }
 permo-spatial = { path = "../permo-spatial" }
 permo-mod-zones = { path = "../../modules/permo-mod-zones" }
 permo-service = { path = ".", features = ["test-faults"] }
+# Enables the test-only guard fault seam for this crate's tests.
+permo-events = { path = "../permo-events", features = ["test-guard-fault"] }

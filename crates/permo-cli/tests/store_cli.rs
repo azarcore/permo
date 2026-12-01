@@ -438,6 +438,38 @@ async fn verify_of_an_unknown_engine_log_is_not_checked(pool: PgPool) {
     assert!(out.contains("9.9.9"), "{out}");
 }
 
+/// A log naming an engine that is corrupt, unparseable or older than this
+/// build's history is a failure (as the server refuses to open it), not
+/// "not checked"; only a semver-newer engine is an inability.
+async fn verify_of_engine_fails(pool: PgPool, version: &str) {
+    let store = Store::from_pool(pool);
+    let mut bodies = golden_bodies();
+    let permo_events::EventBody::SiteCreated { engine_version, .. } = &mut bodies[0] else {
+        panic!("not site_created");
+    };
+    *engine_version = version.into();
+    seed_bodies(&store, &bodies, true).await;
+    let err = store_cmd::events_verify(&store, "demo", true)
+        .await
+        .unwrap_err();
+    let msg = format!("{err}");
+    assert!(msg.contains("UnknownEngine"), "{version}: {msg}");
+    assert!(
+        msg.contains("hash chain itself verified"),
+        "{version}: {msg}"
+    );
+}
+
+#[sqlx::test]
+async fn verify_of_an_older_unknown_engine_log_fails(pool: PgPool) {
+    verify_of_engine_fails(pool, "0.1.0").await;
+}
+
+#[sqlx::test]
+async fn verify_of_an_unparseable_engine_log_fails(pool: PgPool) {
+    verify_of_engine_fails(pool, "not-a-version").await;
+}
+
 /// A recorded outcome the engine no longer reproduces, in a segment that is
 /// re-executed, fails: the chain is intact but the replay diverges.
 #[sqlx::test]

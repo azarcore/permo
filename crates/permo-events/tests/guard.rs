@@ -1,0 +1,457 @@
+//! The effects guard of `SiteState::execute_guarded` never refuses a
+//! risk-reducing command (suspend, reject, cancel, complete, close, close
+//! area, revoke role, ticks), and still refuses one that increases risk.
+//! Needs the test seam `test-guard-fault` (run by `scripts/check.sh`), which
+//! makes the guard object.
+#![cfg(all(feature = "test-guard-fault", not(feature = "test-engine-variant")))]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use chrono::{TimeZone, Utc};
+use permo_core::{ActivityId, ActorId, PermitId, RoleId, SpaceId, TimeWindow, Timestamp};
+use permo_events::state::force_guard_objection;
+use permo_events::*;
+use permo_mod_permits::Transition;
+use permo_mod_zones::SiteModel;
+use permo_pack::{PackSources, load_pack_from_sources, read_pack_sources};
+use permo_spatial::{Aabb, Shape, Vec3};
+
+const VOCAB: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../packs/_vocabulary/hazards.toml"
+);
+const FACILITY: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../packs/facility-maintenance"
+);
+const BUILDING: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../scenarios/sites/demo-building.toml"
+);
+
+fn sources() -> PackSources {
+    read_pack_sources(Path::new(FACILITY)).unwrap()
+}
+
+fn pin() -> PackPin {
+    let s = sources();
+    let pack = load_pack_from_sources(&s).unwrap();
+    PackPin {
+        id: pack.manifest.id.clone(),
+        version: pack.manifest.version.to_string(),
+        content_hash: content_hash(&s),
+    }
+}
+
+fn resolver() -> MemoryResolver {
+    MemoryResolver(BTreeMap::from([(pin(), sources())]))
+}
+
+fn model() -> SiteModel {
+    SiteModel::from_toml_str(
+        "site_model.toml",
+        &std::fs::read_to_string(BUILDING).unwrap(),
+    )
+    .unwrap()
+}
+
+fn at(h: u32, m: u32) -> Timestamp {
+    Utc.with_ymd_and_hms(2026, 11, 23, h, m, 0).unwrap()
+}
+
+fn win(h0: u32, h1: u32) -> TimeWindow {
+    TimeWindow::new(at(h0, 0), Some(at(h1, 0))).unwrap()
+}
+
+fn plant_room() -> Shape {
+    model()
+        .space_shape(&SpaceId::new("L2-plant-room"))
+        .unwrap()
+        .clone()
+}
+
+fn near_plant_room() -> Shape {
+    Shape::Box(Aabb {
+        min: Vec3 {
+            x: 15.0,
+            y: 0.0,
+            z: 4.0,
+        },
+        max: Vec3 {
+            x: 16.0,
+            y: 10.0,
+            z: 8.0,
+        },
+    })
+}
+
+struct Log {
+    state: SiteState,
+    bodies: Vec<EventBody>,
+    resolver: MemoryResolver,
+}
+
+impl Log {
+    fn run(&mut self, actor: Option<&str>, now: Timestamp, command: Command) -> EventBody {
+        let (body, objection) = self.try_run(actor, now, command).unwrap();
+        assert_eq!(objection, None, "no objection expected without the seam");
+        body
+    }
+
+    fn try_run(
+        &mut self,
+        actor: Option<&str>,
+        now: Timestamp,
+        mut command: Command,
+    ) -> Result<(EventBody, Option<String>), CommandRejected> {
+        let sig = command
+            .signable_action()
+            .and_then(|a| self.state.runtime.site.packs().statement(a))
+            .map(|(_, s)| SignatureInput::of(s, now));
+        match &mut command {
+            Command::Transition { signature, .. }
+            | Command::ConfirmControl { signature, .. }
+            | Command::ActivatePacks { signature, .. }
+            | Command::Override { signature, .. } => *signature = sig,
+            _ => {}
+        }
+        let env = CommandEnvelope {
+            actor: actor.map(ActorId::new),
+            now,
+            command,
+        };
+        let result = self.state.execute_guarded(env, &self.resolver);
+        if let Ok((body, _)) = &result {
+            self.bodies.push(body.clone());
+        }
+        result
+    }
+
+    fn transition(&mut self, now: Timestamp, actor: &str, id: &str, t: Transition) {
+        self.run(
+            Some(actor),
+            now,
+            Command::Transition {
+                permit: PermitId::new(id),
+                transition: t,
+                signature: None,
+            },
+        );
+    }
+
+    fn create(&mut self, now: Timestamp, id: &str, ty: &str, volume: Shape) {
+        self.run(
+            Some("alice"),
+            now,
+            Command::CreatePermit {
+                permit: PermitId::new(id),
+                permit_type: format!("facility-maintenance/{ty}"),
+                holder: ActorId::new("alice"),
+                volume,
+                window: win(8, 12),
+            },
+        );
+    }
+
+    fn state_of(&self, id: &str) -> String {
+        dto::state_name(
+            &self
+                .state
+                .runtime
+                .permits
+                .get(&PermitId::new(id))
+                .unwrap()
+                .state,
+        )
+        .to_string()
+    }
+}
+
+/// A staffed site with permit `gas` active and permit `hot` requested.
+fn base() -> Log {
+    let resolver = resolver();
+    let created = EventBody::SiteCreated {
+        site: model().site.as_str().to_string(),
+        engine_version: ENGINE_VERSION.into(),
+        site_model_toml: std::fs::read_to_string(BUILDING).unwrap(),
+        vocabulary_toml: std::fs::read_to_string(VOCAB).unwrap(),
+        packs: vec![pin()],
+        admins: vec!["root".into()],
+    };
+    let state = SiteState::create(&created, &resolver).unwrap();
+    let mut log = Log {
+        state,
+        bodies: vec![created],
+        resolver,
+    };
+    for (actor, role) in [
+        ("alice", "requester"),
+        ("bob", "area-authority"),
+        ("ivan", "issuer"),
+    ] {
+        log.run(
+            Some("root"),
+            at(7, 0),
+            Command::GrantRole {
+                actor: ActorId::new(actor),
+                role: RoleId::new(role),
+            },
+        );
+    }
+    log.create(at(7, 5), "gas", "gas-line-work", plant_room());
+    log.transition(at(7, 10), "alice", "gas", Transition::Request);
+    log.transition(at(7, 20), "bob", "gas", Transition::Approve);
+    log.transition(at(8, 0), "ivan", "gas", Transition::Issue);
+    assert_eq!(log.state_of("gas"), "active");
+    log.create(at(8, 5), "hot", "hot-work", near_plant_room());
+    log.transition(at(8, 10), "alice", "hot", Transition::Request);
+    assert_eq!(log.state_of("hot"), "requested");
+    log
+}
+
+/// Runs `command` on a fresh base with the guard forced to object: it must
+/// be recorded (advancing `seq`), report the objection, and replay.
+fn recorded_despite_objection(actor: Option<&str>, now: Timestamp, command: Command) -> Log {
+    recorded_after(|_| {}, actor, now, command)
+}
+
+/// [`recorded_despite_objection`] after `setup` on the base site.
+fn recorded_after(
+    setup: impl FnOnce(&mut Log),
+    actor: Option<&str>,
+    now: Timestamp,
+    command: Command,
+) -> Log {
+    let mut log = base();
+    setup(&mut log);
+    let seq = log.state.seq;
+    force_guard_objection(true);
+    let result = log.try_run(actor, now, command);
+    force_guard_objection(false);
+    let (body, objection) = result.expect("a risk-reducing command is never refused");
+    assert!(body.effects().is_some());
+    let reason = objection.expect("the objection is reported");
+    assert!(reason.contains("forced guard objection"), "{reason}");
+    assert_eq!(log.state.seq, seq + 1);
+    // The event is a normal event: the log still replays under this engine.
+    let replayed = replay(&log.bodies, &log.resolver).unwrap();
+    assert!(replayed.same_state(&log.state));
+    log
+}
+
+#[test]
+fn objection_is_reported_only_when_forced() {
+    let mut log = base();
+    let (_, objection) = log
+        .try_run(
+            Some("bob"),
+            at(8, 20),
+            Command::Transition {
+                permit: PermitId::new("hot"),
+                transition: Transition::Reject,
+                signature: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(objection, None);
+}
+
+#[test]
+fn suspend_recorded_despite_guard() {
+    let log = recorded_despite_objection(
+        Some("bob"),
+        at(9, 0),
+        Command::Transition {
+            permit: PermitId::new("gas"),
+            transition: Transition::Suspend {
+                reason: "gas smell".into(),
+            },
+            signature: None,
+        },
+    );
+    assert_eq!(log.state_of("gas"), "suspended");
+}
+
+#[test]
+fn reject_recorded_despite_guard() {
+    let log = recorded_despite_objection(
+        Some("bob"),
+        at(9, 0),
+        Command::Transition {
+            permit: PermitId::new("hot"),
+            transition: Transition::Reject,
+            signature: None,
+        },
+    );
+    assert_eq!(log.state_of("hot"), "rejected");
+}
+
+#[test]
+fn cancel_recorded_despite_guard() {
+    // Only a draft or approved permit can be cancelled.
+    let log = recorded_after(
+        |log| log.create(at(8, 30), "draft", "general-maintenance", near_plant_room()),
+        Some("alice"),
+        at(9, 0),
+        Command::Transition {
+            permit: PermitId::new("draft"),
+            transition: Transition::Cancel,
+            signature: None,
+        },
+    );
+    assert_eq!(log.state_of("draft"), "cancelled");
+}
+
+#[test]
+fn complete_recorded_despite_guard() {
+    let log = recorded_despite_objection(
+        Some("alice"),
+        at(9, 0),
+        Command::Transition {
+            permit: PermitId::new("gas"),
+            transition: Transition::Complete,
+            signature: None,
+        },
+    );
+    assert_eq!(log.state_of("gas"), "awaiting_close");
+}
+
+#[test]
+fn close_recorded_despite_guard() {
+    let mut log = base();
+    log.transition(at(9, 0), "alice", "gas", Transition::Complete);
+    let seq = log.state.seq;
+    force_guard_objection(true);
+    let result = log.try_run(
+        Some("bob"),
+        at(9, 5),
+        Command::Transition {
+            permit: PermitId::new("gas"),
+            transition: Transition::Close,
+            signature: None,
+        },
+    );
+    force_guard_objection(false);
+    let (_, objection) = result.expect("close is never refused");
+    assert!(objection.is_some());
+    assert_eq!(log.state.seq, seq + 1);
+    assert_eq!(log.state_of("gas"), "closed");
+}
+
+#[test]
+fn close_area_recorded_despite_guard() {
+    let log = recorded_despite_objection(
+        Some("bob"),
+        at(9, 0),
+        Command::CloseArea {
+            area: ActivityId::new("closure"),
+            label: "Gas leak".into(),
+            volume: plant_room(),
+            window: win(9, 11),
+        },
+    );
+    assert_eq!(log.state.runtime.closed_areas().len(), 1);
+}
+
+#[test]
+fn revoke_role_recorded_despite_guard() {
+    let log = recorded_despite_objection(
+        Some("root"),
+        at(9, 0),
+        Command::RevokeRole {
+            actor: ActorId::new("ivan"),
+            role: RoleId::new("issuer"),
+        },
+    );
+    assert!(!log.state.roles.has(&ActorId::new("ivan"), "issuer"));
+}
+
+#[test]
+fn tick_expiry_recorded_despite_guard() {
+    // The window of `gas` ends at 12:00: the tick expires it.
+    let log = recorded_despite_objection(None, at(12, 30), Command::Tick);
+    assert_eq!(log.state_of("gas"), "expired");
+}
+
+/// With the guard objecting, a command that increases risk is refused and
+/// changes nothing.
+#[test]
+fn risk_increasing_commands_refused_when_guard_objects() {
+    let transition = |permit: &str, t: Transition| Command::Transition {
+        permit: PermitId::new(permit),
+        transition: t,
+        signature: None,
+    };
+    let cases: Vec<(&str, Timestamp, Command)> = vec![
+        ("bob", at(8, 20), transition("hot", Transition::Approve)),
+        (
+            "root",
+            at(8, 20),
+            Command::GrantRole {
+                actor: ActorId::new("zed"),
+                role: RoleId::new("requester"),
+            },
+        ),
+        (
+            "root",
+            at(8, 20),
+            Command::ActivatePacks {
+                packs: vec![pin()],
+                signature: None,
+            },
+        ),
+        (
+            "alice",
+            at(8, 20),
+            Command::CreatePermit {
+                permit: PermitId::new("another"),
+                permit_type: "facility-maintenance/hot-work".into(),
+                holder: ActorId::new("alice"),
+                volume: near_plant_room(),
+                window: win(9, 10),
+            },
+        ),
+    ];
+    for (actor, now, command) in cases {
+        let mut log = base();
+        let seq = log.state.seq;
+        force_guard_objection(true);
+        let result = log.try_run(Some(actor), now, command.clone());
+        force_guard_objection(false);
+        assert!(
+            matches!(result, Err(CommandRejected::Unrecordable { .. })),
+            "{command:?}: {result:?}"
+        );
+        assert_eq!(log.state.seq, seq, "{command:?}");
+    }
+    // Issue and Resume: need an approved and a suspended permit.
+    let mut log = base();
+    log.transition(at(8, 20), "bob", "hot", Transition::Approve);
+    log.transition(
+        at(9, 0),
+        "bob",
+        "gas",
+        Transition::Suspend { reason: "x".into() },
+    );
+    for (actor, id, t) in [
+        ("alice", "gas", Transition::Resume),
+        ("ivan", "hot", Transition::Issue),
+    ] {
+        let seq = log.state.seq;
+        force_guard_objection(true);
+        let result = log.try_run(Some(actor), at(9, 30), transition(id, t));
+        force_guard_objection(false);
+        assert!(
+            matches!(result, Err(CommandRejected::Unrecordable { .. })),
+            "{id}: {result:?}"
+        );
+        assert_eq!(log.state.seq, seq);
+    }
+}

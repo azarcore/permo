@@ -1175,6 +1175,86 @@ async fn effective_tick_recorded(pool: PgPool) {
     assert_eq!(permit_state(&reopened, "gas"), "expired");
 }
 
+/// The effects guard never refuses a risk-reducing command: with the guard
+/// forced to object, a suspension and an expiring tick are still appended
+/// and the objection reaches the caller in `Executed::guard_objection`; a
+/// command that increases risk is refused and writes nothing.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn guard_objection_never_refuses_stop_work(pool: PgPool) {
+    use permo_events::state::force_guard_objection;
+
+    let store = store_of(pool).await;
+    let mut svc = created(&store).await;
+    staff(&mut svc).await;
+    run(
+        &mut svc,
+        Some("alice"),
+        at(7, 5),
+        create_permit("gas", "gas-line-work", space("L2-plant-room")),
+    )
+    .await
+    .unwrap();
+    issue(&mut svc, "gas", 7).await;
+
+    let seq = svc.state().seq;
+    force_guard_objection(true);
+    // An increasing command is refused and nothing is written.
+    let refused = svc_execute(&mut svc, Some("root"), at(8, 40), grant("carol", "issuer")).await;
+    assert!(
+        matches!(
+            refused,
+            Err(ServiceError::Rejected(
+                permo_events::CommandRejected::Unrecordable { .. }
+            ))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(store.head(&site()).await.unwrap().0, seq);
+    // A suspension is recorded, and reports the objection.
+    let suspended = svc_execute(
+        &mut svc,
+        Some("bob"),
+        at(8, 50),
+        transition(
+            "gas",
+            Transition::Suspend {
+                reason: "gas smell".into(),
+            },
+        ),
+    )
+    .await;
+    force_guard_objection(false);
+    let suspended = suspended.expect("a suspension is never refused");
+    assert_eq!(suspended.seq, seq + 1);
+    assert!(
+        suspended
+            .guard_objection
+            .as_deref()
+            .is_some_and(|r| r.contains("forced guard objection"))
+    );
+    assert_eq!(store.head(&site()).await.unwrap().0, seq + 1);
+    assert_eq!(permit_state(&svc, "gas"), "suspended");
+    // The recorded log reopens (replays) cleanly.
+    let reopened = open(&store).await;
+    assert_eq!(permit_state(&reopened, "gas"), "suspended");
+
+    // Ticks too.
+    force_guard_objection(true);
+    let ticked = svc.execute_tick_at(at(12, 0)).await;
+    force_guard_objection(false);
+    let (executed, _) = ticked.expect("a tick is never refused");
+    let executed = executed.expect("the expiry is recorded");
+    assert!(executed.guard_objection.is_some());
+    assert_eq!(permit_state(&svc, "gas"), "expired");
+    assert_eq!(permit_state(&open(&store).await, "gas"), "expired");
+
+    // And an ordinary command reports no objection.
+    let plain = svc_execute(&mut svc, Some("root"), at(12, 5), grant("carol", "issuer"))
+        .await
+        .unwrap();
+    assert_eq!(plain.guard_objection, None);
+}
+
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn signatures_persist_and_reopen(pool: PgPool) {
     let store = store_of(pool).await;

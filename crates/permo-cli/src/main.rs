@@ -361,8 +361,23 @@ fn run_store(cli: Cli) -> Result<Done> {
     }
 }
 
+/// A test-only engine variant (its version ends in `-test`) must never serve
+/// a real database: it would record an `EngineUpgraded` to a version no
+/// release knows.
+fn refuse_test_engine(version: &str) -> Result<()> {
+    if version.ends_with("-test") {
+        anyhow::bail!(
+            "this build runs the test-only engine variant {version}; it must never serve a \
+             real database (it would upgrade the sites to an engine no release knows). \
+             Use a release build"
+        );
+    }
+    Ok(())
+}
+
 /// Loads the configuration and runs the server on a fresh tokio runtime.
 fn serve(config: &Path, database_url: Option<String>) -> Result<Done> {
+    refuse_test_engine(permo_events::ENGINE_VERSION)?;
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

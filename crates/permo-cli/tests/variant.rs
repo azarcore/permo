@@ -132,3 +132,18 @@ async fn verify_reports_chain_only_prefix(pool: PgPool) {
     );
     assert!(rechecked.contains("unchecked by recheck"), "{rechecked}");
 }
+
+/// A variant build never serves: `permo serve` refuses at once (before it
+/// reads any configuration or opens any database), so a debug variant build
+/// can never upgrade a real database.
+#[test]
+fn variant_build_refuses_to_serve() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_permo"))
+        .args(["serve", "--config", "/nonexistent/permo.toml"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("test-only engine variant"), "{stderr}");
+    assert!(!stderr.contains("loading configuration"), "{stderr}");
+}

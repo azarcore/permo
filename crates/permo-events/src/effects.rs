@@ -821,7 +821,7 @@ pub(crate) fn history_with(history: &[PackPin], pins: &[PackPin]) -> Vec<PackPin
 
 /// The predicates every site state meets, checked on a loaded checkpoint
 /// and after every re-executed upgrade: the permit-activity rule, every
-/// signature's (transition, role) one the site's packs have allowed (the
+/// signature's (permit type, transition, role) one the site's packs have allowed (the
 /// accumulated `signing` set, which survives pack activations that change
 /// approvals or drop permit types), and at least one site admin.
 pub(crate) fn check_state(state: &SiteState) -> Result<(), String> {

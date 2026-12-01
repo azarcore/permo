@@ -1370,6 +1370,7 @@ dependencies = [
  "hex",
  "permo-core",
  "permo-engine",
+ "permo-events",
  "permo-mod-permits",
  "permo-mod-zones",
  "permo-pack",
@@ -1381,6 +1382,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
+ "tracing",
 ]
 
 [[package]]

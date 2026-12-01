@@ -215,19 +215,12 @@ fn new_pins(body: &EventBody) -> &[PackPin] {
     }
 }
 
-/// Whether an upgrade to engine `to` goes past this build: `to` is an engine
-/// newer than its own (see `engine_newer_than_running`). Any other `to`
-/// that this build does not know is corrupt or foreign and fails replay
-/// loudly instead.
-fn upgraded_past(to: &str) -> bool {
-    engine_newer_than_running(to)
-}
-
 /// A command evaluated on a clone of the state, not yet recorded.
 struct Evaluated {
     next: SiteState,
     resolver: MemoryResolver,
     body: EventBody,
+    guard_objection: Option<String>,
 }
 
 /// What one write recorded.
@@ -237,6 +230,12 @@ pub struct Executed {
     pub body: EventBody,
     /// Events other instances recorded that this write applied first.
     pub caught_up: Vec<CaughtUp>,
+    /// Set when the effects guard objected to a risk-reducing command that
+    /// was recorded anyway (it is never refused): the guard's reason. The
+    /// event may make a future breaking open of this site fail closed until
+    /// it is repaired; operators must be told (the server logs it at error
+    /// level).
+    pub guard_objection: Option<String>,
 }
 
 /// An event recorded by another instance, applied by catch-up.
@@ -465,6 +464,7 @@ impl SiteService {
             next,
             resolver: self.resolver.clone(),
             body,
+            guard_objection: None,
         };
         Ok(Some(self.commit(write, evaluated, now).await?))
     }
@@ -503,8 +503,10 @@ impl SiteService {
     fn verify_next(&self, event: &StoredEvent) -> Result<(EventBody, Vec<PackPin>), ServiceError> {
         verify_link(&self.site, self.state.seq + 1, &self.head_hash, event)?;
         let body = verify_content(&self.site, event)?;
+        // An upgrade past this build drains the site; any other `to` this
+        // build does not know is corrupt or foreign and fails replay loudly.
         if let EventBody::EngineUpgraded { to, .. } = &body
-            && upgraded_past(to)
+            && engine_newer_than_running(to)
         {
             return Err(ServiceError::Upgraded { to: to.clone() });
         }
@@ -604,11 +606,12 @@ impl SiteService {
             }
         }
         let mut next = self.state.clone();
-        let body = next.execute(env, &resolver)?;
+        let (body, guard_objection) = next.execute_guarded(env, &resolver)?;
         Ok(Evaluated {
             next,
             resolver,
             body,
+            guard_objection,
         })
     }
 
@@ -629,6 +632,7 @@ impl SiteService {
             next,
             resolver,
             body,
+            guard_objection,
         } = evaluated;
         let event = NewEvent {
             body: body.clone(),
@@ -666,6 +670,7 @@ impl SiteService {
                     seq,
                     body,
                     caught_up: std::mem::take(&mut self.unreported),
+                    guard_objection,
                 })
             }
             Err(StoreError::SeqConflict { .. }) => {

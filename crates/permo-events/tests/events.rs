@@ -359,3 +359,23 @@ fn decode_rejects_non_canonical_payloads() {
         assert!(decode(&encode(&b).unwrap()).is_ok());
     }
 }
+
+#[test]
+fn engine_newer_than_running_is_semver_for_unknown_versions_only() {
+    use permo_events::{ENGINE_VERSION, engine_newer_than_running};
+    assert!(!engine_newer_than_running(ENGINE_VERSION));
+    assert!(engine_newer_than_running("99.0.0-test"));
+    assert!(engine_newer_than_running("99.0.0"));
+    // Corrupt, unparseable, older or equal-but-unknown: never "newer".
+    for v in [
+        "",
+        "garbage",
+        "0.1.0",
+        "0.2.0",
+        "0.0.0-other",
+        "0.3.0-unknown",
+        "1",
+    ] {
+        assert!(!engine_newer_than_running(v), "{v:?}");
+    }
+}

@@ -119,6 +119,25 @@ pub fn engine_order(a: &str, b: &str) -> Option<std::cmp::Ordering> {
     Some(pos(a)?.cmp(&pos(b)?))
 }
 
+/// Whether `v` names an engine strictly newer than this build's own: after
+/// [`ENGINE_VERSION`] in [`ENGINE_HISTORY`], or not in it and a semantic
+/// version (pre-release and build suffixes allowed: `0.3.1-test` is newer
+/// than `0.3.0`) greater than [`ENGINE_VERSION`]. A made-up, unparseable,
+/// older or equal-but-unknown version is not newer: it is corrupt or foreign
+/// and stays an error.
+pub fn engine_newer_than_running(v: &str) -> bool {
+    match engine_order(v, ENGINE_VERSION) {
+        Some(order) => order == std::cmp::Ordering::Greater,
+        None => match (
+            semver::Version::parse(v),
+            semver::Version::parse(ENGINE_VERSION),
+        ) {
+            (Ok(recorded), Ok(running)) => recorded > running,
+            _ => false,
+        },
+    }
+}
+
 /// How the running engine replays a segment of engine `v`; `None` if unknown.
 pub fn engine_replay(v: &str) -> Option<Replay> {
     ENGINE_HISTORY

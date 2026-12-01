@@ -219,11 +219,20 @@ impl SiteRegistry {
                             }
                             Err(RegistryError::UnknownSite)
                         }
-                        Ok(Err(e)) if opened_past_this_engine(&e) => {
-                            self.inner.drain_slot(&slot, &mut st);
+                        Ok(Err(e)) if opened_past_this_engine(&e).is_some() => {
+                            let engine = opened_past_this_engine(&e).unwrap_or_default();
+                            self.inner.drain_slot(&slot, &mut st, engine);
                             Err(RegistryError::Upgraded)
                         }
-                        Ok(Err(e)) => Err(RegistryError::Open(e)),
+                        Ok(Err(e)) => {
+                            if let ServiceError::Replay(
+                                permo_events::ReplayError::UnknownEngine { recorded },
+                            ) = &e
+                            {
+                                tracing::error!(site = %site, recorded_engine = %recorded, running_engine = permo_events::ENGINE_VERSION, "the site's log names an engine version that is not a newer one than this build's; refusing to open it");
+                            }
+                            Err(RegistryError::Open(e))
+                        }
                         Err(_) => {
                             tracing::error!(site = %site, "opening the site panicked");
                             if self.inner.note_failure(&slot, &mut st) {
@@ -598,8 +607,8 @@ impl Inner {
     /// Puts `slot` in the terminal drained phase (the caller holds its state
     /// lock): its log needs a newer engine than this build's. Not a
     /// failure: nothing is counted toward quarantine.
-    fn drain_slot(&self, slot: &Slot, st: &mut SlotState) {
-        tracing::warn!(site = %slot.site, "the site's log was recorded by a newer engine than this instance's; draining it");
+    fn drain_slot(&self, slot: &Slot, st: &mut SlotState, engine: &str) {
+        tracing::error!(site = %slot.site, recorded_engine = %engine, running_engine = permo_events::ENGINE_VERSION, "the site's log was recorded by a newer engine than this instance's; draining it (readiness reports draining)");
         st.phase = Phase::Drained;
         slot.status.send_replace(SlotStatus::Drained);
         slot.changed.notify_waiters();
@@ -680,8 +689,9 @@ impl Inner {
                 // Both count as another failure (the phase stays
                 // `Restarting` for the next round).
                 // Upgraded past this build meanwhile: terminal, no failure.
-                Ok(Err(error)) if opened_past_this_engine(&error) => {
-                    self.drain_slot(slot, &mut st);
+                Ok(Err(error)) if opened_past_this_engine(&error).is_some() => {
+                    let engine = opened_past_this_engine(&error).unwrap_or_default();
+                    self.drain_slot(slot, &mut st, engine);
                     return None;
                 }
                 Ok(Err(error)) => {
@@ -750,19 +760,25 @@ fn backoff(failures: usize) -> Duration {
         .map_or(MAX_RESTART_BACKOFF, |d| d.min(MAX_RESTART_BACKOFF))
 }
 
-/// Whether opening the site failed because its log names an engine this
-/// build does not know (a `SiteCreated` or an `EngineUpgraded` by a newer
-/// build): the same "past this engine" as the running actor's drain
-/// (`ServiceError::Upgraded`).
+/// The recorded engine, when opening the site failed because its log names
+/// an engine *newer than this build's* (a `SiteCreated` or an
+/// `EngineUpgraded` by a newer build): the same "past this engine" as the
+/// running actor's drain (`ServiceError::Upgraded`). A corrupt, made-up,
+/// unparseable or older version is not that: it stays a loud open error
+/// and never takes the instance out of rotation.
 ///
 /// Assumption: the newer build's events still decode under this schema (an
 /// event with fields this build does not know fails as a chain error, not
 /// as this, and stays a refusal).
-fn opened_past_this_engine(e: &ServiceError) -> bool {
-    matches!(
-        e,
-        ServiceError::Replay(permo_events::ReplayError::UnknownEngine { .. })
-    )
+fn opened_past_this_engine(e: &ServiceError) -> Option<&str> {
+    match e {
+        ServiceError::Replay(permo_events::ReplayError::UnknownEngine { recorded })
+            if permo_events::engine_newer_than_running(recorded) =>
+        {
+            Some(recorded)
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn is_unknown_site(e: &ServiceError) -> bool {

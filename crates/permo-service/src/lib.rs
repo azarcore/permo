@@ -50,7 +50,7 @@ use chrono::TimeDelta;
 use permo_core::{ActorId, Clock, SiteId, Timestamp};
 use permo_events::{
     Command, CommandEnvelope, CommandRejected, ENGINE_VERSION, EventBody, MemoryResolver,
-    OutcomeDto, PackPin, ReplayError, SITE_ADMIN, SiteState, decode, engine_known, engine_order,
+    OutcomeDto, PackPin, ReplayError, SITE_ADMIN, SiteState, decode, engine_newer_than_running,
     replay,
 };
 use permo_mod_permits::{Permit, PermitBook, Transition};
@@ -83,7 +83,7 @@ pub enum ServiceError {
     #[error("the append failed; the command may or may not have been recorded: {0}")]
     OutcomeUnknown(StoreError),
     /// Another instance recorded an `EngineUpgraded` to engine `to`, which
-    /// is newer than (or unknown to) this build's engine. It is not applied
+    /// is newer than this build's engine. It is not applied
     /// and this service never writes the site again: the caller must stop
     /// serving it (drain). The state stays at the last event this engine
     /// understands.
@@ -215,10 +215,12 @@ fn new_pins(body: &EventBody) -> &[PackPin] {
     }
 }
 
-/// Whether an upgrade to engine `to` goes past this build: `to` is unknown
-/// to its history, or newer than its own engine.
+/// Whether an upgrade to engine `to` goes past this build: `to` is an engine
+/// newer than its own (see `engine_newer_than_running`). Any other `to`
+/// that this build does not know is corrupt or foreign and fails replay
+/// loudly instead.
 fn upgraded_past(to: &str) -> bool {
-    !engine_known(to) || engine_order(to, ENGINE_VERSION) == Some(std::cmp::Ordering::Greater)
+    engine_newer_than_running(to)
 }
 
 /// A command evaluated on a clone of the state, not yet recorded.

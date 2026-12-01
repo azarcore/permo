@@ -1671,12 +1671,12 @@ async fn record_newer_upgrade(store: &Store, svc: &SiteService) {
     let now = write.now().await.unwrap();
     let head = write.head();
     let mut checkpoint = svc.state().checkpoint();
-    checkpoint.engine = "0.3.1-test".into();
+    checkpoint.engine = "99.0.0-test".into();
     checkpoint.seq = head + 1;
     checkpoint.last_now = Some(now);
     let body = EventBody::EngineUpgraded {
         from: permo_events::ENGINE_VERSION.into(),
-        to: "0.3.1-test".into(),
+        to: "99.0.0-test".into(),
         now,
         rechecks: vec![],
         checkpoint,
@@ -1758,7 +1758,7 @@ async fn an_upgrade_past_this_engine_is_refused_and_nothing_is_written(pool: PgP
         .execute_now(Some(ActorId::new("root")), grant("alice", "requester"))
         .await;
     assert!(
-        matches!(&write, Err(ServiceError::Upgraded { to }) if to == "0.3.1-test"),
+        matches!(&write, Err(ServiceError::Upgraded { to }) if to == "99.0.0-test"),
         "{write:?}"
     );
     assert!(matches!(

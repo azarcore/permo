@@ -193,12 +193,12 @@ async fn record_newer_upgrade(store: &Store) -> i64 {
     let now = write.now().await.unwrap();
     let head = write.head();
     let mut checkpoint = svc.state().checkpoint();
-    checkpoint.engine = "0.3.1-test".into();
+    checkpoint.engine = "99.0.0-test".into();
     checkpoint.seq = head + 1;
     checkpoint.last_now = Some(now);
     let body = EventBody::EngineUpgraded {
         from: ENGINE_VERSION.into(),
-        to: "0.3.1-test".into(),
+        to: "99.0.0-test".into(),
         now,
         rechecks: vec![],
         checkpoint,
@@ -645,7 +645,7 @@ async fn site_created_by_a_newer_engine_is_upgraded_past(
     let a = try_start(&config(&opts), &w.client.http).await.unwrap();
     let body = EventBody::SiteCreated {
         site: "newer".into(),
-        engine_version: "0.3.1-test".into(),
+        engine_version: "99.0.0-test".into(),
         site_model_toml: std::fs::read_to_string(format!(
             "{ROOT}/scenarios/sites/demo-building.toml"
         ))
@@ -677,5 +677,86 @@ async fn site_created_by_a_newer_engine_is_upgraded_past(
     let (status, body) = w.client.get(&a, "root", "/api/sites/newer").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(body["error"], "upgraded", "{body}");
+    a.stop().await;
+}
+
+/// A log naming a corrupt, made-up or too-old engine is a loud open error,
+/// never a drain: one bad site does not take the instance out of rotation.
+/// A newer semantic version (pre-release suffix allowed) does drain.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn only_a_newer_engine_drains_a_bad_version_fails_loud(
+    _pool: PgPoolOptions,
+    opts: PgConnectOptions,
+) {
+    let w = World::new(&opts, NAMES).await;
+    let a = try_start(&config(&opts), &w.client.http).await.unwrap();
+    let created = |site: &str, engine: &str| EventBody::SiteCreated {
+        site: site.into(),
+        engine_version: engine.into(),
+        site_model_toml: std::fs::read_to_string(format!(
+            "{ROOT}/scenarios/sites/demo-building.toml"
+        ))
+        .unwrap()
+        .replace("id = \"demo\"", &format!("id = \"{site}\"")),
+        vocabulary_toml: std::fs::read_to_string(format!("{ROOT}/packs/_vocabulary/hazards.toml"))
+            .unwrap(),
+        packs: vec![serde_json::from_value(w.pin.clone()).unwrap()],
+        admins: vec![w.actors["root"].as_str().to_string()],
+    };
+    let registry = SiteRegistry::new(w.store.clone(), clock(), ActorConfig::default());
+    for (site, engine) in [
+        ("garbage", "garbage"),
+        ("ancient", "0.1.0"),
+        ("odd", "0.3.0-unknown"),
+    ] {
+        let recorded_at = w.store.db_now().await.unwrap();
+        w.store
+            .create_site(
+                &SiteId::new(site),
+                NewEvent {
+                    body: created(site, engine),
+                    recorded_at,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for _ in 0..3 {
+        for site in ["garbage", "ancient", "odd"] {
+            let got = registry.get(&SiteId::new(site)).await.map(|_| ());
+            assert!(
+                matches!(got, Err(permo_server::RegistryError::Open(_))),
+                "{site}: {got:?}"
+            );
+            let (status, body) = w
+                .client
+                .get(&a, "root", &format!("/api/sites/{site}"))
+                .await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{site}: {body}");
+        }
+    }
+    assert!(!registry.draining().await);
+    assert_eq!(
+        ready(&w.client.http, &a).await,
+        (StatusCode::OK, json!({"ready": true}))
+    );
+    // A newer version, suffix and all, drains.
+    let recorded_at = w.store.db_now().await.unwrap();
+    w.store
+        .create_site(
+            &SiteId::new("newer"),
+            NewEvent {
+                body: created("newer", "99.0.0-test"),
+                recorded_at,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        registry.get(&SiteId::new("newer")).await.map(|_| ()),
+        Err(permo_server::RegistryError::Upgraded)
+    ));
+    assert!(registry.draining().await);
     a.stop().await;
 }

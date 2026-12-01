@@ -433,7 +433,11 @@ export function LiveProvider({
               setLastChangeSeq(null);
               setLogEpoch((n) => n + 1);
             }
-            else if (e.status === 503 && e.code === "quarantined") down = "unavailable";
+            // Quarantined, or upgraded past the instance serving us: shown as
+            // unavailable, retried with backoff (behind a load balancer the
+            // reconnect likely lands on a newer instance).
+            else if (e.status === 503 && (e.code === "quarantined" || e.code === "upgraded"))
+              down = "unavailable";
           }
           // Anything else is a dropped connection: reconnect.
         } finally {

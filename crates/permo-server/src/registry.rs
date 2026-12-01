@@ -94,6 +94,10 @@ pub enum RegistryError {
     /// The site failed repeatedly and is out of service until released.
     #[error("the site is quarantined after repeated failures")]
     Quarantined,
+    /// The site was recorded by (or upgraded to) an engine newer than, or
+    /// unknown to, this build: this instance never serves it (draining).
+    #[error("the site was upgraded past this instance's engine")]
+    Upgraded,
     /// The registry is shutting down; no actor is started any more.
     #[error("the server is shutting down")]
     Closed,
@@ -148,6 +152,9 @@ enum Phase {
     /// The actor failed; the supervisor restarts it after a back-off.
     Restarting,
     Quarantined,
+    /// The log was recorded by an engine newer than (or unknown to) this
+    /// build: opening it is refused for good. Terminal; never a failure.
+    Drained,
 }
 
 impl SiteRegistry {
@@ -185,6 +192,7 @@ impl SiteRegistry {
             match &st.phase {
                 Phase::Running(handle) if !handle.tx.is_closed() => return Ok(handle.clone()),
                 Phase::Quarantined => return Err(RegistryError::Quarantined),
+                Phase::Drained => return Err(RegistryError::Upgraded),
                 // A closed handle: the actor has failed and its watcher is
                 // about to take over. Wait for the next phase.
                 Phase::Running(_) | Phase::Restarting => {
@@ -210,6 +218,10 @@ impl SiteRegistry {
                                 self.inner.forget(&slot).await;
                             }
                             Err(RegistryError::UnknownSite)
+                        }
+                        Ok(Err(e)) if opened_past_this_engine(&e) => {
+                            self.inner.drain_slot(&slot, &mut st);
+                            Err(RegistryError::Upgraded)
                         }
                         Ok(Err(e)) => Err(RegistryError::Open(e)),
                         Err(_) => {
@@ -396,7 +408,7 @@ impl SiteRegistry {
             Phase::Running(handle) => handle.request_catch_up_to(head),
             Phase::Idle if open_idle => self.open_in_background(slot.site.clone()),
             Phase::Idle => {}
-            Phase::Restarting | Phase::Quarantined => {}
+            Phase::Restarting | Phase::Quarantined | Phase::Drained => {}
         }
     }
 
@@ -478,8 +490,8 @@ impl SiteRegistry {
                 match phase {
                     Phase::Running(handle) => Some(handle),
                     // Keep the quarantine visible.
-                    Phase::Quarantined => {
-                        st.phase = Phase::Quarantined;
+                    Phase::Quarantined | Phase::Drained => {
+                        st.phase = phase;
                         None
                     }
                     Phase::Idle | Phase::Restarting => None,
@@ -583,6 +595,16 @@ impl Inner {
         (handle, join)
     }
 
+    /// Puts `slot` in the terminal drained phase (the caller holds its state
+    /// lock): its log needs a newer engine than this build's. Not a
+    /// failure: nothing is counted toward quarantine.
+    fn drain_slot(&self, slot: &Slot, st: &mut SlotState) {
+        tracing::warn!(site = %slot.site, "the site's log was recorded by a newer engine than this instance's; draining it");
+        st.phase = Phase::Drained;
+        slot.status.send_replace(SlotStatus::Drained);
+        slot.changed.notify_waiters();
+    }
+
     /// Records one failure of `slot` (the caller holds its state lock); the
     /// fifth within the window quarantines the site. Returns whether it is
     /// now quarantined.
@@ -657,6 +679,11 @@ impl Inner {
                 }
                 // Both count as another failure (the phase stays
                 // `Restarting` for the next round).
+                // Upgraded past this build meanwhile: terminal, no failure.
+                Ok(Err(error)) if opened_past_this_engine(&error) => {
+                    self.drain_slot(slot, &mut st);
+                    return None;
+                }
                 Ok(Err(error)) => {
                     tracing::error!(site = %slot.site, %error, "reopening the site failed");
                 }
@@ -721,6 +748,21 @@ fn backoff(failures: usize) -> Duration {
     RESTART_BACKOFF
         .checked_mul(1 << doublings)
         .map_or(MAX_RESTART_BACKOFF, |d| d.min(MAX_RESTART_BACKOFF))
+}
+
+/// Whether opening the site failed because its log names an engine this
+/// build does not know (a `SiteCreated` or an `EngineUpgraded` by a newer
+/// build): the same "past this engine" as the running actor's drain
+/// (`ServiceError::Upgraded`).
+///
+/// Assumption: the newer build's events still decode under this schema (an
+/// event with fields this build does not know fails as a chain error, not
+/// as this, and stays a refusal).
+fn opened_past_this_engine(e: &ServiceError) -> bool {
+    matches!(
+        e,
+        ServiceError::Replay(permo_events::ReplayError::UnknownEngine { .. })
+    )
 }
 
 pub(crate) fn is_unknown_site(e: &ServiceError) -> bool {

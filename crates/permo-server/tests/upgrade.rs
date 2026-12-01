@@ -11,6 +11,10 @@
 //! engine drains; read-only openers never write; and the revised peer rule
 //! (SR-SRV-017).
 //!
+//! Draining assumes the newer build's `EngineUpgraded` still decodes under
+//! this build's event schema (an event with fields this build does not know
+//! is a chain error, not a drain).
+//!
 //! The "newer instance" of the drain test is simulated by recording the
 //! `EngineUpgraded` a newer build would record (to an engine this build does
 //! not know): an older instance only ever looks at `to`, and two engine
@@ -556,5 +560,122 @@ async fn engine_upgraded_is_summarised_never_sent_with_its_checkpoint(
     assert_eq!(frame.data["from"], "0.2.0");
     assert!(frame.data["rechecks"].is_array());
     assert!(frame.data.get("checkpoint").is_none(), "{}", frame.data);
+    a.stop().await;
+}
+
+/// A registry on `store` whose actors panic on a `GrantRole` command.
+fn registry_with_panic_hook(store: &Store) -> SiteRegistry {
+    let hook: permo_server::Hook = Arc::new(|command| {
+        if matches!(command, permo_events::Command::GrantRole { .. }) {
+            permo_server::HookAction::Panic
+        } else {
+            permo_server::HookAction::Proceed
+        }
+    });
+    SiteRegistry::new(
+        store.clone(),
+        clock(),
+        ActorConfig {
+            hook: Some(hook),
+            ..ActorConfig::default()
+        },
+    )
+}
+
+/// A site upgraded past this build whose actor then dies (a failure, here a
+/// panic) is reopened from a log this build cannot read: that is a drain,
+/// not a failure. Every later `get` answers `Upgraded`, it never
+/// quarantines, readiness says draining, and a release does not undo it.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn upgraded_past_site_stays_drained_after_the_actor_dies(
+    _pool: PgPoolOptions,
+    opts: PgConnectOptions,
+) {
+    let w = World::new(&opts, NAMES).await;
+    let a = try_start(&config(&opts), &w.client.http).await.unwrap();
+    w.demo_site(&a, &[]).await;
+    a.stop().await;
+
+    let registry = registry_with_panic_hook(&w.store);
+    let handle = registry.get(&site()).await.unwrap();
+    // Past the actor's startup tick (it would notice the upgrade itself).
+    handle.snapshot().await.unwrap();
+    assert!(!registry.draining().await);
+    // A newer build upgrades the site; this actor has not noticed yet (no
+    // listener here) and dies on its next command, before it can.
+    record_newer_upgrade(&w.store).await;
+    let died = handle
+        .execute(
+            Some(w.actors["root"].clone()),
+            permo_events::Command::GrantRole {
+                actor: w.actors["alice"].clone(),
+                role: permo_core::RoleId::new("requester"),
+            },
+        )
+        .await;
+    assert!(died.is_err(), "{died:?}");
+    // Restarted from the log: past this engine, so drained.
+    for attempt in 0..8 {
+        let got = tokio::time::timeout(Duration::from_secs(10), registry.get(&site()))
+            .await
+            .unwrap();
+        match got {
+            Err(permo_server::RegistryError::Upgraded) => {}
+            other => panic!("attempt {attempt}: {:?}", other.map(|_| ())),
+        }
+    }
+    assert!(registry.draining().await);
+    assert!(!registry.release(&site()).await);
+    assert!(matches!(
+        registry.get(&site()).await.map(|_| ()),
+        Err(permo_server::RegistryError::Upgraded)
+    ));
+    assert!(registry.draining().await);
+    registry.shutdown().await;
+}
+
+/// A site created by a newer engine, asked for on this (old) instance, is
+/// `503 upgraded` and makes the instance drain.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn site_created_by_a_newer_engine_is_upgraded_past(
+    _pool: PgPoolOptions,
+    opts: PgConnectOptions,
+) {
+    let w = World::new(&opts, NAMES).await;
+    let a = try_start(&config(&opts), &w.client.http).await.unwrap();
+    let body = EventBody::SiteCreated {
+        site: "newer".into(),
+        engine_version: "0.3.1-test".into(),
+        site_model_toml: std::fs::read_to_string(format!(
+            "{ROOT}/scenarios/sites/demo-building.toml"
+        ))
+        .unwrap(),
+        vocabulary_toml: std::fs::read_to_string(format!("{ROOT}/packs/_vocabulary/hazards.toml"))
+            .unwrap(),
+        packs: vec![serde_json::from_value(w.pin.clone()).unwrap()],
+        admins: vec![w.actors["root"].as_str().to_string()],
+    };
+    let recorded_at = w.store.db_now().await.unwrap();
+    w.store
+        .create_site(&SiteId::new("newer"), NewEvent { body, recorded_at })
+        .await
+        .unwrap();
+    // The instance hears of the new site and cannot open it: draining.
+    for _ in 0..500 {
+        if ready(&w.client.http, &a).await.0 == StatusCode::SERVICE_UNAVAILABLE {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        ready(&w.client.http, &a).await,
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"ready": false, "reason": "draining"})
+        )
+    );
+    let (status, body) = w.client.get(&a, "root", "/api/sites/newer").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["error"], "upgraded", "{body}");
     a.stop().await;
 }

@@ -399,6 +399,46 @@ describe("live site stream", () => {
     expect(screen.queryByText(copy.live.bannerUnavailable)).not.toBeInTheDocument();
   });
 
+  it("upgraded_instance_is_unavailable_then_retried", async () => {
+    sessionStorage.setItem(TOKEN_KEY, "tok");
+    const server = streamServer();
+    mockFetch(
+      (req) => (req.url === "/api/whoami" ? json(200, { actor: "a", account: "b" }) : undefined),
+      (req) =>
+        req.url === "/api/sites" ? json(200, [{ site: "s1", roles_of_caller: [] }]) : undefined,
+      (req) =>
+        req.url === "/api/sites/s1"
+          ? json(200, { site: "s1", seq: 1, packs: [], roles_of_caller: [] })
+          : undefined,
+      (req) => server.route(req.url, { headers: req.headers }),
+    );
+    renderApp("/sites/s1/map");
+    await settle();
+    expect(screen.getByText(copy.live.live)).toBeInTheDocument();
+
+    server.streams[0]?.push(
+      `event: unavailable\ndata: ${JSON.stringify({ reason: "upgraded", last_seq: 1 })}\n\n`,
+    );
+    server.streams[0]?.close();
+    await settle();
+    // The banner is announced (the map's own load errors are alerts too).
+    expect(screen.getByText(copy.live.bannerUnavailable).closest('[role="alert"]')).not.toBeNull();
+    expect(screen.getByText(copy.live.unavailable)).toBeInTheDocument();
+
+    // Still upgraded past on the next attempt (the same instance): stays unavailable.
+    server.refusals.push(json(503, { error: "upgraded", message: "unavailable" }));
+    await advance(1000);
+    expect(screen.getByText(copy.live.unavailable)).toBeInTheDocument();
+
+    // A newer instance answers: live again.
+    await advance(2000);
+    await settle();
+    expect(server.streams).toHaveLength(2);
+    expect(server.streams[1]?.url).toBe("/api/sites/s1/stream?from=1");
+    expect(screen.getByText(copy.live.live)).toBeInTheDocument();
+    expect(screen.queryByText(copy.live.bannerUnavailable)).not.toBeInTheDocument();
+  });
+
   it("event_invalidates_matching_queries", async () => {
     const server = streamServer();
     const fetched = stubFetch(whoami, data, server.route);

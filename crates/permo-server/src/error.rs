@@ -303,6 +303,7 @@ impl From<RegistryError> for ApiError {
             RegistryError::UnknownSite => ApiError::NotFound,
             RegistryError::Quarantined => ApiError::Quarantined,
             RegistryError::Closed => ApiError::ShuttingDown,
+            RegistryError::Upgraded => ApiError::Upgraded,
             RegistryError::Open(e) => ApiError::from(e),
             RegistryError::OpenPanicked => ApiError::Internal("replaying the site panicked".into()),
         }

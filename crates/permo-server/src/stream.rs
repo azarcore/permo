@@ -257,9 +257,11 @@ impl Feed {
         };
         let next = match wake {
             Wake::Unavailable(status) => {
+                // `Available` never wakes this (the wait is for anything else).
                 let reason = match status {
                     SlotStatus::Drained => "upgraded",
-                    SlotStatus::Quarantined | SlotStatus::Available => "quarantined",
+                    SlotStatus::Quarantined => "quarantined",
+                    SlotStatus::Available => return Ok(()),
                 };
                 let data = json!({"reason": reason, "last_seq": self.last_sent});
                 self.queue

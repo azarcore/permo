@@ -358,3 +358,100 @@ async fn verify_reports_segments(pool: PgPool) {
     );
     assert_eq!(store.read_events(&site).await.unwrap().len(), bodies.len());
 }
+
+/// The upgraded 0.2.0 golden log as decoded bodies.
+fn golden_bodies() -> Vec<permo_events::EventBody> {
+    include_str!("../../permo-events/tests/golden/zero_two_upgraded_log.jsonl")
+        .lines()
+        .map(|l| permo_events::decode(l).unwrap())
+        .collect()
+}
+
+/// Stores `bodies` as site `demo` (the golden pack published only when
+/// `with_pack`).
+async fn seed_bodies(store: &Store, bodies: &[permo_events::EventBody], with_pack: bool) {
+    use permo_core::SiteId;
+    use permo_store::NewEvent;
+
+    store_cmd::db_migrate(store).await.unwrap();
+    if with_pack {
+        store
+            .publish_pack(
+                &permo_pack::read_pack_sources(Path::new(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../permo-events/tests/golden/facility-maintenance"
+                )))
+                .unwrap(),
+                clock().now(),
+            )
+            .await
+            .unwrap();
+    }
+    let recorded_at = store.db_now().await.unwrap();
+    let mut events = bodies
+        .iter()
+        .cloned()
+        .map(|body| NewEvent { body, recorded_at });
+    let site = SiteId::new("demo");
+    store
+        .create_site(&site, events.next().unwrap())
+        .await
+        .unwrap();
+    let rest: Vec<NewEvent> = events.collect();
+    store.append(&site, 1, &rest).await.unwrap();
+}
+
+/// No pack sources: the chain verdict is still printed, the segments are
+/// "not checked", and the command succeeds.
+#[sqlx::test]
+async fn verify_without_pack_sources_keeps_its_chain_verdict(pool: PgPool) {
+    let store = Store::from_pool(pool);
+    let bodies = golden_bodies();
+    seed_bodies(&store, &bodies, false).await;
+    for recheck in [false, true] {
+        let out = store_cmd::events_verify(&store, "demo", recheck)
+            .await
+            .unwrap();
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(lines[0].starts_with("ok: 13 events, head 13 "), "{out}");
+        assert!(lines[1].starts_with("segments: not checked ("), "{out}");
+        assert!(!out.contains("segment engine"), "{out}");
+    }
+}
+
+/// A log naming an engine this build does not know: same.
+#[sqlx::test]
+async fn verify_of_an_unknown_engine_log_is_not_checked(pool: PgPool) {
+    let store = Store::from_pool(pool);
+    let mut bodies = golden_bodies();
+    let permo_events::EventBody::SiteCreated { engine_version, .. } = &mut bodies[0] else {
+        panic!("not site_created");
+    };
+    *engine_version = "9.9.9".into();
+    seed_bodies(&store, &bodies, true).await;
+    let out = store_cmd::events_verify(&store, "demo", true)
+        .await
+        .unwrap();
+    assert!(out.starts_with("ok: 13 events, head 13 "), "{out}");
+    assert!(out.contains("segments: not checked ("), "{out}");
+    assert!(out.contains("9.9.9"), "{out}");
+}
+
+/// A recorded outcome the engine no longer reproduces, in a segment that is
+/// re-executed, fails: the chain is intact but the replay diverges.
+#[sqlx::test]
+async fn verify_fails_on_a_divergence_in_a_re_executed_segment(pool: PgPool) {
+    let store = Store::from_pool(pool);
+    let mut bodies = golden_bodies();
+    let mut v = serde_json::to_value(&bodies[12]).unwrap();
+    assert_eq!(v["kind"], "ticked");
+    v["outcome"] = serde_json::json!({"result": "error", "error": "Blocked"});
+    bodies[12] = serde_json::from_value(v).unwrap();
+    seed_bodies(&store, &bodies, true).await;
+    let err = store_cmd::events_verify(&store, "demo", false)
+        .await
+        .unwrap_err();
+    let msg = format!("{err}");
+    assert!(msg.contains("Divergence"), "{msg}");
+    assert!(msg.contains("hash chain itself verified"), "{msg}");
+}

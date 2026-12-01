@@ -12,7 +12,8 @@ use permo_core::{
 };
 use permo_events::dto::state_name;
 use permo_events::{
-    Command, DecisionDto, EventBody, PackPin, ReplayPlan, SegmentMode, TransitionDto, WindowDto,
+    Command, DecisionDto, EventBody, PackPin, ReplayError, ReplayPlan, SegmentMode, TransitionDto,
+    WindowDto,
 };
 use permo_mod_permits::{
     Override, OverrideOrigin, PendingHandover, Permit, PermitState, Transition,
@@ -768,7 +769,13 @@ pub struct VerifyView {
     pub events: usize,
     pub head_seq: i64,
     pub head_hash: String,
+    /// Empty when the segments could not be planned (see
+    /// `segments_not_checked`); the chain verdict above stands regardless.
     pub segments: Vec<SegmentView>,
+    /// Why the segments are not listed (a log this build cannot plan, such
+    /// as one upgraded past this engine); absent when they are listed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub segments_not_checked: Option<String>,
 }
 
 /// One engine segment of the log (from a `site_created` or `engine_upgraded`
@@ -795,14 +802,19 @@ pub enum SegmentModeView {
 }
 
 impl VerifyView {
-    pub fn new(r: VerifyReport, plan: ReplayPlan) -> VerifyView {
+    pub fn new(r: VerifyReport, plan: Result<ReplayPlan, ReplayError>) -> VerifyView {
+        let (plan, segments_not_checked) = match plan {
+            Ok(plan) => (Some(plan), None),
+            Err(e) => (None, Some(e.to_string())),
+        };
         VerifyView {
             events: r.events,
             head_seq: r.head_seq,
             head_hash: r.head_hash,
+            segments_not_checked,
             segments: plan
-                .segments
                 .into_iter()
+                .flat_map(|p| p.segments)
                 .map(|s| SegmentView {
                     engine: s.engine,
                     first_seq: s.first_seq,

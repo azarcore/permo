@@ -1407,9 +1407,12 @@ async fn verify(
         return Err(ApiError::Forbidden);
     }
     let (report, bodies) = state.store.verify_chain_bodies(&site).await?;
-    let plan = permo_events::replay_plan(&bodies)
-        .map_err(|e| ApiError::Internal(format!("verify: {e}")))?;
-    Ok(Json(VerifyView::new(report, plan)))
+    // A log this build cannot plan keeps its chain verdict; only the
+    // segment list is withheld, with the reason.
+    Ok(Json(VerifyView::new(
+        report,
+        permo_events::replay_plan(&bodies),
+    )))
 }
 
 /// `GET /verdict-map`: the advisory decision for every space of the site

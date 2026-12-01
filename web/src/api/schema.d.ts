@@ -969,7 +969,16 @@ export interface components {
             head_hash: string;
             /** Format: int64 */
             head_seq: number;
+            /**
+             * @description Empty when the segments could not be planned (see
+             *     `segments_not_checked`); the chain verdict above stands regardless.
+             */
             segments: components["schemas"]["SegmentView"][];
+            /**
+             * @description Why the segments are not listed (a log this build cannot plan, such
+             *     as one upgraded past this engine); absent when they are listed.
+             */
+            segments_not_checked?: string | null;
         };
         /** @description `GET /api/whoami`. */
         WhoamiResponse: {

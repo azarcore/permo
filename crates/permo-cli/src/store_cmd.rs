@@ -9,7 +9,10 @@ use std::sync::Arc;
 use anyhow::{Context, Result, anyhow};
 use chrono::SecondsFormat;
 use permo_core::{ActorId, Clock, SiteId};
-use permo_events::{ENGINE_VERSION, SegmentMode, recheck as recheck_log, replay, replay_plan};
+use permo_events::{
+    ENGINE_VERSION, EventBody, MemoryResolver, ReplayError, ReplayPlan, SegmentMode,
+    recheck as recheck_log, replay, replay_plan,
+};
 use permo_pack::read_pack_sources;
 use permo_service::SiteService;
 use permo_store::{Store, TokenId};
@@ -85,25 +88,77 @@ pub async fn site_create(
     Ok(format!("created {site} with {n} packs"))
 }
 
+/// What `events verify` could say about the engine segments.
+enum Segments {
+    Checked(ReplayPlan, MemoryResolver),
+    /// The log cannot be planned or resolved by this build (a log past this
+    /// engine, an unknown engine, unavailable pack sources): not a verdict.
+    NotChecked(String),
+}
+
+/// A segment failure that is a verdict, not an inability to check.
+fn is_segment_failure(e: &ReplayError) -> bool {
+    matches!(
+        e,
+        ReplayError::Divergence { .. }
+            | ReplayError::Rejected { .. }
+            | ReplayError::Inconsistent { .. }
+    )
+}
+
+/// Plans and replays the verified log (read-only). Only a `Divergence`,
+/// `Rejected` or `Inconsistent` is an error.
+async fn check_segments(store: &Store, bodies: &[EventBody]) -> Result<Segments> {
+    let failed = |e: ReplayError| anyhow!("replay failed: {e} ({e:?})");
+    let plan = match replay_plan(bodies) {
+        Ok(plan) => plan,
+        Err(e) if is_segment_failure(&e) => return Err(failed(e)),
+        Err(e) => return Ok(Segments::NotChecked(e.to_string())),
+    };
+    let resolver = match store.resolver_for(bodies).await {
+        Ok(r) => r,
+        Err(e) => return Ok(Segments::NotChecked(format!("pack sources: {e}"))),
+    };
+    match replay(bodies, &resolver) {
+        Ok(_) => Ok(Segments::Checked(plan, resolver)),
+        Err(e) if is_segment_failure(&e) => Err(failed(e)),
+        Err(e) => Ok(Segments::NotChecked(e.to_string())),
+    }
+}
+
 /// Verifies the hash chain and replays the log as an open would (read-only),
 /// then prints one line per engine segment: how it was checked
 /// (`re-executed`, `applied as recorded`, or `chain only` before the
 /// starting checkpoint). With `recheck`, every segment of an older engine is
 /// also re-executed under the running engine and each event it would decide
-/// differently is listed (informational). Failure carries the error with its
-/// variant name; only the chain or a segment an open re-executes fails.
+/// differently is listed (informational). The chain verdict is always
+/// printed first; a log this build cannot plan or resolve prints
+/// `segments: not checked (reason)` and still succeeds. Failure (with the
+/// error's variant name) is only a broken chain or a `Divergence`,
+/// `Rejected` or `Inconsistent` in a re-executed or recorded segment.
 pub async fn events_verify(store: &Store, site: &str, recheck: bool) -> Result<String> {
     let (report, bodies) = store
         .verify_chain_bodies(&SiteId::new(site))
         .await
         .map_err(|e| anyhow!("chain verification failed: {e} ({e:?})"))?;
-    let plan = replay_plan(&bodies).map_err(|e| anyhow!("replay failed: {e} ({e:?})"))?;
-    let resolver = store.resolver_for(&bodies).await?;
-    replay(&bodies, &resolver).map_err(|e| anyhow!("replay failed: {e} ({e:?})"))?;
     let mut out = format!(
         "ok: {} events, head {} {}",
         report.events, report.head_seq, report.head_hash
     );
+    let (plan, resolver) = match check_segments(store, &bodies).await {
+        Ok(Segments::Checked(plan, resolver)) => (plan, resolver),
+        Ok(Segments::NotChecked(reason)) => {
+            writeln!(out)?;
+            write!(out, "segments: not checked ({reason})")?;
+            if recheck {
+                writeln!(out)?;
+                write!(out, "recheck: not run (segments not checked)")?;
+            }
+            return Ok(out);
+        }
+        // The chain is sound; say so beside the segment failure.
+        Err(e) => return Err(anyhow!("{e} (the hash chain itself verified: {out})")),
+    };
     if plan.start_seq > 1 {
         writeln!(out)?;
         write!(out, "prefix to seq {}: chain only", plan.start_seq - 1)?;

@@ -1693,18 +1693,39 @@ fn diff_json(path: &str, a: &serde_json::Value, b: &serde_json::Value, out: &mut
 
 /// Field-level differences between a recorded and a re-produced body.
 fn body_diffs(recorded: &EventBody, produced: &EventBody) -> Vec<String> {
-    let (Ok(a), Ok(b)) = (
+    match (
         serde_json::to_value(recorded),
         serde_json::to_value(produced),
-    ) else {
-        return vec!["event does not serialize".into()];
+    ) {
+        (Ok(a), Ok(b)) => value_diffs(a, b),
+        _ => vec!["event does not serialize".into()],
+    }
+}
+
+/// Differences between two serialized bodies. What the engine decided
+/// (outcome, decision, changed, rechecks, ...) is compared with `effects`
+/// stripped and listed field by field; `effects` are only counted, on one
+/// final line. An event whose decided fields agree is reported for its
+/// effects alone only when the recorded effects are present (an
+/// older record without effects has nothing to compare).
+fn value_diffs(mut recorded: serde_json::Value, mut produced: serde_json::Value) -> Vec<String> {
+    let take = |v: &mut serde_json::Value| {
+        v.as_object_mut()
+            .and_then(|o| o.remove("effects"))
+            .unwrap_or(serde_json::Value::Null)
     };
+    let (rec_fx, new_fx) = (take(&mut recorded), take(&mut produced));
     let mut out = Vec::new();
-    diff_json("", &a, &b, &mut out);
+    diff_json("", &recorded, &produced, &mut out);
     if out.len() > MAX_DIFFS {
         let more = out.len() - MAX_DIFFS;
         out.truncate(MAX_DIFFS);
         out.push(format!("... and {more} more fields"));
+    }
+    if rec_fx != new_fx && (!out.is_empty() || !rec_fx.is_null()) {
+        let mut fx = Vec::new();
+        diff_json("effects", &rec_fx, &new_fx, &mut fx);
+        out.push(format!("effects differ ({} fields)", fx.len().max(1)));
     }
     out
 }
@@ -1733,7 +1754,7 @@ pub fn recheck(
     // Set while the walk is skipping to the plan's start after a note.
     let mut skipping = false;
     for (i, body) in bodies.iter().enumerate().skip(1) {
-        let seq = i as i64 + 1;
+        let seq = i64::try_from(i).unwrap_or(i64::MAX).saturating_add(1);
         if skipping {
             if seq < start_seq {
                 continue;
@@ -1749,7 +1770,8 @@ pub fn recheck(
                 return Err(e);
             }
             report.notes.push(format!(
-                "seq {seq}: cannot re-execute the prefix from here ({e})"
+                "seq {seq}: the chain-only prefix cannot be re-executed from here ({e}); \
+                 it stays chain-only and unchecked by recheck"
             ));
             skipping = true;
         }
@@ -1822,6 +1844,37 @@ mod tests {
                 packs: vec![],
             },
         }
+    }
+
+    #[test]
+    fn value_diffs_separates_decisions_from_effects() {
+        use serde_json::json;
+        let rec = |fx: serde_json::Value, v: &str| json!({"kind": "ticked", "decision": {"verdict": v}, "effects": fx});
+        // Same decision, recorded effects null, produced effects present: nothing.
+        assert!(value_diffs(rec(json!(null), "red"), rec(json!({"a": 1}), "red")).is_empty());
+        // Same decision, recorded effects differ: one effects line only.
+        assert_eq!(
+            value_diffs(
+                rec(json!({"a": 1, "b": 2}), "red"),
+                rec(json!({"a": 2, "b": 3}), "red")
+            ),
+            vec!["effects differ (2 fields)".to_string()]
+        );
+        // Decision differs: the field, then the effects line; never effects paths.
+        let both = value_diffs(rec(json!({"a": 1}), "green"), rec(json!({"a": 2}), "red"));
+        assert_eq!(
+            both,
+            vec![
+                "decision.verdict: \"green\" -> \"red\"".to_string(),
+                "effects differ (1 fields)".to_string()
+            ]
+        );
+        // Decision differs, recorded effects null: the event is reported for
+        // its decision, with the effects line.
+        assert_eq!(
+            value_diffs(rec(json!(null), "green"), rec(json!({"a": 2}), "red")).len(),
+            2
+        );
     }
 
     #[test]

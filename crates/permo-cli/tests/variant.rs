@@ -90,6 +90,9 @@ async fn recheck_reports_changed_decisions_without_failing(pool: PgPool) {
     let diff_lines: Vec<&str> = out.lines().filter(|l| l.starts_with("  seq ")).collect();
     assert!(!diff_lines.is_empty(), "{out}");
     assert!(out.contains("decision.verdict"), "{out}");
+    // Effects are counted on one line, never listed path by path.
+    assert!(out.contains("effects differ ("), "{out}");
+    assert!(!out.contains("effects."), "{out}");
     // Never written.
     assert_eq!(
         store.read_events(&SiteId::new("demo")).await.unwrap().len(),
@@ -123,4 +126,9 @@ async fn verify_reports_chain_only_prefix(pool: PgPool) {
         .await
         .unwrap();
     assert!(rechecked.starts_with(&out), "{rechecked}");
+    assert!(
+        rechecked.contains("recheck note: seq 2: the chain-only prefix cannot be re-executed"),
+        "{rechecked}"
+    );
+    assert!(rechecked.contains("unchecked by recheck"), "{rechecked}");
 }

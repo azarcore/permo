@@ -176,3 +176,41 @@ The hazard log gains an entry for "an upgrade changes a decision silently", miti
    - `ENGINE_HISTORY` marks a minimum **rolling-capable** version, `0.3.0`. A starting instance refuses any live peer older than that, as well as peers it does not know.
    - Rolling upgrades with draining (§4.4) apply from `0.3.0` onwards, and the tests exercise them with the test-only engine variant.
    - No 0.2.x bridge release.
+
+## 9. Checkpoints (decided while building, 2026-12-01)
+
+Without them, no site that has been through an upgrade could open under the first breaking release. There are two reasons:
+- 0.2.0 events carry no `effects`;
+- an `EngineUpgraded` whose target the new engine sees as breaking cannot be re-executed.
+
+So `EngineUpgraded` gains a last, mandatory field, `checkpoint`: a canonical snapshot of the whole site state after the upgrade, in id order. It holds:
+- the packs;
+- the roles;
+- every permit, including terminal ones;
+- every activity, with its reach;
+- `last_now`, `seq` and the engine.
+
+**Proof.** Whenever the upgrade event is re-executed, under a current or exact engine, its checkpoint is recomputed and compared byte for byte. Each checkpoint is therefore proven by full re-execution for as long as its engine can replay the history before it.
+
+**How a breaking engine opens a site:**
+1. Start from the checkpoint of the latest upgrade before the upgrade into the running engine (or from `SiteCreated`).
+2. Replay the one segment in between: re-execute it if its engine is exact, or use recorded apply from its per-event `effects` if breaking.
+3. Re-execute the upgrade into the running engine, and compare its checkpoint.
+4. Replay the current segment as usual.
+
+**What checks the older prefix:**
+- Everything before the starting checkpoint is checked by the hash chain only, plus `verify --recheck` as information. `verify` reports "prefix to seq N: chain only".
+- A loaded checkpoint is checked for well-formedness:
+  - unique ids;
+  - every live permit has its gated activity, and no terminal permit does;
+  - signature roles are known to the packs;
+  - pins resolve and hash-check;
+  - `seq` and `last_now` match the event.
+
+**Per-event `effects` remain,** and are needed for the one segment between checkpoints.
+
+**Residuals** go in the hazard log next to §8.3's:
+- a checkpoint forged with a full re-hash after it;
+- recorded apply's dependence on the current hazard geometry. A geometry-changing engine must treat the recorded reach as authoritative and re-derive activities at its upgrade.
+
+**Live streams** send a summary of `engine_upgraded`, never the raw checkpoint.

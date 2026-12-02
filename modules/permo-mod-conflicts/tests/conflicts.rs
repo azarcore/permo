@@ -4,7 +4,7 @@
     clippy::panic,
     clippy::indexing_slicing
 )]
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use permo_core::{
@@ -120,6 +120,7 @@ fn request(work_type: &str, volume: Shape) -> CheckRequest {
         volume,
         window: window(),
         exclude: None,
+        live_systems: Vec::new(),
     }
 }
 
@@ -224,6 +225,7 @@ fn work_typed_candidate_is_implicitly_sensitive_to_area_closed() {
         candidates: vec![&candidate],
         packs: &p,
         now: ts(1),
+        held_systems: &BTreeMap::new(),
     };
     let out = HazardConstraint.evaluate(&ctx).unwrap();
     assert!(out.verdict.is_red(), "{out:?}");
@@ -330,6 +332,7 @@ fn sr_cnf_006_unknown_work_type_in_matrix_is_red() {
         candidates: vec![&same_prefix, &other_prefix],
         packs: &p,
         now: ts(1),
+        held_systems: &BTreeMap::new(),
     };
     let out = MatrixConstraint.evaluate(&ctx).unwrap();
     assert!(out.verdict.is_red(), "{out:?}");
@@ -370,6 +373,7 @@ fn missing_hazard_def_at_evaluation_is_red() {
         candidates: vec![&stale],
         packs: &p,
         now: ts(1),
+        held_systems: &BTreeMap::new(),
     };
     let out = HazardConstraint.evaluate(&ctx).unwrap();
     assert!(out.verdict.is_red(), "{out:?}");

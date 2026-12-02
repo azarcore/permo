@@ -1,0 +1,24 @@
+[package]
+name = "permo-mod-isolations"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+permo-core = { path = "../../crates/permo-core" }
+permo-pack = { path = "../../crates/permo-pack" }
+permo-engine = { path = "../../crates/permo-engine" }
+permo-module = { path = "../../crates/permo-module" }
+permo-mod-zones = { path = "../permo-mod-zones" }
+semver = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+chrono = { workspace = true }
+permo-spatial = { path = "../../crates/permo-spatial" }
+permo-mod-conflicts = { path = "../permo-mod-conflicts" }
+permo-mod-permits = { path = "../permo-mod-permits" }

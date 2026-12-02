@@ -643,6 +643,7 @@ fn window_end_expires_permit_but_keeps_activity() {
         volume: near_plant_room(),
         window: win(13, 14),
         exclude: None,
+        live_systems: Vec::new(),
     };
     let d = w.engine.check(&w.site, &req, at(12, 30));
     assert!(d.verdict.is_red(), "{d:?}");
@@ -1434,6 +1435,7 @@ fn override_window_end_expires_and_keeps_blocking() {
         volume: plant.clone(),
         window: win(11, 12),
         exclude: None,
+        live_systems: Vec::new(),
     };
     let d = w.engine.check(&w.site, &electrical, at(11, 5));
     assert_eq!(d.verdict, Verdict::Red, "{d:?}");

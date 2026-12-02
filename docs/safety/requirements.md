@@ -94,6 +94,14 @@ Spec references are to `docs/design/2026-11-22-permo-platform-design.md`.
 | SR-OVR-002 | An override that inserts the permit's activity (from Requested, after a refused approval) re-checks its neighbours at once: a conflicting Active neighbour is suspended by the system with a reason naming the override (`override of permit <id> by <actor> (<category>): ...`), and resuming it stays Blocked while the override runs. | 15.9, 15.4 | `sr_ovr_002_override_suspends_neighbours` (permo-runtime) |
 | SR-OVR-003 | An override ends at its expiry and the permit returns to the gate it was overridden from, never plain Active (ruling S11): Requested (its activity removed), Approved (blocked if still Red) or Suspended by the system (`override expired...`). The end is applied by the tick, so an override that expires while the whole server is down is ended by the startup tick within one second of the server starting, without any client request, and a subscriber resuming from its last seq receives the `ticked` event. A neighbour it suspended stays suspended by the system until a person resumes it (gated by a fresh check). | 15.9, 15.4 | `sr_ovr_003_override_expiry_survives_restart` (permo-server; origin Requested); `override_expiry_returns_to_origin_gate` (permits; every origin) |
 
+## Isolations (SR-ISO)
+
+Spec column: sections of `docs/design/2026-12-02-permo-isolations-design.md`.
+
+| Id | Requirement | Spec | Proving test |
+|----|-------------|------|--------------|
+| SR-ISO-003 | Work that needs a system live is Red while any isolation certificate holds that system (from its first locked point, through Applied and Verified, and while Lost): the decision carries a `SystemLockedOut` reason (source `isolations.live`) naming the system and every certificate holding it. Advisory checks name no systems and get no isolation reason. | isolations §5.4 | `sr_iso_003_live_need_red_while_held`; `held_from_first_lock`, `live_need_green_when_not_held`, `advisory_check_unaffected` (permo-mod-isolations) |
+
 ## Server (SR-SRV)
 
 | Id | Requirement | Spec | Proving test |

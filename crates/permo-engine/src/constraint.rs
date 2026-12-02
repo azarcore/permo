@@ -1,4 +1,9 @@
-use permo_core::{ActivityId, HazardTag, Reason, TimeWindow, Timestamp, Verdict, WorkTypeId};
+use std::collections::BTreeMap;
+
+use permo_core::{
+    ActivityId, CertificateId, HazardTag, Reason, SystemId, TimeWindow, Timestamp, Verdict,
+    WorkTypeId,
+};
 use permo_pack::{PackSet, WorkTypeDef};
 use permo_spatial::Shape;
 
@@ -12,6 +17,9 @@ pub struct CheckRequest {
     pub window: TimeWindow,
     /// Activity to ignore (the request's own activity when re-checking).
     pub exclude: Option<ActivityId>,
+    /// Systems the work needs live (running). Empty for advisory checks,
+    /// which name no permit and so no systems.
+    pub live_systems: Vec<SystemId>,
 }
 
 /// What a constraint sees: the validated request and the conservatively
@@ -23,6 +31,9 @@ pub struct EvalContext<'a> {
     pub candidates: Vec<&'a IndexedActivity>,
     pub packs: &'a PackSet,
     pub now: Timestamp,
+    /// Systems held by an isolation certificate, with the certificates
+    /// holding each (see [`crate::Site::held_systems`]).
+    pub held_systems: &'a BTreeMap<SystemId, Vec<CertificateId>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

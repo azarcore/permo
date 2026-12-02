@@ -95,6 +95,7 @@ fn request(work_type: &str, x: f64) -> CheckRequest {
         volume: cube(x),
         window: window(0, 4),
         exclude: None,
+        live_systems: Vec::new(),
     }
 }
 
@@ -597,6 +598,7 @@ fn sr_eng_010_ended_gated_activity_blocks_until_removed() {
         volume: cube(x),
         window: later,
         exclude: None,
+        live_systems: Vec::new(),
     };
     // Before the window ends the future request does not overlap it.
     assert_eq!(engine.check(&s, &req(0.0), ts(1)).verdict, Verdict::Green);

@@ -124,6 +124,7 @@ impl Engine {
             candidates,
             packs: &site.packs,
             now,
+            held_systems: &site.held_systems,
         };
 
         // 3. Evaluate every constraint, isolating errors and panics.
@@ -196,6 +197,7 @@ impl Engine {
                             volume: a.activity.volume.clone(),
                             window: effective_window(&a.activity, now),
                             exclude: Some(a.activity.id.clone()),
+                            live_systems: Vec::new(),
                         };
                         self.check(site, &req, now)
                     }

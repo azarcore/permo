@@ -830,5 +830,6 @@ fn check_request(permit: &Permit) -> CheckRequest {
         volume: permit.volume.clone(),
         window: permit.window,
         exclude: Some(permit.activity_id()),
+        live_systems: Vec::new(),
     }
 }

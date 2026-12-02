@@ -17,6 +17,7 @@ use permo_core::{
 };
 use permo_engine::{CheckRequest, Engine, EngineError, RecheckOutcome, Site, SiteError};
 use permo_mod_conflicts::ConflictsModule;
+use permo_mod_isolations::IsolationsModule;
 use permo_mod_permits::{
     ActorContext, Override, PermitBook, PermitError, PermitState, PermitsModule, Transition,
     permit_activity_id,
@@ -59,6 +60,7 @@ fn build_engine(packs: &PackSet) -> Result<Engine, RuntimeError> {
         Box::new(ZonesModule),
         Box::new(ConflictsModule),
         Box::new(PermitsModule),
+        Box::new(IsolationsModule),
     ];
     #[cfg(feature = "test-engine-variant")]
     modules.push(Box::new(test_variant::TestVariantModule));
@@ -90,6 +92,7 @@ impl SiteRuntime {
             volume,
             window,
             exclude: None,
+            live_systems: Vec::new(),
         };
         self.engine.check(&self.site, &req, now)
     }

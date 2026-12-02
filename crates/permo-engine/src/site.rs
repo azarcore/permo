@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use permo_core::{ActivityId, HazardTag, SiteId, TimeWindow, WorkTypeId};
+use permo_core::{ActivityId, CertificateId, HazardTag, SiteId, SystemId, TimeWindow, WorkTypeId};
 use permo_pack::PackSet;
 use permo_spatial::{Aabb, GeometryError, LevelTable, Shape, SpatialIndex};
 
@@ -31,6 +31,8 @@ pub struct Site {
     pub(crate) levels: LevelTable,
     pub(crate) activities: BTreeMap<ActivityId, IndexedActivity>,
     pub(crate) index: SpatialIndex,
+    /// Systems held by isolation certificates, set by the runtime.
+    pub(crate) held_systems: BTreeMap<SystemId, Vec<CertificateId>>,
 }
 
 impl Site {
@@ -41,6 +43,7 @@ impl Site {
             levels,
             activities: BTreeMap::new(),
             index: SpatialIndex::new(),
+            held_systems: BTreeMap::new(),
         }
     }
 
@@ -50,6 +53,18 @@ impl Site {
 
     pub fn levels(&self) -> &LevelTable {
         &self.levels
+    }
+
+    /// Replaces the systems held by isolation certificates: for each held
+    /// system, the certificates holding it. Constraints see it as
+    /// `EvalContext::held_systems`.
+    pub fn set_held_systems(&mut self, held: BTreeMap<SystemId, Vec<CertificateId>>) {
+        self.held_systems = held;
+    }
+
+    /// Systems held by isolation certificates, in id order.
+    pub fn held_systems(&self) -> &BTreeMap<SystemId, Vec<CertificateId>> {
+        &self.held_systems
     }
 
     /// All activities, in id order.

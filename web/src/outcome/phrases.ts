@@ -60,6 +60,11 @@ function hazardLine(reasons: Reason[], permitId: string | undefined, ctx: Phrase
   return { text: `${head} ${copy.reasons.hazards(tags)}`, reasons, permit: permitId };
 }
 
+function splitOnce(s: string): [string, string] {
+  const i = s.indexOf(":");
+  return i < 0 ? [s, ""] : [s.slice(0, i), s.slice(i + 1)];
+}
+
 function single(reason: Reason, ctx: PhraseContext): ReasonLine {
   const { code } = reason;
   const c = copy.reasons;
@@ -86,6 +91,10 @@ function single(reason: Reason, ctx: PhraseContext): ReasonLine {
       text: c.controlExpired(upperFirst(hazardWords(code.slice("control-expired:".length)))),
       reasons: [reason],
     };
+  }
+  if (code.startsWith("system-locked-out:")) {
+    const [system = "", certificates = ""] = splitOnce(code.slice("system-locked-out:".length));
+    return { text: c.systemLockedOut(system, certificates.split(",").join(", ")), reasons: [reason] };
   }
   if (code.startsWith("constraint-failure:")) {
     return { text: c.constraint(code.slice("constraint-failure:".length)), reasons: [reason] };

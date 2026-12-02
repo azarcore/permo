@@ -21,3 +21,7 @@ name = "Gas tester"
 [[role]]
 id = "override-authority"
 name = "Override authority"
+
+[[role]]
+id = "isolation-authority"
+name = "Isolation authority"

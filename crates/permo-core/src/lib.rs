@@ -10,13 +10,15 @@
 
 pub mod decision;
 pub mod ids;
+pub mod isolation;
 pub mod time;
 
 pub use decision::{Control, Decision, Reason, ReasonCode, Verdict};
 pub use ids::{
-    ActivityId, ActorId, ControlKindId, HazardTag, ModuleId, PackRef, PermitId, RoleId, SiteId,
-    SpaceId, WorkTypeId,
+    ActivityId, ActorId, CertificateId, ControlKindId, HazardTag, ModuleId, PackRef, PermitId,
+    PointId, RoleId, SiteId, SpaceId, SystemId, WorkTypeId,
 };
+pub use isolation::{Need, SystemNeed};
 /// Hazard tag created by area closures; every work type is implicitly
 /// sensitive to it (spec §15.1).
 pub const AREA_CLOSED: &str = "area-closed";

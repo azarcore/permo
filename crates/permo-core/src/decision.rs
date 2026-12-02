@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{ActivityId, ControlKindId, HazardTag, PackRef};
+use crate::ids::{ActivityId, CertificateId, ControlKindId, HazardTag, PackRef, SystemId};
 use crate::time::Timestamp;
 
 /// A control (mitigation) that must be in place, with free-form parameters.
@@ -64,13 +64,25 @@ pub enum ReasonCode {
     UnknownWorkType,
     UnknownHazard,
     NoLevelData,
-    HazardConflict { tag: HazardTag },
+    HazardConflict {
+        tag: HazardTag,
+    },
     MatrixForbidden,
     MatrixConditional,
     AreaClosed,
-    ConstraintFailure { constraint: String },
-    ControlMissing { kind: ControlKindId },
-    ControlExpired { kind: ControlKindId },
+    ConstraintFailure {
+        constraint: String,
+    },
+    ControlMissing {
+        kind: ControlKindId,
+    },
+    ControlExpired {
+        kind: ControlKindId,
+    },
+    SystemLockedOut {
+        system: SystemId,
+        certificates: Vec<CertificateId>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

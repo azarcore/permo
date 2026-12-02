@@ -269,6 +269,13 @@ pub fn reason_code_short(code: &ReasonCode) -> String {
         }
         ReasonCode::ControlMissing { kind } => control_short("control-missing", kind),
         ReasonCode::ControlExpired { kind } => control_short("control-expired", kind),
+        ReasonCode::SystemLockedOut {
+            system,
+            certificates,
+        } => {
+            let ids: Vec<&str> = certificates.iter().map(|c| c.as_str()).collect();
+            format!("system-locked-out:{}:{}", system.as_str(), ids.join(","))
+        }
     }
 }
 

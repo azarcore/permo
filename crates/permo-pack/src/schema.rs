@@ -201,6 +201,27 @@ pub enum SignableAction {
     ConfirmControl,
     Override,
     ActivatePacks,
+    DefineSystem,
+    RetireSystem,
+    PlanIsolation,
+    LockPoint,
+    VerifyIsolation,
+    JoinIsolation,
+    LeaveIsolation,
+    RemoveIsolation,
+    ReportIsolationLost,
+}
+
+/// The pack role that plans, verifies and removes isolations.
+pub const ISOLATION_AUTHORITY: &str = "isolation-authority";
+
+/// Whether a permit type needs an isolation before work may start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IsolationRule {
+    #[default]
+    None,
+    Required,
 }
 
 impl TransitionName {
@@ -272,6 +293,8 @@ pub struct PermitTypeDef {
     #[serde(default)]
     pub approvals: BTreeMap<TransitionName, BTreeSet<RoleId>>,
     pub max_duration_hours: u32,
+    #[serde(default)]
+    pub isolation: IsolationRule,
 }
 
 /// A fully loaded pack (work type ids already namespaced).

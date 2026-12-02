@@ -5,7 +5,9 @@ use std::fmt;
 
 use permo_core::{AREA_CLOSED, HazardTag, WorkTypeId};
 
-use crate::schema::{MatrixVerdict, Pack, SignableAction, Vocabulary};
+use crate::schema::{
+    ISOLATION_AUTHORITY, IsolationRule, MatrixVerdict, Pack, SignableAction, Vocabulary,
+};
 
 /// One validation finding, naming the pack file it concerns.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -175,6 +177,28 @@ fn check_statements(pack: &Pack, issues: &mut Vec<PackIssue>) {
             SignableAction::ConfirmControl,
             SignableAction::AcceptHandover,
             SignableAction::WithdrawHandover,
+        ]);
+    }
+    // Isolation actions are signable once the pack has the role or needs one.
+    if pack
+        .roles
+        .iter()
+        .any(|r| r.id.as_str() == ISOLATION_AUTHORITY)
+        || pack
+            .permit_types
+            .iter()
+            .any(|p| p.isolation == IsolationRule::Required)
+    {
+        required.extend([
+            SignableAction::DefineSystem,
+            SignableAction::RetireSystem,
+            SignableAction::PlanIsolation,
+            SignableAction::LockPoint,
+            SignableAction::VerifyIsolation,
+            SignableAction::JoinIsolation,
+            SignableAction::LeaveIsolation,
+            SignableAction::RemoveIsolation,
+            SignableAction::ReportIsolationLost,
         ]);
     }
     for p in &pack.permit_types {
@@ -373,6 +397,14 @@ pub fn validate(pack: &Pack, vocab: &Vocabulary) -> Result<(), Vec<PackIssue>> {
             issues.push(PackIssue::new(
                 "permit_types.toml",
                 format!("{ctx}: max_duration_hours must be > 0"),
+            ));
+        }
+        if p.isolation == IsolationRule::Required && !role_ids.contains(ISOLATION_AUTHORITY) {
+            issues.push(PackIssue::new(
+                "permit_types.toml",
+                format!(
+                    "{ctx}: isolation is required but the pack has no {ISOLATION_AUTHORITY} role"
+                ),
             ));
         }
         for (transition, roles) in &p.approvals {

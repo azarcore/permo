@@ -20,6 +20,7 @@ withdraw_handover = ["requester"]
 id = "electrical-work"
 work_type = "electrical-work"
 max_duration_hours = 12
+isolation = "required"
 [permit_type.approvals]
 request = ["requester"]
 approve = ["area-authority"]
@@ -38,6 +39,7 @@ withdraw_handover = ["requester"]
 id = "gas-line-work"
 work_type = "gas-line-work"
 max_duration_hours = 12
+isolation = "required"
 [permit_type.approvals]
 request = ["requester"]
 approve = ["area-authority"]

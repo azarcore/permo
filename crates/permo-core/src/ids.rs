@@ -35,6 +35,9 @@ string_id!(
     ControlKindId,
     PermitId,
     ModuleId,
+    SystemId,
+    PointId,
+    CertificateId,
 );
 
 impl WorkTypeId {

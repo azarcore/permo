@@ -87,3 +87,57 @@ id = "activate-packs"
 action = "activate_packs"
 version = 1
 text = "I activate these rule packs on this site, knowing they change which work is allowed here."
+
+[[statement]]
+id = "define_system"
+action = "define_system"
+version = 1
+text = "I define this system and the points that isolate it, and I confirm the list is complete."
+
+[[statement]]
+id = "retire_system"
+action = "retire_system"
+version = 1
+text = "I retire this system; it is no longer in service and needs no isolation."
+
+[[statement]]
+id = "plan_isolation"
+action = "plan_isolation"
+version = 1
+text = "I plan this isolation: the points and the safe position of each are correct for the work."
+
+[[statement]]
+id = "lock_point"
+action = "lock_point"
+version = 1
+text = "I have locked and tagged this isolation point myself and it is in the safe position."
+
+[[statement]]
+id = "verify_isolation"
+action = "verify_isolation"
+version = 1
+text = "I have tested that the system is isolated and dead, and I verify this isolation."
+
+[[statement]]
+id = "join_isolation"
+action = "join_isolation"
+version = 1
+text = "I have read this isolation and I join it; my lock goes on before work under it starts."
+
+[[statement]]
+id = "leave_isolation"
+action = "leave_isolation"
+version = 1
+text = "I have finished and cleared my work under this isolation; I take my lock off and leave it."
+
+[[statement]]
+id = "remove_isolation"
+action = "remove_isolation"
+version = 1
+text = "I confirm everyone has left, all work is clear, and I remove this isolation so the system may return to service."
+
+[[statement]]
+id = "report_isolation_lost"
+action = "report_isolation_lost"
+version = 1
+text = "I report that this isolation can no longer be relied on; all work depending on it must stop."

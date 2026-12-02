@@ -35,8 +35,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use permo_core::{
-    ActivityId, ActorId, Control, ControlKindId, Decision, HazardTag, ModuleId, PackRef, PermitId,
-    Reason, ReasonCode, RoleId, TimeWindow, Timestamp, Verdict, WorkTypeId,
+    ActivityId, ActorId, CertificateId, Control, ControlKindId, Decision, HazardTag, ModuleId,
+    PackRef, PermitId, Reason, ReasonCode, RoleId, SystemId, TimeWindow, Timestamp, Verdict,
+    WorkTypeId,
 };
 use permo_engine::{Activity, IndexedActivity};
 use permo_mod_permits::{
@@ -391,6 +392,16 @@ fn reason_code(short: &str) -> Result<ReasonCode, String> {
             } else if let Some(k) = short.strip_prefix("control-expired:") {
                 ReasonCode::ControlExpired {
                     kind: ControlKindId::new(k),
+                }
+            } else if let Some(rest) = short.strip_prefix("system-locked-out:") {
+                let (system, certs) = rest.split_once(':').unwrap_or((rest, ""));
+                ReasonCode::SystemLockedOut {
+                    system: SystemId::new(system),
+                    certificates: certs
+                        .split(',')
+                        .filter(|c| !c.is_empty())
+                        .map(CertificateId::new)
+                        .collect(),
                 }
             } else {
                 return Err(format!("unknown reason code {short:?}"));

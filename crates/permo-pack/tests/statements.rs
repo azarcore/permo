@@ -211,10 +211,10 @@ fn statement_hash_known_vector() {
 }
 
 #[test]
-fn shipped_pack_0_2_0_validates() {
+fn shipped_pack_0_3_0_validates() {
     let vocab = load_vocabulary(&packs_dir().join("_vocabulary/hazards.toml")).unwrap();
     let pack: Pack = load_pack(&packs_dir().join("facility-maintenance")).unwrap();
-    assert_eq!(pack.manifest.version.to_string(), "0.2.0");
+    assert_eq!(pack.manifest.version.to_string(), "0.3.0");
     assert!(
         pack.roles
             .iter()
@@ -240,6 +240,15 @@ fn shipped_pack_0_2_0_validates() {
         A::ConfirmControl,
         A::Override,
         A::ActivatePacks,
+        A::DefineSystem,
+        A::RetireSystem,
+        A::PlanIsolation,
+        A::LockPoint,
+        A::VerifyIsolation,
+        A::JoinIsolation,
+        A::LeaveIsolation,
+        A::RemoveIsolation,
+        A::ReportIsolationLost,
     ];
     let mut ids = std::collections::BTreeSet::new();
     for action in all {

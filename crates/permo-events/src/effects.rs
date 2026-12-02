@@ -572,6 +572,7 @@ impl ActivityRecord {
             sensitive_to: self.sensitive_to.iter().map(HazardTag::new).collect(),
             source: ModuleId::new(self.source.clone()),
             gated: self.gated,
+            live_systems: Vec::new(),
         })
     }
 }

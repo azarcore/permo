@@ -40,11 +40,15 @@ impl IsolationBook {
         IsolationBook::default()
     }
 
-    /// Creates or replaces a system (and un-retires it). It needs at least
-    /// one point and one served space, unique point ids, and every space must
-    /// exist in the site model. Replacing is refused (`SystemHeld`) while any
-    /// certificate covering the system is not Removed: a certificate
-    /// snapshotted the points when it was planned.
+    /// Creates or replaces a system. It needs at least one point and one
+    /// served space, unique point ids, and every space must exist in the site
+    /// model. Replacing is refused (`SystemHeld`) while any certificate
+    /// covering the system is not Removed: a certificate snapshotted the
+    /// points when it was planned.
+    ///
+    /// The caller's `retired` flag is ignored: a defined system is always
+    /// active, so redefining a retired system revives it. Retiring is done
+    /// only by [`IsolationBook::retire_system`].
     pub fn define_system(
         &mut self,
         mut system: System,
@@ -80,11 +84,7 @@ impl IsolationBook {
                 });
             }
         }
-        if self
-            .certificates
-            .values()
-            .any(|c| c.state != CertificateState::Removed && c.covers(&system.id))
-        {
+        if self.is_covered(&system.id) {
             return Err(IsolationError::SystemHeld(system.id));
         }
         system.retired = false;
@@ -92,10 +92,11 @@ impl IsolationBook {
         Ok(())
     }
 
-    /// Hides a system from new permits and certificates. Refused while the
-    /// system is held.
+    /// Hides a system from new permits and certificates. Refused
+    /// (`SystemHeld`) while any certificate covering it is not Removed, as
+    /// for [`IsolationBook::define_system`].
     pub fn retire_system(&mut self, id: &SystemId) -> Result<(), IsolationError> {
-        if self.is_held(id) {
+        if self.is_covered(id) {
             return Err(IsolationError::SystemHeld(id.clone()));
         }
         let system = self
@@ -277,8 +278,10 @@ impl IsolationBook {
     }
 
     /// → Lost, from any holding state. Joined permits stay joined and are
-    /// returned (the runtime suspends them). Refused for a Removed or Lost
-    /// certificate and for a Draft with no lock (it holds nothing).
+    /// returned (the runtime suspends them). Reporting an already Lost
+    /// certificate is a no-op that keeps the first report and returns the
+    /// joined permits again. Refused for a Removed certificate and for a
+    /// Draft with no lock (it holds nothing).
     pub fn report_lost(
         &mut self,
         c: &CertificateId,
@@ -287,7 +290,10 @@ impl IsolationBook {
         now: Timestamp,
     ) -> Result<BTreeSet<PermitId>, IsolationError> {
         let cert = self.certificate_mut(c)?;
-        if matches!(cert.state, CertificateState::Lost { .. }) || !cert.holds() {
+        if matches!(cert.state, CertificateState::Lost { .. }) {
+            return Ok(cert.joined.clone());
+        }
+        if !cert.holds() {
             return Err(state_error(cert, "report lost"));
         }
         cert.state = CertificateState::Lost {
@@ -307,10 +313,11 @@ impl IsolationBook {
             .collect()
     }
 
-    fn is_held(&self, system: &SystemId) -> bool {
+    /// Any certificate covering the system that is not Removed.
+    fn is_covered(&self, system: &SystemId) -> bool {
         self.certificates
             .values()
-            .any(|c| c.holds() && c.covers(system))
+            .any(|c| c.state != CertificateState::Removed && c.covers(system))
     }
 
     /// Every held system (id order) with the certificates holding it (id

@@ -197,7 +197,7 @@ impl Engine {
                             volume: a.activity.volume.clone(),
                             window: effective_window(&a.activity, now),
                             exclude: Some(a.activity.id.clone()),
-                            live_systems: Vec::new(),
+                            live_systems: a.activity.live_systems.clone(),
                         };
                         self.check(site, &req, now)
                     }

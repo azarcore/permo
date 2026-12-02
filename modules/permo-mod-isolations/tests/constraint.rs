@@ -8,10 +8,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use permo_core::{
-    ActorId, CertificateId, Decision, PointId, ReasonCode, SiteId, SpaceId, SystemId, TimeWindow,
-    Timestamp, Verdict, WorkTypeId,
+    ActivityId, ActorId, CertificateId, Decision, ModuleId, PointId, ReasonCode, SiteId, SpaceId,
+    SystemId, TimeWindow, Timestamp, Verdict, WorkTypeId,
 };
-use permo_engine::{CheckRequest, Engine, Site};
+use permo_engine::{Activity, CheckRequest, Engine, Site};
 use permo_mod_isolations::{IsolationBook, IsolationPoint, IsolationsModule, MODULE_ID, System};
 use permo_mod_zones::{SiteModel, Space};
 use permo_module::{Module, ModuleRegistry};
@@ -238,4 +238,40 @@ fn advisory_check_unaffected() {
 fn duplicate_live_systems_give_one_reason() {
     let d = check(held(&[("hvac", &["c1"])]), &request(&["hvac", "hvac"]));
     assert_eq!(isolation_reasons(&d).len(), 1);
+}
+
+#[test]
+fn recheck_all_carries_live_systems() {
+    let packs = packs();
+    let engine = engine(&packs);
+    let wt = packs.work_type(&WorkTypeId::new(GENERAL)).unwrap().clone();
+    let mut site = Site::new(SiteId::new("s1"), packs, levels());
+    site.add_activity(Activity {
+        id: ActivityId::new("permit-w1"),
+        label: "w1".into(),
+        work_type: Some(wt.id.clone()),
+        volume: bx(),
+        window: TimeWindow::new(ts(0), Some(ts(4))).unwrap(),
+        creates: wt.creates.clone(),
+        sensitive_to: wt.sensitive_to.clone(),
+        source: ModuleId::new("permits"),
+        gated: true,
+        live_systems: vec![SystemId::new("hvac")],
+    })
+    .unwrap();
+
+    site.set_held_systems(held(&[("hvac", &["c1"])]));
+    let outcomes = engine.recheck_all(&site, ts(1));
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].activity, ActivityId::new("permit-w1"));
+    let d = &outcomes[0].decision;
+    assert_eq!(d.verdict, Verdict::Red);
+    let reasons = isolation_reasons(d);
+    assert_eq!(reasons.len(), 1);
+    assert_eq!(reasons[0].code, locked_out("hvac", &["c1"]));
+
+    site.set_held_systems(held(&[("pump", &["c2"])]));
+    let outcomes = engine.recheck_all(&site, ts(1));
+    assert_eq!(outcomes[0].decision.verdict, Verdict::Green);
+    assert!(isolation_reasons(&outcomes[0].decision).is_empty());
 }

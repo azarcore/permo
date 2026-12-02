@@ -190,6 +190,7 @@ fn permit_activity(site: &Site, permit: &Permit) -> Result<Activity, PermitError
         sensitive_to: wt.sensitive_to.clone(),
         source: ModuleId::new(crate::MODULE_ID),
         gated: true,
+        live_systems: Vec::new(),
     })
 }
 

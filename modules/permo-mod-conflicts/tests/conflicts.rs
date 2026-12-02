@@ -111,6 +111,7 @@ fn work(packs: &PackSet, id: &str, work_type: &str, volume: Shape) -> Activity {
         sensitive_to: wt.sensitive_to.clone(),
         source: ModuleId::new("test"),
         gated: false,
+        live_systems: Vec::new(),
     }
 }
 
@@ -277,6 +278,7 @@ fn sr_cnf_005_area_closed_blocks_everything() {
         sensitive_to: BTreeSet::new(),
         source: ModuleId::new("zones"),
         gated: false,
+        live_systems: Vec::new(),
     };
     let d = check(
         p,

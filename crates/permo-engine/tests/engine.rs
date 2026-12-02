@@ -86,6 +86,7 @@ fn activity(id: &str, x: f64, w: TimeWindow, creates: &[&str]) -> Activity {
         sensitive_to: tags(&[]),
         source: ModuleId::new("test"),
         gated: false,
+        live_systems: Vec::new(),
     }
 }
 
@@ -504,6 +505,7 @@ fn gated(id: &str, x: f64) -> Activity {
     Activity {
         work_type: Some(WorkTypeId::new("mini/a")),
         gated: true,
+        live_systems: Vec::new(),
         ..activity(id, x, window(0, 4), &[])
     }
 }

@@ -1,12 +1,3 @@
-#![cfg_attr(
-    test,
-    allow(
-        clippy::unwrap_used,
-        clippy::expect_used,
-        clippy::panic,
-        clippy::indexing_slicing
-    )
-)]
 //! Isolations module (lockout/tagout): systems, isolation certificates and
 //! the live-need constraint (isolations design §5).
 

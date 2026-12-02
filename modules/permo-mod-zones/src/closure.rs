@@ -21,6 +21,7 @@ pub fn closure_activity(
         sensitive_to: BTreeSet::new(),
         source: ModuleId::new(crate::MODULE_ID),
         gated: false,
+        live_systems: Vec::new(),
     }
 }
 

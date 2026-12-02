@@ -286,11 +286,21 @@ fn lost_returns_joined_and_still_holds() {
     );
     assert_eq!(c.joined.len(), 2);
     assert_eq!(b.held(), BTreeMap::from([(sid("hvac"), vec![cid("c1")])]));
-    // Already Lost.
-    assert!(matches!(
-        b.report_lost(&cid("c1"), "again".into(), &alice(), ts(6)),
-        Err(IsolationError::CertificateState { .. })
-    ));
+    // Already Lost: a no-op that keeps the first report and returns the
+    // joined permits again.
+    assert_eq!(
+        b.report_lost(&cid("c1"), "again".into(), &ActorId::new("bob"), ts(6))
+            .unwrap(),
+        BTreeSet::from([permit("w1"), permit("w2")])
+    );
+    assert_eq!(
+        cert(&b, "c1").state,
+        CertificateState::Lost {
+            reason: "breaker found closed".into(),
+            by: alice(),
+            at: ts(5),
+        }
+    );
     // Leaving and removing a Lost certificate.
     b.leave_all(&permit("w1"));
     b.leave_all(&permit("w2"));
@@ -346,6 +356,11 @@ fn define_system_refused_while_held() {
     b.plan(cid("c1"), vec![sid("hvac")]).unwrap();
     assert!(matches!(
         b.define_system(system("hvac", &["p9"]), &model()),
+        Err(IsolationError::SystemHeld(_))
+    ));
+    // Retiring is refused the same way, before any lock.
+    assert!(matches!(
+        b.retire_system(&sid("hvac")),
         Err(IsolationError::SystemHeld(_))
     ));
     b.lock_point(&cid("c1"), &sid("hvac"), &pid("p1"), &alice(), ts(0))
@@ -505,4 +520,30 @@ fn gate_refuses_joined_lost() {
     );
     b.leave(&cid("c1"), &permit("w1")).unwrap();
     assert_eq!(b.gate(&permit("w1"), &[isolated("hvac")]), Ok(()));
+}
+
+#[test]
+fn redefining_retired_system_revives_it() {
+    let mut b = book();
+    b.retire_system(&sid("pump")).unwrap();
+    // The caller's `retired` flag is ignored: a defined system is active.
+    let mut s = system("pump", &["q2"]);
+    s.retired = true;
+    b.define_system(s, &model()).unwrap();
+    let pump = b.systems().find(|s| s.id == sid("pump")).unwrap();
+    assert!(!pump.retired);
+    assert_eq!(pump.points[0].id, pid("q2"));
+    b.plan(cid("c1"), vec![sid("pump")]).unwrap();
+}
+
+#[test]
+fn report_lost_on_removed_refused() {
+    let mut b = book();
+    verified(&mut b, "c1");
+    b.remove(&cid("c1")).unwrap();
+    assert!(matches!(
+        b.report_lost(&cid("c1"), "x".into(), &alice(), ts(6)),
+        Err(IsolationError::CertificateState { .. })
+    ));
+    assert_eq!(cert(&b, "c1").state, CertificateState::Removed);
 }

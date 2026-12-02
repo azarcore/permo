@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use permo_core::{ActivityId, HazardTag, ModuleId, TimeWindow, WorkTypeId};
+use permo_core::{ActivityId, HazardTag, ModuleId, SystemId, TimeWindow, WorkTypeId};
 use permo_spatial::{Aabb, Shape};
 
 /// Something happening on site in a volume over a time window.
@@ -16,6 +16,9 @@ pub struct Activity {
     pub source: ModuleId,
     /// `true` means "re-check me on change" (permits).
     pub gated: bool,
+    /// Systems the work needs live (running); re-checks pass them on in the
+    /// activity's `CheckRequest`. Empty for activities that are not permits.
+    pub live_systems: Vec<SystemId>,
 }
 
 /// An activity with its precomputed hazard effect volumes.

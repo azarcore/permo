@@ -1468,3 +1468,22 @@ pub(crate) fn apply(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dto::reason_code_short;
+
+    #[test]
+    fn system_locked_out_short_code_round_trips() {
+        for n in 0..=2 {
+            let code = ReasonCode::SystemLockedOut {
+                system: SystemId::new("boiler-1"),
+                certificates: (1..=n)
+                    .map(|i| CertificateId::new(format!("cert-{i}")))
+                    .collect(),
+            };
+            assert_eq!(reason_code(&reason_code_short(&code)), Ok(code));
+        }
+    }
+}

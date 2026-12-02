@@ -3,7 +3,11 @@ import type { Reason } from "../api/events";
 import type { AreaView, PermitView } from "../api/queries";
 import { hazardWords, phraseReasons, type PhraseContext } from "./phrases";
 
-const r = (code: string, related: string[] = [], message = `server: ${code}`): Reason => ({
+const r = (
+  code: string,
+  related: string[] = [],
+  message = `server: ${code}`,
+): Reason => ({
   code,
   source: "core",
   message,
@@ -11,9 +15,13 @@ const r = (code: string, related: string[] = [], message = `server: ${code}`): R
 });
 
 const ctx: PhraseContext = {
-  permits: new Map([["GAS-1", { id: "GAS-1", work_type: "core/gas-line-work" } as PermitView]]),
+  permits: new Map([
+    ["GAS-1", { id: "GAS-1", work_type: "core/gas-line-work" } as PermitView],
+  ]),
   workTypes: new Map([["core/gas-line-work", "Gas-line work"]]),
-  areas: new Map([["EVAC-1", { area: "EVAC-1", label: "Evacuation route" } as AreaView]]),
+  areas: new Map([
+    ["EVAC-1", { area: "EVAC-1", label: "Evacuation route" } as AreaView],
+  ]),
   requestedWorkType: "Hot work",
 };
 
@@ -25,10 +33,14 @@ const line = (reasons: Reason[]) => {
 
 describe("phraseReasons", () => {
   it("groups_hazards_by_permit", () => {
-    const hz = ["flammable-atmosphere", "ignition", "sparks"].map((t) => r(`hazard:${t}`, ["permit:GAS-1"]));
+    const hz = ["flammable-atmosphere", "ignition", "sparks"].map((t) =>
+      r(`hazard:${t}`, ["permit:GAS-1"]),
+    );
     const lines = phraseReasons(hz, ctx);
     expect(lines).toHaveLength(1);
-    expect(lines[0]?.text).toBe("Gas-line work GAS-1 is under way here. Hazards: flammable atmosphere, ignition, sparks.");
+    expect(lines[0]?.text).toBe(
+      "Gas-line work GAS-1 is under way here. Hazards: flammable atmosphere, ignition, sparks.",
+    );
     expect(lines[0]?.reasons).toHaveLength(3);
     expect(lines[0]?.permit).toBe("GAS-1");
   });
@@ -44,26 +56,57 @@ describe("phraseReasons", () => {
     );
   });
   it("area_closed_phrase_with_prefix", () => {
-    expect(line([r("area-closed", ["area:EVAC-1"])]).text).toBe("This area is closed: Evacuation route.");
+    expect(line([r("area-closed", ["area:EVAC-1"])]).text).toBe(
+      "This area is closed: Evacuation route.",
+    );
   });
   it("area_closed_phrase", () => {
-    expect(line([r("area-closed", ["EVAC-1"])]).text).toBe("This area is closed: Evacuation route.");
-    expect(line([r("area-closed", ["area:X-2"])]).text).toBe("This area is closed: X-2.");
+    expect(line([r("area-closed", ["EVAC-1"])]).text).toBe(
+      "This area is closed: Evacuation route.",
+    );
+    expect(line([r("area-closed", ["area:X-2"])]).text).toBe(
+      "This area is closed: X-2.",
+    );
   });
   it("control_missing_phrase", () => {
-    expect(line([r("control-missing:fire-watch")]).text).toBe("Needs fire watch confirmed.");
+    expect(line([r("control-missing:fire-watch")]).text).toBe(
+      "Needs fire watch confirmed.",
+    );
   });
   it("control_expired_phrase", () => {
     expect(line([r("control-expired:fire-watch")]).text).toBe(
       "Fire watch has expired. Confirm it again.",
     );
   });
+  it("system_locked_out_phrase", () => {
+    const l = line([
+      r(
+        "system-locked-out:boiler-1:cert-1,cert-2",
+        [],
+        "System Boiler is locked out under certificate cert-1",
+      ),
+    ]);
+    expect(l.text).toBe("boiler-1 is locked out (cert-1, cert-2).");
+    expect(l.text).not.toContain("System Boiler");
+    expect(line([r("system-locked-out:boiler-1:")]).text).toBe(
+      "boiler-1 is locked out.",
+    );
+  });
   it("constraint_failure_phrase", () => {
-    expect(line([r("constraint-failure:max-two")]).text).toBe("A site rule (max-two) is not met.");
+    expect(line([r("constraint-failure:max-two")]).text).toBe(
+      "A site rule (max-two) is not met.",
+    );
   });
   it("input_error_phrase", () => {
-    for (const code of ["invalid-input", "unknown-work-type", "unknown-hazard", "no-level-data"]) {
-      expect(line([r(code, [], "bad thing")]).text).toBe("Permo couldn't check this: bad thing");
+    for (const code of [
+      "invalid-input",
+      "unknown-work-type",
+      "unknown-hazard",
+      "no-level-data",
+    ]) {
+      expect(line([r(code, [], "bad thing")]).text).toBe(
+        "Permo couldn't check this: bad thing",
+      );
     }
   });
   it("unknown_code_uses_server_message", () => {
@@ -98,7 +141,10 @@ describe("phraseReasons", () => {
       "hazard:d",
       "invalid-input",
     ]);
-    expect(lines[0]?.reasons.map((x) => x.code)).toEqual(["hazard:a", "hazard:c"]);
+    expect(lines[0]?.reasons.map((x) => x.code)).toEqual([
+      "hazard:a",
+      "hazard:c",
+    ]);
   });
   it("hazardWords", () => {
     expect(hazardWords("flammable-atmosphere")).toBe("flammable atmosphere");

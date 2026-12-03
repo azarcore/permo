@@ -1162,6 +1162,17 @@ fn check_isolations(state: &SiteState) -> Result<(), String> {
                 "certificate {id}: its points do not match its systems"
             ));
         }
+        // A certificate that is not Removed still covers its systems, which
+        // cannot be redefined meanwhile: each of its points must exist.
+        let points_exist = c.points.iter().all(|l| {
+            book.system(&l.system)
+                .is_some_and(|s| s.points.iter().any(|p| p.id == l.point))
+        });
+        if c.state != CertificateState::Removed && !points_exist {
+            return Err(format!(
+                "certificate {id} names a point its system does not have"
+            ));
+        }
         let all_locked = c.points.iter().all(PointLock::is_locked);
         let state_ok = match c.state {
             CertificateState::Draft => !all_locked,
@@ -1604,12 +1615,21 @@ fn planned_points(book: &IsolationBook, systems: &[SystemId]) -> Option<Vec<Poin
 
 /// Checks a recorded system change against the command that made it.
 fn check_system(
+    book: &IsolationBook,
     prior: Option<&System>,
     after: &System,
     body: &EventBody,
     ok: bool,
 ) -> Result<(), String> {
     let id = after.id.as_str();
+    // As the runtime refuses (`SystemHeld`): no define or retire while any
+    // certificate covering the system is not Removed.
+    if book
+        .certificates()
+        .any(|c| c.state != CertificateState::Removed && c.covers(&after.id))
+    {
+        return Err(format!("system {id} changed while a certificate covers it"));
+    }
     let fine = match body {
         EventBody::SystemDefined { system, .. } if ok && system.id == id => {
             *after == system.to_system()
@@ -1745,8 +1765,22 @@ fn check_certificate(
             },
             Some(p),
         ) if this(certificate) => {
+            // The runtime's rule: a permit leaves only while Draft,
+            // Requested, Approved or AwaitingClose, or from a Lost
+            // certificate in any state (`LeaveNotAllowed`).
+            let pid = PermitId::new(permit.clone());
+            let lost = matches!(p.state, CertificateState::Lost { .. });
+            let state_allows = state.runtime.permits.get(&pid).is_some_and(|permit| {
+                matches!(
+                    permit.state,
+                    PermitState::Draft
+                        | PermitState::Requested
+                        | PermitState::Approved { .. }
+                        | PermitState::AwaitingClose
+                )
+            });
             let mut expected = p.clone();
-            expected.joined.remove(&PermitId::new(permit.clone())) && *after == expected
+            (lost || state_allows) && expected.joined.remove(&pid) && *after == expected
         }
         (EventBody::IsolationRemoved { certificate, .. }, Some(p))
             if this(certificate) && p.state != CertificateState::Removed && p.joined.is_empty() =>
@@ -1867,7 +1901,7 @@ fn apply_isolations(
     for record in &effects.systems {
         let after = record.to_system();
         let prior = state.runtime.isolations.system(&after.id);
-        check_system(prior, &after, body, ok)?;
+        check_system(&state.runtime.isolations, prior, &after, body, ok)?;
         state.runtime.isolations.put_recorded_system(after);
     }
     for record in &effects.certificates {
@@ -1980,6 +2014,42 @@ pub(crate) fn apply(
     let mut closed = Vec::new();
     for record in &effects.activities_added {
         let activity = record.to_activity().map_err(fail)?;
+        // A permit's activity carries exactly the permit's Live systems
+        // (fixed at creation); any other activity carries none.
+        let expected_live = if activity.source.as_str() == permo_mod_permits::MODULE_ID {
+            let prior = state
+                .runtime
+                .permits
+                .permits()
+                .find(|p| permo_mod_permits::permit_activity_id(&p.id) == activity.id)
+                .map(|p| p.systems_needing(Need::Live));
+            let created = || {
+                effects
+                    .permits
+                    .iter()
+                    .filter(|r| {
+                        permo_mod_permits::permit_activity_id(&PermitId::new(r.id.clone()))
+                            == activity.id
+                    })
+                    .find_map(|r| r.created.as_ref())
+                    .map(|o| {
+                        o.systems
+                            .iter()
+                            .filter(|n| n.need == Need::Live)
+                            .map(|n| n.system.clone())
+                            .collect::<Vec<_>>()
+                    })
+            };
+            prior.or_else(created).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if activity.live_systems != expected_live {
+            return Err(fail(format!(
+                "activity {}: live systems differ from its permit's",
+                record.id
+            )));
+        }
         let existed = site.remove_activity(&activity.id).is_some();
         if !existed && zone(&activity.source) {
             closed.push(record.id.clone());
@@ -2135,6 +2205,7 @@ pub(crate) fn apply(
 
     // Permits and their activities agree; every re-checked activity exists.
     check_permit_activities(state).map_err(fail)?;
+    check_isolations(state).map_err(fail)?;
     for r in rechecks_of(body) {
         if state
             .runtime

@@ -2945,6 +2945,22 @@ fn checkpoint_carries_isolations() {
             state.runtime.site.held_systems()
         );
     }
+    // A checkpoint whose held certificate locks a point its system does
+    // not have is refused.
+    let state = replay(&day.bodies[..=mid], &day.resolver).unwrap();
+    let mut cp = state.checkpoint();
+    cp.isolations.certificates[1].points[0].point = "b9".into();
+    let up = EventBody::EngineUpgraded {
+        from: "0.3.0".into(),
+        to: cp.engine.clone(),
+        now: state.last_now.unwrap(),
+        rechecks: vec![],
+        checkpoint: cp,
+    };
+    assert!(matches!(
+        SiteState::from_checkpoint(&day.bodies[0], &up, state.seq, &day.resolver),
+        Err(ReplayError::Inconsistent { .. })
+    ));
     // A checkpoint whose certificate names a permit that does not exist is
     // refused.
     let state = replay(&day.bodies[..=mid], &day.resolver).unwrap();
@@ -3048,6 +3064,18 @@ fn tampered_certificate_effects_rejected() {
                 fx.signer_role = Some("issuer".into());
             }),
         ),
+        // A live-work permit's activity recorded without its live systems.
+        (
+            day.bodies
+                .iter()
+                .position(|b| {
+                    matches!(b, EventBody::PermitTransitioned { permit, transition: TransitionDto::Approve, .. } if permit == "T1")
+                })
+                .unwrap(),
+            Box::new(|fx: &mut Effects| {
+                fx.activities_added[0].live_systems = vec![];
+            }),
+        ),
     ];
     for (i, tamper) in cases {
         let mut bodies = day.bodies.clone();
@@ -3056,6 +3084,113 @@ fn tampered_certificate_effects_rejected() {
         match recorded(&bodies, &day.resolver) {
             Err(ReplayError::Inconsistent { seq, .. }) => {
                 assert_eq!(seq, i as i64 + 1, "{kind}")
+            }
+            other => panic!("{kind}: expected Inconsistent, got {:?}", other.err()),
+        }
+        assert!(
+            matches!(
+                replay(&bodies, &day.resolver),
+                Err(ReplayError::Divergence { .. })
+            ),
+            "{kind}"
+        );
+    }
+}
+
+/// Events forged after the C1 loss report's predecessor (C1 Verified,
+/// E1 Active and joined to it): each is refused on recorded apply
+/// (`Inconsistent`) and diverges on replay, mirroring the runtime rules.
+#[test]
+fn forged_isolation_events_rejected() {
+    let day = zero_four_day();
+    let lost_at = day
+        .bodies
+        .iter()
+        .position(|b| b.kind() == "isolation_lost")
+        .unwrap();
+    let prefix = &day.bodies[..lost_at];
+    let state = replay(prefix, &day.resolver).unwrap();
+    assert_eq!(
+        dto::state_name(
+            &state
+                .runtime
+                .permits
+                .get(&PermitId::new("E1"))
+                .unwrap()
+                .state
+        ),
+        "active"
+    );
+    let now = state.last_now.unwrap();
+    let c1 = state.runtime.isolations.certificate(&cid("C1")).unwrap();
+    let lv = state.runtime.isolations.system(&sid("lv-board")).unwrap();
+    let effects = |f: &dyn Fn(&mut Effects)| {
+        let mut fx = Effects {
+            packs: state.packs.clone(),
+            ..Effects::default()
+        };
+        f(&mut fx);
+        Some(fx)
+    };
+    let mut renamed = SystemRecord::from(lv);
+    renamed.name = "LV board (renamed)".into();
+    let mut retired = SystemRecord::from(lv);
+    retired.retired = true;
+    let mut left = CertificateRecord::from(c1);
+    left.joined.clear();
+    let forged = vec![
+        // An Active permit leaving a certificate that is not Lost
+        // (`LeaveNotAllowed`).
+        EventBody::IsolationLeft {
+            by: "alice".into(),
+            certificate: "C1".into(),
+            permit: "E1".into(),
+            now,
+            outcome: OutcomeDto::Ok,
+            rechecks: vec![],
+            signature: None,
+            effects: effects(&|fx| fx.certificates = vec![left.clone()]),
+        },
+        // Redefining a system a certificate covers (`SystemHeld`).
+        EventBody::SystemDefined {
+            by: "ian".into(),
+            system: SystemDto {
+                id: renamed.id.clone(),
+                name: renamed.name.clone(),
+                kind: renamed.kind.clone(),
+                serves: renamed.serves.clone(),
+                points: renamed.points.clone(),
+            },
+            now,
+            outcome: OutcomeDto::Ok,
+            rechecks: vec![],
+            signature: None,
+            effects: effects(&|fx| {
+                fx.systems = vec![renamed.clone()];
+                fx.signer_role = Some(ISOLATION_AUTHORITY.into());
+            }),
+        },
+        // Retiring a system a certificate covers (`SystemHeld`).
+        EventBody::SystemRetired {
+            by: "ian".into(),
+            system: "lv-board".into(),
+            now,
+            outcome: OutcomeDto::Ok,
+            rechecks: vec![],
+            signature: None,
+            effects: effects(&|fx| {
+                fx.systems = vec![retired.clone()];
+                fx.signer_role = Some(ISOLATION_AUTHORITY.into());
+            }),
+        },
+    ];
+    for body in forged {
+        let kind = body.kind();
+        let mut bodies = prefix.to_vec();
+        bodies.push(body);
+        match recorded(&bodies, &day.resolver) {
+            Err(ReplayError::Inconsistent { seq, .. }) => {
+                assert_eq!(seq, bodies.len() as i64, "{kind}")
             }
             other => panic!("{kind}: expected Inconsistent, got {:?}", other.err()),
         }

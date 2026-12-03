@@ -121,20 +121,7 @@ fn referenced_actors(env: &CommandEnvelope) -> Vec<(&ActorId, Need)> {
             transition: Transition::Handover { to },
             ..
         } => ids.push((to, Need::Live)),
-        // Isolation commands name permits, certificates and systems, never
-        // another actor: joining is by the permit holder (the acting actor,
-        // already required live) and leaving by the holder or an area
-        // authority (likewise the acting actor). The permit's own holder is
-        // checked by `SiteState` against the permit, not here.
-        Command::DefineSystem { .. }
-        | Command::RetireSystem { .. }
-        | Command::PlanIsolation { .. }
-        | Command::LockPoint { .. }
-        | Command::VerifyIsolation { .. }
-        | Command::JoinIsolation { .. }
-        | Command::LeaveIsolation { .. }
-        | Command::RemoveIsolation { .. }
-        | Command::ReportIsolationLost { .. } => {}
+        // Isolation commands reference no actor but the acting one.
         _ => {}
     }
     ids

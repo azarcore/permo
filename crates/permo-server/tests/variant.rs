@@ -129,7 +129,7 @@ async fn newer_known_peer_allowed(_pool: PgPoolOptions, opts: PgConnectOptions) 
     store.migrate().await.unwrap();
     // This build is the newer one: the older known engines from the rolling
     // minimum on may run beside it (they drain from what it upgrades)...
-    for peer in ["0.3.0", "0.3.1-exact-test", "0.4.1-test"] {
+    for peer in ["0.3.0", "0.3.1-exact-test", "0.4.0", "0.4.1-test"] {
         store.register_instance("peer", peer).await.unwrap();
         let server = try_start(&cfg, &http)
             .await

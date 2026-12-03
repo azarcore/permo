@@ -452,10 +452,6 @@ fn check_window(window: &TimeWindow) -> Result<(), CommandRejected> {
     Ok(())
 }
 
-/// Input validation: every value the event will record must be recordable.
-/// A `Check` volume only needs to be recordable: any other invalid geometry
-/// is answered Red `invalid-input` by the engine and recorded (spec §7.2,
-/// §15.8). `CreatePermit` and `CloseArea` volumes must fully validate.
 /// Longest free-text field of an isolation command, in characters.
 pub const MAX_ISOLATION_TEXT_CHARS: usize = 200;
 
@@ -1859,7 +1855,17 @@ impl SiteState {
                 }
             }
             Command::Tick => self.tick(now),
-            command => self.run_isolation(&by, now, command, unsigned),
+            command @ (Command::DefineSystem { .. }
+            | Command::RetireSystem { .. }
+            | Command::PlanIsolation { .. }
+            | Command::LockPoint { .. }
+            | Command::VerifyIsolation { .. }
+            | Command::JoinIsolation { .. }
+            | Command::LeaveIsolation { .. }
+            | Command::RemoveIsolation { .. }
+            | Command::ReportIsolationLost { .. }) => {
+                self.run_isolation(&by, now, command, unsigned)
+            }
         }
     }
 

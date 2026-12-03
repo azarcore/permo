@@ -2,12 +2,14 @@
 // the "Workspace" sections and, at the bottom, a card naming the site with
 // its levels and spaces. On a phone the same content sits in a sheet (see
 // Shell). Manager items (Overrides, Areas) are shown to safety managers
-// only, a convenience: the server re-checks every request.
+// only, and Isolations to anyone with a role at the site, a convenience:
+// the server re-checks every request.
 
 import {
   FenceIcon,
   FileTextIcon,
   LayoutDashboardIcon,
+  LockIcon,
   MapIcon,
   MapPinIcon,
   SirenIcon,
@@ -62,6 +64,7 @@ export function SidebarContent({
   siteStats,
   openPermits,
   manager,
+  member = false,
   manySites,
   onNavigate,
 }: {
@@ -74,6 +77,8 @@ export function SidebarContent({
   openPermits: number | null;
   /** The caller is a safety manager here (Overrides and Areas shown). */
   manager: boolean;
+  /** The caller holds a role at the site (Isolations shown). */
+  member?: boolean;
   manySites: boolean;
   /** Called after a link is followed (the phone sheet closes). */
   onNavigate?: () => void;
@@ -105,6 +110,11 @@ export function SidebarContent({
           <Item to={paths.check(site)} icon={MapPinIcon} onNavigate={onNavigate}>
             {copy.shell.check}
           </Item>
+          {member && (
+            <Item to={paths.isolations(site)} icon={LockIcon} onNavigate={onNavigate}>
+              {copy.shell.isolations}
+            </Item>
+          )}
           {manager && (
             <>
               <Item to={paths.overrides(site)} icon={SirenIcon} onNavigate={onNavigate}>

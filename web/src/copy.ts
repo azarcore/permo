@@ -31,6 +31,15 @@ const ACTION_LABELS: Record<string, string> = {
   confirm_control: "confirm control",
   override: "emergency override",
   activate_packs: "activate rule packs",
+  define_system: "define system",
+  retire_system: "retire system",
+  plan_isolation: "plan isolation",
+  lock_point: "lock isolation point",
+  verify_isolation: "verify isolation",
+  join_isolation: "join isolation",
+  leave_isolation: "leave isolation",
+  remove_isolation: "remove isolation",
+  report_isolation_lost: "report lost isolation",
 };
 
 /** "approve" → "approve permit"; an action this client does not know, spaced out. */
@@ -125,6 +134,20 @@ export function localName(id: string): string {
   return (id.split("/").pop() ?? id).replace(/[-_]+/g, " ");
 }
 
+/** Isolation certificate states (`CertificateView.state`) as a label. */
+const CERTIFICATE_STATES: Record<string, string> = {
+  draft: "Draft",
+  applied: "Applied",
+  verified: "Verified",
+  removed: "Removed",
+  lost: "Reported lost",
+};
+
+/** "verified" → "Verified"; an unknown state, spaced out. */
+export function certificateStateName(state: string): string {
+  return CERTIFICATE_STATES[state] ?? state.replace(/[-_]+/g, " ");
+}
+
 export const copy = {
   appName: "Permo",
 
@@ -187,6 +210,7 @@ export const copy = {
     permits: "Permits",
     check: "Check here",
     overrides: "Overrides",
+    isolations: "Isolations",
     me: "Me",
     tabs: "Main sections",
     account: "Account",
@@ -255,6 +279,8 @@ export const copy = {
     resetView: "Reset view",
     legendPermit: "Work under a permit (white block)",
     legendArea: "Closed area (dashed outline)",
+    showIsolations: "Show isolations",
+    legendLockout: "Locked out (padlock, grey hatch)",
     patternConditional: "striped",
     patternRed: "cross-hatched",
     patternUnknown: "dotted",
@@ -262,7 +288,8 @@ export const copy = {
 
   plan: {
     sheetLabel: (level: string) => `${level} plan`,
-    roomLabel: (room: string, verdict: string) => `${room}, ${verdict}`,
+    roomLabel: (room: string, verdict: string, lockedOut = false) =>
+      `${room}, ${verdict}${lockedOut ? ", locked out" : ""}`,
     /** The short forms printed inside a room on the plan. */
     verdictWord: {
       green: "✓ Yes",
@@ -370,12 +397,38 @@ export const copy = {
       StatementMismatch: "The statement changed. Please read it again.",
       ReauthenticationStale:
         "Your password confirmation was too old when the action was recorded. Try again.",
+      IsolationNotVerified:
+        "Not allowed yet: a system the work needs isolated is not under a verified isolation this permit has joined.",
+      JoinedToLostIsolation: "Not allowed: this permit is joined to an isolation reported lost.",
+      IsolationRequired: "This permit type needs at least one system isolated before it can be requested.",
+      UnknownSystem: "This system does not exist on this site.",
+      SystemRetired: "This system is retired.",
+      SystemHeld: "This system is locked out under an isolation, so it can't be changed or retired.",
+      UnknownCertificate: "This isolation does not exist on this site.",
+      CertificateState: "This step is not allowed in the isolation's current state.",
+      PermitsJoined: "Permits are still joined to this isolation.",
+      NotCovered: "This isolation does not cover a system the permit needs isolated.",
+      LeaveNotAllowed: "The permit can't leave this isolation while its work is under way.",
+      JoinNotAllowed: "This permit has ended, so it can't join an isolation.",
+      NotHolder: "Only the permit holder can do this.",
+      NotJoined: "The permit is not joined to this isolation.",
+      NoSiteRole: "You hold no role on this site.",
+      UnknownPoint: "This isolation point does not exist.",
+      UnknownSpace: "A space named here does not exist in the site model.",
+      InvalidSystem: "The system is not valid: it needs at least one point and one space it serves.",
+      InvalidId: "An id is not valid.",
+      DuplicateSystem: "A system is named more than once.",
+      DuplicateCertificate: "An isolation with this id already exists.",
+      NoSystems: "Choose at least one system.",
     } as Record<string, string>,
     hints: {
       InvalidOverride:
         "An override needs the override authority role, a reason, a category from the site's list and a duration within the site's limit.",
       ReauthenticationStale: "Sign promptly after entering your password.",
       SignatureRequired: "Ask a site admin to check the packs.",
+      IsolationNotVerified: "Join a verified isolation for each system the work needs isolated, then try again.",
+      JoinedToLostIsolation: "Leave the lost isolation and join a fresh verified one, then try again.",
+      PermitsJoined: "Every permit must leave it first.",
     } as Record<string, string>,
   },
 
@@ -460,6 +513,24 @@ export const copy = {
     continueToSign: "Continue to sign",
     cancel: "Cancel",
     lastOutcome: "Last action",
+    isolation: "Isolation",
+    isolationLoading: "Loading isolations…",
+    needIsolated: "Needs it isolated",
+    needLive: "Needs it live",
+    isolationMissing: "Isolation missing",
+    isolatedUnder: (ids: string) => `Isolated under ${ids}`,
+    notJoined: (id: string) => `${id} is verified. Join it to work under it.`,
+    noVerified: "No verified isolation covers it yet.",
+    joinedLost: (ids: string) => `Joined to ${ids}, reported lost. Leave it and join a fresh isolation.`,
+    joinedNotVerified: (ids: string) => `Joined to ${ids}, not verified.`,
+    liveOk: "Not locked out",
+    lockedOutUnder: (ids: string) => `Locked out under ${ids}`,
+    lockedOut: "Locked out",
+    joinIsolation: (id: string) => `Join isolation ${id}`,
+    leaveIsolation: (id: string) => `Leave isolation ${id}`,
+    /** Shown under Issue or Resume while the isolation gate would refuse it. */
+    gateRefuses: (step: string, systems: string) =>
+      `${step} is refused until every system the work needs isolated is under a verified isolation this permit has joined. Missing: ${systems}.`,
     history: "History",
     historyLoading: "Loading the history…",
     historyEmpty: "No events yet.",
@@ -481,6 +552,10 @@ export const copy = {
       `Emergency override (${category}, ${minutes} min)`,
     ticked: "Changed by the site clock",
     recheck: (kind: string) => `Re-checked by the safety engine after: ${kind.replace(/_/g, " ")}`,
+    joined: (id: string) => `Joined isolation ${id}`,
+    left: (id: string) => `Left isolation ${id}`,
+    leftOnClose: (ids: string) => `left isolation ${ids}`,
+    lost: (id: string) => `Isolation ${id} reported lost`,
   },
 
   create: {
@@ -504,6 +579,15 @@ export const copy = {
     missingId: "Enter a permit id.",
     missingHolder: "Choose a holder.",
     missingVolume: "Choose a space or enter a box.",
+    sectionSystems: "Systems",
+    systemsIntro: "Name each system the work needs isolated (dead) or live. Systems serving the chosen space come first.",
+    systemsLoading: "Loading systems…",
+    noSystems: "No systems are defined on this site.",
+    needNone: "Not involved",
+    needIsolated: "Isolated (made dead for the work)",
+    needLive: "Live (on during the work)",
+    servesHere: "Serves the chosen space",
+    isolationRequired: "This permit type needs at least one system isolated: the site's rule packs require it.",
     submit: "Create permit",
     submitting: "Creating…",
     openPermit: (id: string) => `Open ${id}`,
@@ -604,6 +688,82 @@ export const copy = {
     lastOutcome: "Last area action",
   },
 
+  isolations: {
+    title: "Isolations",
+    intro: "Systems that can be locked out, and the isolations that lock them. Every step is signed.",
+    loading: "Loading isolations…",
+    systems: "Systems",
+    noSystems: "No systems are defined yet.",
+    certificates: "Isolations",
+    noCertificates: "No isolations yet.",
+    showRemoved: "Show removed",
+    kind: "Kind",
+    serves: "Serves",
+    points: "Isolation points",
+    retired: "Retired",
+    notHeld: "Not locked out",
+    heldBy: (ids: string) => `Locked out under ${ids}`,
+    retire: (name: string) => `Retire ${name}`,
+    defineTitle: "Define a system",
+    defineIntro: "A system and the points that isolate it. Signed by an isolation authority.",
+    systemId: "System id",
+    systemIdHint: "A short id for the site log, for example lv-board-2.",
+    systemName: "Name",
+    systemKind: "Kind",
+    systemKindHint: "For example electrical, mechanical or process.",
+    servesLegend: "Spaces it serves",
+    pointsLegend: "Isolation points",
+    pointId: "Point id",
+    pointName: "Point name",
+    pointSpace: "Where",
+    pointMethod: "How to isolate it",
+    pointMethodHint: "For example: Open breaker 2.4, lock and tag.",
+    addPoint: "Add a point",
+    removePoint: (n: number) => `Remove point ${n}`,
+    pointHeading: (n: number) => `Point ${n}`,
+    chooseSpace: "Choose a space",
+    missingSystemId: "Enter a system id.",
+    missingSystemName: "Enter a name.",
+    missingServes: "Choose at least one space it serves.",
+    missingPoint: "Fill in every point: id, name, where and how.",
+    defineSubmit: "Continue to sign",
+    planTitle: "Plan an isolation",
+    planIntro: "Choose the systems to lock out. Each point is then locked and signed for on its own.",
+    certificateId: "Isolation id",
+    certificateIdHint: "A short id for the site log, for example C-4.",
+    planSystems: "Systems to lock out",
+    missingCertificateId: "Enter an isolation id.",
+    missingPlanSystems: "Choose at least one system.",
+    planSubmit: "Continue to sign",
+    certificate: (id: string) => `Certificate ${id}`,
+    state: "State",
+    covers: "Covers",
+    lockedBy: "Locked by",
+    notLocked: "Not locked",
+    lock: (point: string) => `Lock ${point}`,
+    verifiedBy: "Verified by",
+    joined: "Permits joined",
+    noneJoined: "No permit has joined it.",
+    lostBy: "Reported lost by",
+    lostReason: "Reason",
+    verify: (id: string) => `Verify isolation ${id}`,
+    remove: (id: string) => `Remove isolation ${id}`,
+    removeHint: "Removing returns the systems to service. Every permit must leave first.",
+    lastOutcome: "Last isolation action",
+  },
+
+  /** Reporting an isolation lost (any site role): a reason, then the signature. */
+  reportLost: {
+    button: (id: string) => `Report lost isolation ${id}`,
+    buttonShort: "Report lost isolation",
+    reason: "What did you find?",
+    reasonHint: "For example: a lock missing, a valve open. No personal data.",
+    reasonRequired: "Say what you found.",
+    continueToSign: "Continue to sign",
+    cancel: "Cancel",
+    lastOutcome: "Report",
+  },
+
   check: {
     title: "Check here",
     intro: "Before you start work: pick the space, pick the work. The server answers and records the check.",
@@ -624,6 +784,9 @@ export const copy = {
     unexpected: "The server's answer could not be read. Check again.",
     again: "Check again",
     otherWork: "Different work or place",
+    lockedOutHere: "Locked out here",
+    lockedOutIntro: "These systems are locked out for work in this space. If an isolation can't be relied on, report it.",
+    lockedOutUnder: (ids: string) => `Locked out under ${ids}`,
   },
 
   phone: {
@@ -723,6 +886,17 @@ export const copy = {
     reopenedArea: ["reopened area", "reopen area"] as const,
     activatedPacks: ["activated", "activate"] as const,
     rulePacks: "rule packs",
+    definedSystem: ["defined system", "define system"] as const,
+    retiredSystem: ["retired system", "retire system"] as const,
+    plannedIsolation: ["planned", "plan"] as const,
+    lockedPoint: (point: string) => [`locked point ${point} of`, `lock point ${point} of`] as const,
+    verifiedIsolation: ["verified", "verify"] as const,
+    joinedIsolation: (permit: string) => [`joined ${permit} to`, `join ${permit} to`] as const,
+    leftIsolation: (permit: string) => [`took ${permit} off`, `take ${permit} off`] as const,
+    removedIsolation: ["removed", "remove"] as const,
+    reportedLost: ["reported lost", "report lost"] as const,
+    /** An isolation certificate mid-sentence: "isolation C1". */
+    isolation: (id: string) => `isolation ${id}`,
     roleGranted: (who: string, role: string, to: string) => `${who} gave ${to} the ${role} role`,
     roleRevoked: (who: string, role: string, from: string) => `${who} took the ${role} role from ${from}`,
     /** A refused role change, like other refused actions: "… — refused". */
@@ -743,6 +917,7 @@ export const copy = {
     noRoles: "No roles on this site.",
     overrides: "Overrides",
     areas: "Areas",
+    isolations: "Isolations",
   },
 
   reasons: {

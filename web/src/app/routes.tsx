@@ -4,6 +4,7 @@ import { Navigate, Route, Routes, useLocation } from "react-router";
 import { useAuth } from "../api/auth";
 import { AreasScreen } from "../areas/AreasScreen";
 import { CheckHere } from "../check/CheckHere";
+import { IsolationsScreen } from "../isolations/IsolationsScreen";
 import { MapScreen } from "../map/MapScreen";
 import { OverridesReport } from "../override/OverridesReport";
 import { PermitsWorkspace } from "../permits/PermitsWorkspace";
@@ -54,6 +55,7 @@ export function AppRoutes() {
         <Route path="overrides" element={<OverridesReport />} />
         <Route path="me" element={<Me />} />
         <Route path="areas" element={<AreasScreen />} />
+        <Route path="isolations" element={<IsolationsScreen />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

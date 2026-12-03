@@ -101,6 +101,7 @@ function describe(e: EventBody, { name, area }: Namer): Line {
   const refused = "outcome" in e && e.outcome.result === "error";
   const lower = (n: string) => (n === copy.answer.someone ? copy.activity.someoneLower : n);
   const verbs = copy.activity.permitVerbs;
+  const iso = copy.activity.isolation;
   switch (e.kind) {
     case "permit_created":
       return { text: sentence(who, verbs.create ?? copy.activity.changedPermit, e.permit, refused), actor };
@@ -136,6 +137,24 @@ function describe(e: EventBody, { name, area }: Namer): Line {
       return { text: copy.activity.siteCreated, actor: null };
     case "engine_upgraded":
       return { text: copy.activity.engineUpgraded, actor: null };
+    case "system_defined":
+      return { text: sentence(who, copy.activity.definedSystem, e.system.name, refused), actor };
+    case "system_retired":
+      return { text: sentence(who, copy.activity.retiredSystem, e.system, refused), actor };
+    case "isolation_planned":
+      return { text: sentence(who, copy.activity.plannedIsolation, iso(e.certificate), refused), actor };
+    case "point_locked":
+      return { text: sentence(who, copy.activity.lockedPoint(e.point), iso(e.certificate), refused), actor };
+    case "isolation_verified":
+      return { text: sentence(who, copy.activity.verifiedIsolation, iso(e.certificate), refused), actor };
+    case "isolation_joined":
+      return { text: sentence(who, copy.activity.joinedIsolation(e.permit), iso(e.certificate), refused), actor };
+    case "isolation_left":
+      return { text: sentence(who, copy.activity.leftIsolation(e.permit), iso(e.certificate), refused), actor };
+    case "isolation_removed":
+      return { text: sentence(who, copy.activity.removedIsolation, iso(e.certificate), refused), actor };
+    case "isolation_lost":
+      return { text: sentence(who, copy.activity.reportedLost, iso(e.certificate), refused), actor };
     default:
       return { text: copy.activity.other, actor };
   }

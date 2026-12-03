@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils";
 
 import { userMessage } from "../api/client";
 import { useModel, usePermits, useSiteName } from "../api/queries";
-import { isSafetyManager, useSite, useSites } from "../api/sites";
+import { hasSiteRole, isSafetyManager, useSite, useSites } from "../api/sites";
 import { roomSpaces } from "../map/plan";
 import { ENDED_STATES } from "../permits/lifecycle";
 import { copy } from "../copy";
@@ -39,6 +39,7 @@ function SiteFrame({ site }: { site: string }) {
   const sites = useSites();
   // The manager items' readers (the server re-checks; a 403 is shown).
   const manager = isSafetyManager(siteQuery.data?.roles_of_caller);
+  const member = hasSiteRole(siteQuery.data?.roles_of_caller);
   const manySites = (sites.data?.length ?? 0) > 1;
   const phone = useMediaQuery(PHONE);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -65,6 +66,7 @@ function SiteFrame({ site }: { site: string }) {
       siteStats={siteStats}
       openPermits={openPermits}
       manager={manager}
+      member={member}
       manySites={manySites}
       onNavigate={onNavigate}
     />

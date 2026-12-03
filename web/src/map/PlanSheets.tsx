@@ -1,11 +1,15 @@
 // The floor plans: one drawing sheet per level, stacked, drawn to one scale.
 // Every room is a button coloured by its verdict, always with a pattern or
 // outline as well (never colour alone). A room without a decision, or any
-// room while the data is not current, is grey "Not current".
+// room while the data is not current, is grey "Not current". A room served
+// by a locked-out system carries a padlock and a grey ink hatch on top of
+// its verdict (not a verdict colour), behind the "Show isolations" toggle.
 
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
 
 import { copy } from "../copy";
 import { shownVerdict, verdictLabel, type VerdictShown } from "../verdict/Verdict";
@@ -74,6 +78,17 @@ function sheetBox(sheet: PlanSheet): Box {
 
 const ICONS: Record<VerdictShown, string> = { green: "✓", conditional: "!", red: "✕", unknown: "?" };
 
+/** The padlock, in screen pixels around (0, 0): a shackle over a body. */
+export function Padlock({ className }: { className: string }) {
+  return (
+    <g className={className}>
+      <path className="plan__padlock-shackle" d="M-4 -1 V-5 A4 4 0 0 1 4 -5 V-1" />
+      <rect className="plan__padlock-body" x={-6.5} y={-1} width={13} height={10} rx={2} />
+      <circle className="plan__padlock-hole" cx={0} cy={4} r={1.5} />
+    </g>
+  );
+}
+
 /** The level's name as a button (the level is the sheet's frame) with its verdict chip. */
 function LevelTitle({
   id,
@@ -115,12 +130,15 @@ export function PlanSheets({
   onSelect,
   permits,
   areas,
+  lockedOut,
 }: MapViewProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const width = useWidth(rootRef);
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const stripe = `${uid}-stripe`;
   const hatch = `${uid}-hatch`;
+  const lockHatch = `${uid}-lock`;
+  const [showIsolations, setShowIsolations] = useState(true);
 
   // As in the 3D view: a space on no level that spans several levels (a
   // building) is not drawn (the list and the answer panel still have it), and
@@ -183,6 +201,11 @@ export function PlanSheets({
   );
 
   const barM = scaleBarMetres(widestM);
+  // Locked-out rooms drawn on these sheets (containers are outlines only).
+  const lockedDrawn = sheets.flatMap((s) =>
+    s.rooms.filter((r) => !parents.has(r.space.id) && lockedOut?.has(r.space.id) === true).map((r) => r.space.id),
+  );
+  const isLocked = (id: string) => showIsolations && lockedOut?.has(id) === true;
 
   return (
     <div className="plan" ref={rootRef}>
@@ -209,6 +232,16 @@ export function PlanSheets({
           >
             <rect width="8" height="8" style={{ fill: "var(--no-bg)" }} />
             <path d="M0 0L0 8M0 0L8 0" strokeWidth="1" style={{ stroke: "var(--no)" }} />
+          </pattern>
+          {/* Locked out: an ink hatch over the room's own fill (not a verdict colour). */}
+          <pattern
+            id={lockHatch}
+            width="6"
+            height="6"
+            patternUnits="userSpaceOnUse"
+            patternTransform={`scale(${1 / scale}) rotate(-45)`}
+          >
+            <line x1="0" y1="0" x2="0" y2="6" strokeWidth="1.5" style={{ stroke: "var(--ink-2)" }} />
           </pattern>
         </defs>
       </svg>
@@ -263,7 +296,7 @@ export function PlanSheets({
                     role="button"
                     tabIndex={id === tabStop ? 0 : -1}
                     aria-pressed={selected === id}
-                    aria-label={copy.plan.roomLabel(room.space.name, verdictLabel(v))}
+                    aria-label={copy.plan.roomLabel(room.space.name, verdictLabel(v), isLocked(id))}
                     className={`room room--${v}${selected === id ? " room--selected" : ""}`}
                     data-space={id}
                     onClick={() => onSelect(id)}
@@ -299,6 +332,22 @@ export function PlanSheets({
                   );
                 })}
               </g>
+              {/* Locked out: over the room, never instead of its verdict; clicks pass through. */}
+              {sheet.rooms
+                .filter((room) => !parents.has(room.space.id) && isLocked(room.space.id))
+                .map((room) => {
+                  const [, , x1, y1] = partsBounds(room.parts);
+                  return (
+                    <g key={`lock-${room.space.id}`} className="plan__lockout" data-space={room.space.id} aria-hidden="true">
+                      {room.parts.map((p, i) => (
+                        <Part key={i} part={p} className="plan__lockout-shape" fill={`url(#${lockHatch})`} />
+                      ))}
+                      <g transform={`translate(${x1} ${-y1}) scale(${1 / scale}) translate(-12 14)`}>
+                        <Padlock className="plan__padlock" />
+                      </g>
+                    </g>
+                  );
+                })}
               {sheet.rooms
                 .filter((room) => room.space.id === selected)
                 .map((room) => (
@@ -329,6 +378,24 @@ export function PlanSheets({
           </div>
         );
       })}
+      {lockedDrawn.length > 0 && (
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
+          <div className="flex min-h-9 items-center gap-2">
+            <Checkbox
+              id={`${uid}-isolations`}
+              checked={showIsolations}
+              onCheckedChange={(c) => setShowIsolations(c === true)}
+            />
+            <Label htmlFor={`${uid}-isolations`} className="font-normal">
+              {copy.map.showIsolations} ({lockedDrawn.length})
+            </Label>
+          </div>
+          <span className="inline-flex items-center gap-2">
+            <span className="swatch swatch--lockout" aria-hidden="true" />
+            {copy.map.legendLockout}
+          </span>
+        </div>
+      )}
       {sheets.length > 0 && (
         <div className="plan__scale">
           <span className="plan__bar" style={{ width: barM * scale }} />

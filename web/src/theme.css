@@ -313,6 +313,34 @@
   font-size: 12px;
   font-weight: 600;
 }
+/* Locked out (a held system serves the room): an ink hatch, a dashed ink
+   edge and a padlock over the room, never a verdict colour. */
+.plan__lockout {
+  pointer-events: none;
+}
+.plan__lockout-shape {
+  stroke: var(--ink-2);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 2;
+  vector-effect: non-scaling-stroke;
+}
+.plan__padlock-body {
+  fill: var(--sheet);
+  stroke: var(--ink-2);
+  stroke-width: 1.5px;
+}
+.plan__padlock-shackle {
+  fill: none;
+  stroke: var(--ink-2);
+  stroke-width: 2px;
+}
+.plan__padlock-hole {
+  fill: var(--ink-2);
+}
+.swatch--lockout {
+  --swatch: var(--ink-2);
+  background: repeating-linear-gradient(-45deg, var(--swatch) 0 1.5px, var(--sheet) 1.5px 5px);
+}
 .plan__scale {
   display: flex;
   align-items: center;

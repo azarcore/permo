@@ -32,3 +32,19 @@ export const SAFETY_MANAGER_ROLES: readonly string[] = ["site-admin", "area-auth
 export function isSafetyManager(roles: readonly string[] | undefined): boolean {
   return (roles ?? []).some((r) => SAFETY_MANAGER_ROLES.includes(r));
 }
+
+/**
+ * Roles that may define and retire systems and plan, lock, verify and
+ * remove isolations (the server allows site admins too). A convenience,
+ * like the manager roles: the server re-checks every signed command.
+ */
+export const ISOLATION_AUTHORITY_ROLES: readonly string[] = ["isolation-authority", "site-admin"];
+
+export function isIsolationAuthority(roles: readonly string[] | undefined): boolean {
+  return (roles ?? []).some((r) => ISOLATION_AUTHORITY_ROLES.includes(r));
+}
+
+/** True when the caller holds any role at the site (what reporting an isolation lost needs). */
+export function hasSiteRole(roles: readonly string[] | undefined): boolean {
+  return (roles ?? []).length > 0;
+}

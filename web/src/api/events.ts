@@ -130,6 +130,8 @@ export interface EventBodies {
     holder: string;
     volume: Shape;
     window: TimeWindow;
+    /** The systems the work needs isolated or live (absent when none). */
+    systems?: SystemNeedBody[];
     now: Timestamp;
     outcome: Outcome;
   };
@@ -142,6 +144,8 @@ export interface EventBodies {
     decision: Decision | null;
     rechecks: Recheck[];
     signature: Signature | null;
+    /** Isolation certificates the permit left in this step (absent when none). */
+    left?: string[];
   };
   control_confirmed: {
     by: string;
@@ -172,6 +176,36 @@ export interface EventBodies {
     decision: Decision;
   };
   engine_upgraded: { from: string; to: string; now: Timestamp; rechecks: Recheck[] };
+  system_defined: IsolationEvent & {
+    system: { id: string; name: string; kind: string; serves: string[]; points: unknown[] };
+  };
+  system_retired: IsolationEvent & { system: string };
+  isolation_planned: IsolationEvent & { certificate: string; systems: string[] };
+  point_locked: IsolationEvent & { certificate: string; system: string; point: string };
+  isolation_verified: IsolationEvent & { certificate: string };
+  isolation_joined: IsolationEvent & { certificate: string; permit: string };
+  isolation_left: IsolationEvent & { certificate: string; permit: string };
+  isolation_removed: IsolationEvent & { certificate: string };
+  isolation_lost: IsolationEvent & { certificate: string; reason: string };
+}
+
+export interface SystemNeedBody {
+  system: string;
+  need: "isolated" | "live";
+}
+
+/** The fields every isolation event carries. */
+export interface IsolationEvent {
+  by: string;
+  now: Timestamp;
+  outcome: Outcome;
+  rechecks: Recheck[];
+  signature: Signature | null;
+  /** The state the event produced; read only for the certificates it lists. */
+  effects?: {
+    certificates?: { id: string; joined: string[] }[];
+    permits?: { id: string }[];
+  } | null;
 }
 
 export type EventKind = keyof EventBodies;
@@ -199,6 +233,15 @@ export const EVENT_KINDS: readonly EventKind[] = [
   "ticked",
   "check_recorded",
   "engine_upgraded",
+  "system_defined",
+  "system_retired",
+  "isolation_planned",
+  "point_locked",
+  "isolation_verified",
+  "isolation_joined",
+  "isolation_left",
+  "isolation_removed",
+  "isolation_lost",
 ];
 
 /**

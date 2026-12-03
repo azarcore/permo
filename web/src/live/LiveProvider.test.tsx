@@ -449,6 +449,7 @@ describe("live site stream", () => {
       members: keys.members("s1"),
       areas: keys.areas("s1"),
       overrides: keys.overrides("s1"),
+      isolations: keys.isolations("s1"),
       permits: keys.permits("s1"),
       permit: keys.permit("s1", "p1"),
       verdict: keys.verdictMap("s1", { workType: "hot-work", start: "2026-11-23T08:00:00Z" }),
@@ -472,18 +473,21 @@ describe("live site stream", () => {
 
     expect(await refetchedAfter(event(1, "permit_transitioned"))).toEqual([
       "overrides",
+      "isolations",
       "permits",
       "permit",
       "verdict",
     ]);
     expect(await refetchedAfter(event(2, "control_confirmed"))).toEqual([
       "overrides",
+      "isolations",
       "permits",
       "permit",
       "verdict",
     ]);
     expect(await refetchedAfter(event(3, "ticked"))).toEqual([
       "overrides",
+      "isolations",
       "permits",
       "permit",
       "verdict",
@@ -502,13 +506,16 @@ describe("live site stream", () => {
       "members",
       "areas",
       "overrides",
+      "isolations",
       "permits",
       "permit",
       "verdict",
     ]);
-    expect(await refetchedAfter(event(6, "packs_activated"))).toHaveLength(9);
+    expect(await refetchedAfter(event(6, "packs_activated"))).toHaveLength(10);
     expect(await refetchedAfter(event(7, "check_recorded"))).toEqual([]);
-    expect(live()).toBe("live|true|7");
+    // An isolation event re-checks live-need permits and may suspend joined ones.
+    expect(await refetchedAfter(event(8, "isolation_lost"))).toEqual(["isolations", "permits", "permit", "verdict"]);
+    expect(live()).toBe("live|true|8");
   });
 
   it("stream_401_ends_the_session", async () => {

@@ -9,7 +9,7 @@ import { Card, CardContent } from "@/components/ui/card";
 
 import { useAuth } from "../api/auth";
 import { useMembers } from "../api/queries";
-import { isSafetyManager, useSite, useSites } from "../api/sites";
+import { hasSiteRole, isSafetyManager, useSite, useSites } from "../api/sites";
 import { PageHeader } from "../app/PageHeader";
 import { paths } from "../app/paths";
 import { SOFT_CARD } from "../app/soft";
@@ -65,6 +65,11 @@ export function Me() {
       </Card>
       <Card className={SOFT_CARD}>
         <CardContent className="grid gap-2">
+          {hasSiteRole(roles) && (
+            <Button asChild variant="outline" className={action}>
+              <Link to={paths.isolations(site)}>{copy.me.isolations}</Link>
+            </Button>
+          )}
           {isSafetyManager(roles) && (
             <>
               <Button asChild variant="outline" className={action}>

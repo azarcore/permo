@@ -23,6 +23,7 @@ import {
   NOW,
   useAreas,
   useCatalog,
+  useIsolations,
   useModel,
   usePermits,
   useVerdictMap,
@@ -37,6 +38,7 @@ import { PHONE, useMediaQuery } from "../app/useMediaQuery";
 import { ENDED_STATES } from "../permits/lifecycle";
 import { copy } from "../copy";
 import { useShownCurrent } from "../live/LiveProvider";
+import { lockedOutSpaces, systemNames } from "../isolations/model";
 import type { PhraseContext } from "../outcome/phrases";
 import { AnswerPanel } from "./AnswerPanel";
 import { PlanSheets } from "./PlanSheets";
@@ -104,6 +106,7 @@ export function MapScreen() {
   const catalog = useCatalog(site);
   const areas = useAreas(site);
   const permits = usePermits(site);
+  const isolations = useIsolations(site);
   const siteQuery = useSite(site);
   const phone = useMediaQuery(PHONE);
 
@@ -245,8 +248,11 @@ export function MapScreen() {
       workTypes: workTypeNames,
       areas: new Map((areas.data ?? []).map((a) => [a.area, a])),
       requestedWorkType: workType === undefined ? undefined : workTypeNames.get(workType),
+      systems: systemNames(isolations.data),
     };
-  }, [workTypes, permits.data, areas.data, workType]);
+  }, [workTypes, permits.data, areas.data, workType, isolations.data]);
+  // Spaces served by a held system: the views mark them "locked out".
+  const lockedOut = useMemo(() => lockedOutSpaces(isolations.data, spaces), [isolations.data, spaces]);
   const levelName =
     selectedLevel === null || selectedLevel === selectedSpace?.id
       ? null
@@ -306,6 +312,7 @@ export function MapScreen() {
           onSelect={setSelected}
           permits={shownPermits}
           areas={areas.data ?? []}
+          lockedOut={lockedOut}
         />
       ) : (
         <SceneBoundary>
@@ -323,6 +330,7 @@ export function MapScreen() {
               onSelect={setSelected}
               permits={shownPermits}
               areas={areas.data ?? []}
+              lockedOut={lockedOut}
             />
           </Suspense>
         </SceneBoundary>

@@ -3,14 +3,16 @@
 // opaque slab, pulled apart from the next by levelGap (which scales with the
 // building); rooms are solid volumes in their verdict's fill, pattern and edge style (colour is never the only
 // signal; a room with no current verdict is grey "not current"); work under
-// a permit is a white block and closed areas have dashed edges. The sheet is
+// a permit is a white block and closed areas have dashed edges. A room a
+// locked-out system serves carries an ink hatch and a padlock (not a verdict
+// colour), behind "Show isolations". The sheet is
 // a cyanotype blueprint (spec §2c): blue ground, white line work, a drafting
 // grid, dimension lines, column lines and a north arrow.
 // No workers, fonts or network assets (strict CSP): level names and datums
 // are an HTML overlay placed by projecting points through the camera.
 
 import { Canvas, useFrame, useThree, type ThreeEvent } from "@react-three/fiber";
-import { RotateCcwIcon } from "lucide-react";
+import { LockIcon, RotateCcwIcon } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
 import {
   Box3,
@@ -58,7 +60,8 @@ const HALO_WIDTH_PX = 5;
 const SELECTED_WIDTH_PX = 2;
 const SELECTION_INK = "#14172B";
 const HALO_INK = "#FFFFFF";
-/** Draw order among see-through things: rooms, then permits, then the selection (halo, then line). */
+/** Draw order among see-through things: rooms, the lockout hatch, permits, then the selection (halo, then line). */
+const ORDER_LOCKOUT = 1;
 const ORDER_PERMIT = 2;
 const ORDER_HALO = 3;
 const ORDER_SELECTION = 4;
@@ -190,6 +193,63 @@ function makeFill(kind: FillPattern, fill: string, line: string): CanvasTexture 
   texture.wrapS = RepeatWrapping;
   texture.wrapT = RepeatWrapping;
   return texture;
+}
+
+/** The locked-out hatch: ink lines on transparent, laid over the room's own fill. */
+function makeLockFill(ink: string): CanvasTexture {
+  const size = 64;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (ctx !== null) {
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = 3;
+    for (let o = -size; o <= size; o += size / 4) {
+      ctx.beginPath();
+      ctx.moveTo(o, 0);
+      ctx.lineTo(o + size, size);
+      ctx.stroke();
+    }
+  }
+  const texture = new CanvasTexture(canvas);
+  texture.colorSpace = SRGBColorSpace;
+  texture.wrapS = RepeatWrapping;
+  texture.wrapT = RepeatWrapping;
+  return texture;
+}
+
+function useLockFill(p: Palette): CanvasTexture {
+  const fill = useMemo(() => makeLockFill(p.ink2), [p]);
+  useEffect(() => () => fill.dispose(), [fill]);
+  return fill;
+}
+
+/** A locked-out room: the ink hatch on its faces and dashed ink edges, over its verdict. */
+function Lockout({ shape, palette, fill }: { shape: Shape; palette: Palette; fill: CanvasTexture }) {
+  const { geoms, edges } = useShapeGeometry(shape, true);
+  return (
+    <group>
+      {geoms.map((g, i) => (
+        <mesh key={i} geometry={g} renderOrder={ORDER_LOCKOUT} raycast={() => null}>
+          <meshBasicMaterial
+            map={fill}
+            transparent
+            depthWrite={false}
+            side={DoubleSide}
+            polygonOffset
+            polygonOffsetFactor={-1}
+            polygonOffsetUnits={-1}
+          />
+        </mesh>
+      ))}
+      {edges.map((e, i) => (
+        <lineSegments key={i} geometry={e} ref={measure} renderOrder={ORDER_LOCKOUT}>
+          <lineDashedMaterial color={palette.ink2} dashSize={0.3} gapSize={0.2} />
+        </lineSegments>
+      ))}
+    </group>
+  );
 }
 
 type Fills = Record<VerdictShown, CanvasTexture | null>;
@@ -503,6 +563,8 @@ interface Label {
   corners: Vector3[];
   /** A dimension text: centred on its point, not beside the slab. */
   centred?: boolean;
+  /** A locked-out room's padlock (centred on the room's top). */
+  lock?: boolean;
 }
 
 /**
@@ -714,12 +776,14 @@ function hasWebGL(): boolean {
   return webglAvailable;
 }
 
-function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits, areas }: MapViewProps) {
+function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits, areas, lockedOut }: MapViewProps) {
   const uid = useId();
   const palette = usePalette();
   const fills = useFills(palette);
+  const lockFill = useLockFill(palette);
   const [showPermits, setShowPermits] = useState(true);
   const [showAreas, setShowAreas] = useState(true);
+  const [showIsolations, setShowIsolations] = useState(true);
   const [reset, setReset] = useState(0);
   const labelElements = useRef(new Map<string, HTMLElement>());
   const northBox = useRef<HTMLDivElement>(null);
@@ -734,6 +798,10 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
   };
   const shownPermits = permits.filter((p) => onShown(p.volume));
   const shownAreas = areas.filter((a) => onShown(a.volume));
+  const lockedRooms = useMemo(
+    () => layout.rooms.filter((r) => !r.edgesOnly && lockedOut?.has(r.space.id) === true),
+    [layout, lockedOut],
+  );
 
   const boundsNow = new Box3();
   for (const sheet of layout.shown) {
@@ -763,8 +831,23 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
         corners: slab.corners.map((c) => new Vector3(...toThree(c))),
       })),
       ...drawing.labels,
+      // A padlock over each locked-out room (the overlay is aria-hidden; the list says it).
+      ...(showIsolations
+        ? lockedRooms.map((r) => {
+            const b = bounds3(r.space.shape);
+            const top = toThree([(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, b.max[2]]);
+            return {
+              key: `lock-${r.space.id}`,
+              name: "",
+              datum: "",
+              corners: [new Vector3(top[0], top[1] + r.dz, top[2])],
+              centred: true,
+              lock: true,
+            };
+          })
+        : []),
     ],
-    [layout, drawing],
+    [layout, drawing, showIsolations, lockedRooms],
   );
 
   return (
@@ -809,6 +892,12 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
                 />
               </group>
             ))}
+            {showIsolations &&
+              lockedRooms.map((r) => (
+                <group key={`l-${r.space.id}`} position={[0, r.dz, 0]}>
+                  <Lockout shape={r.space.shape} palette={palette} fill={lockFill} />
+                </group>
+              ))}
             {showPermits &&
               shownPermits.map((p) => (
                 <group key={`p-${p.id}`} position={[0, offsetForVolume(p.volume, layout.sheets, layout.offsets), 0]}>
@@ -834,7 +923,9 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
               }}
             >
               <span className="scene__pill">
-                {l.centred === true ? (
+                {l.lock === true ? (
+                  <LockIcon className="size-3.5" />
+                ) : l.centred === true ? (
                   l.name
                 ) : (
                   <>
@@ -880,6 +971,16 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
             {copy.map.showAreas} ({shownAreas.length})
           </Label>
         </div>
+        <div className="flex min-h-9 items-center gap-2">
+          <Checkbox
+            id={`${uid}-isolations`}
+            checked={showIsolations}
+            onCheckedChange={(c) => setShowIsolations(c === true)}
+          />
+          <Label htmlFor={`${uid}-isolations`} className="font-normal">
+            {copy.map.showIsolations} ({lockedRooms.length})
+          </Label>
+        </div>
       </div>
       <ul className="mt-2 flex flex-wrap gap-x-5 gap-y-2 text-xs">
         {LEGEND.map(({ verdict, pattern }) => (
@@ -896,6 +997,10 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
         <li className="inline-flex items-center gap-2">
           <span className="swatch swatch--area" aria-hidden="true" />
           {copy.map.legendArea}
+        </li>
+        <li className="inline-flex items-center gap-2">
+          <span className="swatch swatch--lockout" aria-hidden="true" />
+          {copy.map.legendLockout}
         </li>
       </ul>
     </div>

@@ -14,6 +14,7 @@ export const paths = {
   overrides: (site: string) => `/sites/${seg(site)}/overrides`,
   me: (site: string) => `/sites/${seg(site)}/me`,
   areas: (site: string) => `/sites/${seg(site)}/areas`,
+  isolations: (site: string) => `/sites/${seg(site)}/isolations`,
 };
 
 /** Navigation state the map reads with `?space=`: a fresh pick re-selects its room. */

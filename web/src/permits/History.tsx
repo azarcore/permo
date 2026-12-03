@@ -48,10 +48,15 @@ const PAGE = 500;
 /** Events read on first open, and per "Show older events". */
 export const HISTORY_WINDOW = 2000;
 
-/** Whether an event concerns `permit` (its own events, clock changes, re-checks). */
+/** Whether an event concerns `permit` (its own events, clock changes, re-checks, a lost isolation it joined). */
 function concerns(e: EventBody, permit: string): boolean {
   if ("permit" in e && e.permit === permit) return true;
   if (e.kind === "ticked" && e.changed.includes(permit)) return true;
+  if (e.kind === "isolation_lost") {
+    const fx = e.effects ?? null;
+    if (fx?.certificates?.some((c) => c.id === e.certificate && c.joined.includes(permit)) === true) return true;
+    if (fx?.permits?.some((p) => p.id === permit) === true) return true;
+  }
   return "rechecks" in e && e.rechecks.some((r) => r.activity === permit);
 }
 
@@ -190,7 +195,7 @@ export function History({ site, permit }: { site: string; permit: string }) {
                 </p>
                 <p className="text-xs text-muted-foreground">
                   <time dateTime={row.recorded_at}>{whenShort(row.recorded_at)}</time>
-                  {by !== undefined && own && (
+                  {by !== undefined && (own || e.kind === "isolation_lost") && (
                     <>
                       {" "}
                       {copy.permits.historyBy} <ActorName id={by} />
@@ -241,6 +246,25 @@ function What({ e, permit }: { e: EventBody; permit: string }) {
               {copy.history.reason} {e.transition.reason}
             </span>
           )}
+          {(e.left?.length ?? 0) > 0 && (
+            <span className="text-muted-foreground"> · {copy.history.leftOnClose((e.left ?? []).join(", "))}</span>
+          )}
+        </>
+      );
+    case "isolation_joined":
+      if (e.permit === permit) return <>{copy.history.joined(e.certificate)}</>;
+      break;
+    case "isolation_left":
+      if (e.permit === permit) return <>{copy.history.left(e.certificate)}</>;
+      break;
+    case "isolation_lost":
+      return (
+        <>
+          {copy.history.lost(e.certificate)}
+          <span className="text-muted-foreground">
+            {" "}
+            {copy.history.reason} {e.reason}
+          </span>
         </>
       );
     case "control_confirmed":

@@ -156,11 +156,29 @@ function lastSeqOf(data: unknown): number | null {
   return typeof seq === "number" && Number.isSafeInteger(seq) && seq >= 0 ? seq : null;
 }
 
+const ISOLATION_KINDS = new Set([
+  "system_defined",
+  "system_retired",
+  "isolation_planned",
+  "point_locked",
+  "isolation_verified",
+  "isolation_joined",
+  "isolation_left",
+  "isolation_removed",
+  "isolation_lost",
+]);
+
 /** The query keys an event of `kind` can change; "all" = every site query. */
 function affectedBy(site: string, kind: string): (readonly unknown[])[] | "all" {
   if (kind === "check_recorded" || kind === "site_created") return [];
   if (kind.startsWith("permit_") || kind === "control_confirmed" || kind === "ticked") {
-    return [keys.permits(site), keys.verdictMap(site), keys.overrides(site), keys.siteEvents(site)];
+    // A permit that ends leaves its isolations (the certificates' joined lists).
+    return [keys.permits(site), keys.verdictMap(site), keys.overrides(site), keys.siteEvents(site), keys.isolations(site)];
+  }
+  // Isolation events change systems and certificates, re-check live-need
+  // permits and (a lost isolation) suspend joined ones.
+  if (ISOLATION_KINDS.has(kind)) {
+    return [keys.isolations(site), keys.permits(site), keys.verdictMap(site), keys.siteEvents(site)];
   }
   // Re-checks in an area event can suspend permits.
   if (kind.startsWith("area_")) {

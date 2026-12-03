@@ -114,6 +114,32 @@ describe("SiteActivity", () => {
     expect(from[0]).toBe(0);
   });
 
+  it("activity_describes_isolation_events", async () => {
+    const iso = (seq: number, event: Record<string, unknown>) =>
+      row(seq, { by: OLGA, now: "x", outcome: ok, rechecks: [], signature: null, ...event });
+    const events = [
+      iso(1, { kind: "system_defined", system: { id: "lv", name: "LV board 2", kind: "electrical", serves: [], points: [] } }),
+      iso(2, { kind: "isolation_planned", certificate: "C1", systems: ["lv"] }),
+      iso(3, { kind: "point_locked", certificate: "C1", system: "lv", point: "cb-4" }),
+      iso(4, { kind: "isolation_verified", certificate: "C1" }),
+      iso(5, { kind: "isolation_joined", by: ANA, certificate: "C1", permit: "P-1" }),
+      iso(6, { kind: "isolation_lost", by: ANA, certificate: "C1", reason: "Lock missing" }),
+      iso(7, { kind: "isolation_removed", certificate: "C1", outcome: refused }),
+    ];
+    mockFetch(...routes(7, events));
+    renderApp("/sites/s1");
+    const card = await screen.findByRole("region", { name: copy.overview.today });
+    const items = await within(card).findAllByRole("listitem");
+    expect(items.map((li) => li.querySelector("p")?.textContent)).toEqual([
+      "Olga tried to remove isolation C1 — refused",
+      "Ana Reyes reported lost isolation C1",
+      "Ana Reyes joined P-1 to isolation C1",
+      "Olga verified isolation C1",
+      "Olga locked point cb-4 of isolation C1",
+      "Olga planned isolation C1",
+    ]);
+  });
+
   it("activity_reads_only_the_last_events", async () => {
     const { seen } = mockFetch(...routes(500, []));
     renderApp("/sites/s1");

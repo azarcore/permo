@@ -1,7 +1,7 @@
 // One permit as the server holds it now, in two columns beside the queue:
 // the permit (tag with its step bar, where and when, controls, last
 // decision, history) and its context (who it waits on with the actions,
-// "Right now in this room", the override in effect with its countdown, a
+// the isolation of each system it names, "Right now in this room", the override in effect with its countdown, a
 // pending handover). On a phone the permit is its own page and the columns
 // stack.
 //
@@ -55,6 +55,7 @@ import {
   type StepStatus,
 } from "./lifecycle";
 import { PermitActions } from "./PermitActions";
+import { PermitIsolation } from "./PermitIsolation";
 import { PermitTitleLevel, SectionCard, usePermitHeading } from "./section";
 import { describeVolume } from "./VolumePicker";
 
@@ -149,6 +150,7 @@ function Permit({ site, id, phone }: { site: string; id: string; phone: boolean 
                 stale={permit.status !== "success"}
               />
             </SectionCard>
+            <PermitIsolation site={site} permit={p} stale={permit.status !== "success"} />
             {rooms[0] !== undefined && <RightNow site={site} p={p} room={rooms[0]} />}
             <SideBlocks p={p} current={permitCurrent} />
           </div>

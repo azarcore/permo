@@ -14,4 +14,10 @@ export interface MapViewProps {
   /** Already filtered to the drawn states. */
   permits: readonly PermitView[];
   areas: readonly AreaView[];
+  /**
+   * Spaces served by a system some isolation holds now: marked "locked out"
+   * (a padlock and a grey hatch, never a verdict colour) behind a "Show
+   * isolations" toggle. Absent: none.
+   */
+  lockedOut?: ReadonlySet<string>;
 }

@@ -26,6 +26,12 @@ export type MemberView = Schemas["MemberView"];
 export type OverrideReportRow = Schemas["OverrideReportRow"];
 export type StatementView = Schemas["StatementView"];
 export type Verdict = Decision["verdict"];
+export type IsolationsView = Schemas["IsolationsView"];
+export type SystemView = Schemas["SystemView"];
+export type CertificateView = Schemas["CertificateView"];
+export type PermitSystemView = Schemas["PermitSystemView"];
+export type SystemNeed = Schemas["SystemNeed"];
+export type SystemDefinition = Schemas["SystemDefinition"];
 
 /** The time selector's "now": resolved to the clock when the map is fetched. */
 export const NOW = "now";
@@ -108,6 +114,18 @@ export function useOverrides(s: string) {
   return useQuery({
     queryKey: keys.overrides(s),
     queryFn: ({ signal }) => get<OverrideReportRow[]>(`${site(s)}/overrides`, { signal }),
+  });
+}
+
+/**
+ * The site's systems and isolation certificates. `enabled: false` leaves it
+ * unfetched (a screen that has nothing to show from it).
+ */
+export function useIsolations(s: string, { enabled = true }: { enabled?: boolean } = {}) {
+  return useQuery({
+    queryKey: keys.isolations(s),
+    queryFn: ({ signal }) => get<IsolationsView>(`${site(s)}/isolations`, { signal }),
+    enabled,
   });
 }
 

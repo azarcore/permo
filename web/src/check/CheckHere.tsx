@@ -1,6 +1,8 @@
 // "Check here": the phone-first, one-task screen. Pick the space (search or
 // the list by level), pick the work type, and the server decides and records
-// the check; its decision is shown with reasons and required controls. The
+// the check; its decision is shown with reasons and required controls, and
+// the systems locked out in the chosen space, each with "Report lost
+// isolation" (two steps: the button, then the reason on to the signature). The
 // UI decides nothing: when the live feed is not current the recorded verdict
 // is shown grey "not current". Imports nothing of the 3D view, and the
 // model and catalog come from the client cache when they are there.
@@ -22,12 +24,16 @@ import {
   toRfc3339,
   useAreas,
   useCatalog,
+  useIsolations,
   useModel,
   usePermits,
   useSiteName,
+  type CertificateView,
+  type IsolationsView,
   type SpaceView,
   type WorkTypeView,
 } from "../api/queries";
+import { hasSiteRole, useSite } from "../api/sites";
 import { ErrorNotice, Notice } from "../app/Notice";
 import { PageHeader } from "../app/PageHeader";
 import { SOFT_CARD } from "../app/soft";
@@ -35,6 +41,9 @@ import { copy, localName } from "../copy";
 import { useLive, type Live } from "../live/LiveProvider";
 import { groupByLevel, levelOf } from "../map/SpaceList";
 import type { PhraseContext } from "../outcome/phrases";
+import { reportable } from "../isolations/CertificateCard";
+import { systemNames, systemsLockedOutIn } from "../isolations/model";
+import { ReportLost } from "../isolations/ReportLost";
 import { PhoneVerdict } from "./PhoneVerdict";
 
 interface CheckInput {
@@ -114,6 +123,8 @@ export function CheckHere() {
   const catalog = useCatalog(site);
   const permits = usePermits(site);
   const areas = useAreas(site);
+  const isolations = useIsolations(site);
+  const siteQuery = useSite(site);
 
   const spaces = useMemo(() => model.data?.spaces ?? [], [model.data]);
   const workTypes = useMemo(() => catalog.data?.work_types ?? [], [catalog.data]);
@@ -133,8 +144,9 @@ export function CheckHere() {
       workTypes: names,
       areas: new Map((areas.data ?? []).map((a) => [a.area, a])),
       requestedWorkType: workType === undefined ? undefined : names.get(workType.id),
+      systems: systemNames(isolations.data),
     };
-  }, [workTypes, permits.data, areas.data, workType]);
+  }, [workTypes, permits.data, areas.data, workType, isolations.data]);
   // The nearest level above the space (as on the map), not just its parent.
   const levelId = useMemo(
     () => (space === undefined ? null : levelOf(space, new Map(spaces.map((s) => [s.id, s])))),
@@ -244,6 +256,16 @@ export function CheckHere() {
             </div>
           )}
 
+          {space !== undefined && (
+            <LockedOutHere
+              site={site}
+              view={isolations.data}
+              space={space}
+              spaces={spaces}
+              member={hasSiteRole(siteQuery.data?.roles_of_caller)}
+            />
+          )}
+
           {step === "result" && space !== undefined && workType !== undefined && (
             <div className="grid gap-3">
               <h2 ref={headingRef} tabIndex={-1} className={STEP_HEADING}>
@@ -288,6 +310,47 @@ export function CheckHere() {
         </>
       )}
     </section>
+  );
+}
+
+/** The systems locked out in the chosen space, and a way to report each isolation lost. */
+function LockedOutHere({
+  site,
+  view,
+  space,
+  spaces,
+  member,
+}: {
+  site: string;
+  view: IsolationsView | undefined;
+  space: SpaceView;
+  spaces: readonly SpaceView[];
+  member: boolean;
+}) {
+  const systems = systemsLockedOutIn(view, space.id, spaces);
+  if (systems.length === 0) return null;
+  const certificates = new Map((view?.certificates ?? []).map((c) => [c.id, c]));
+  // Each certificate once, though it may hold several systems here.
+  const reportFor = [...new Set(systems.flatMap((s) => s.held_by))]
+    .map((id) => certificates.get(id))
+    .filter((c): c is CertificateView => c !== undefined && reportable(c));
+  return (
+    <Card role="region" aria-labelledby="check-locked-out" className={cn(SOFT_CARD, "gap-3 p-5")}>
+      <h2 id="check-locked-out" className="text-base leading-tight font-extrabold tracking-[-0.02em]">
+        {copy.check.lockedOutHere}
+      </h2>
+      <p className="-mt-1 text-sm text-muted-foreground">{copy.check.lockedOutIntro}</p>
+      <ul className="grid gap-2">
+        {systems.map((s) => (
+          // Locked out: an ink bar and weight, never a verdict colour.
+          <li key={s.id} className="grid gap-0.5 rounded-xl border-l-4 border-l-foreground bg-tile px-3.5 py-2.5 text-sm">
+            <p className="font-bold">{s.name}</p>
+            <p>{copy.check.lockedOutUnder(s.held_by.join(", "))}</p>
+          </li>
+        ))}
+      </ul>
+      {member && reportFor.map((c) => <ReportLost key={c.id} site={site} certificate={c.id} />)}
+    </Card>
   );
 }
 

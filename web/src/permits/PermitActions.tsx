@@ -21,7 +21,9 @@ import { copy, transitionButton } from "../copy";
 import type { ExplainContext } from "../outcome/explain";
 import { Outcome } from "../outcome/Outcome";
 import { actorLabel } from "../people/ActorName";
+import { useSystemNames } from "../isolations/model";
 import { useSignedAction, type Signature } from "../sign/useSignedAction";
+import { missingIsolation } from "./PermitIsolation";
 import { usePermitHeading } from "./section";
 
 /** A transition that needs more input before it can be signed. */
@@ -69,6 +71,11 @@ export function PermitActions({
   }
 
   const permitType = catalog?.permit_types.find((t) => t.id === permit.permit_type);
+  // The isolation gate the server applies to Issue and Resume, said before
+  // signing: the systems still missing a verified, joined isolation.
+  const missing = missingIsolation(permit);
+  const names = useSystemNames(site, { enabled: missing.length > 0 });
+  const gated = permit.allowed_transitions.filter((t) => t === "issue" || t === "resume");
   const handoverTargets = (members ?? []).filter((m) => m.actor !== permit.holder);
 
   async function sign(action: string, send: (sig: Signature) => Promise<Recorded>, context: ExplainContext) {
@@ -199,6 +206,15 @@ export function PermitActions({
                   </Button>
                 ))}
               </div>
+              {missing.length > 0 &&
+                gated.map((t) => (
+                  <p key={`gate-${t}`} className="border-l-4 border-foreground pl-2 text-sm font-semibold">
+                    {copy.permits.gateRefuses(
+                      transitionButton(t),
+                      missing.map((m) => names.get(m.system) ?? m.system).join(", "),
+                    )}
+                  </p>
+                ))}
               {/* Stale: the "Waiting on" line carries the not-current note. */}
               {!stale && <p className="text-xs text-muted-foreground">{copy.permits.actionsHint}</p>}
             </>

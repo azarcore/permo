@@ -199,7 +199,8 @@ export const api = {
   get: <T>(path: string, opts?: RequestOptions) => request<T>("GET", path, undefined, opts),
   post: <T>(path: string, body: unknown, opts?: RequestOptions) =>
     request<T>("POST", path, body, opts),
-  del: <T>(path: string, opts?: RequestOptions) => request<T>("DELETE", path, undefined, opts),
+  /** A DELETE; with `body`, sent as JSON (a signed DELETE carries its signature). */
+  del: <T>(path: string, opts?: RequestOptions, body?: unknown) => request<T>("DELETE", path, body, opts),
 };
 
 /** Builds `/api/...` paths with each dynamic segment URL-encoded. */

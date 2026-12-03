@@ -166,6 +166,13 @@ async fn sr_iso_007_isolation_lifecycle_over_http(_pool: PgPoolOptions, opts: Pg
         .await;
 
     verified_c1(&w, &server).await;
+    // An outsider cannot tell the site exists.
+    let (status, body) = w
+        .client
+        .get(&server, "mallory", &format!("{SITE}/isolations"))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"], "not_found");
     let view = get(&w, &server, "alice", &format!("{SITE}/isolations")).await;
     assert_eq!(view["systems"][0]["id"], "lv-board", "{view}");
     assert_eq!(view["systems"][0]["name"], "LV board 2");
@@ -261,9 +268,14 @@ async fn sr_iso_007_isolation_lifecycle_over_http(_pool: PgPoolOptions, opts: Pg
     assert_eq!(view["systems"][0]["retired"], true, "{view}");
     assert_eq!(view["systems"][0]["held_by"], json!([]));
 
+    // Read the feed up to the last command (the retirement).
     let mut kinds = Vec::new();
-    while kinds.len() < 15 {
-        let frame = feed.next().await;
+    while kinds.last().map(String::as_str) != Some("system_retired") {
+        let frame = feed
+            .next_within(std::time::Duration::from_secs(5))
+            .await
+            .unwrap_or_else(|()| panic!("no system_retired within 5 s; got {kinds:?}"))
+            .unwrap_or_else(|| panic!("feed ended; got {kinds:?}"));
         kinds.push(frame.event.unwrap());
     }
     for kind in [
@@ -449,7 +461,7 @@ async fn permit_view_shows_coverage(_pool: PgPoolOptions, opts: PgConnectOptions
     let e1 = get(&w, &server, "alice", &format!("{SITE}/permits/E1")).await;
     assert_eq!(
         e1["systems"],
-        json!([{"system": "lv-board", "need": "isolated", "covered_by": null, "joined": []}]),
+        json!([{"system": "lv-board", "need": "isolated", "covered_by": null, "joined": [], "satisfied": false}]),
         "{e1}"
     );
     assert_eq!(e1["can_join"], json!([]));
@@ -490,6 +502,8 @@ async fn permit_view_shows_coverage(_pool: PgPoolOptions, opts: PgConnectOptions
     let e1 = get(&w, &server, "alice", &format!("{SITE}/permits/E1")).await;
     assert_eq!(e1["systems"][0]["covered_by"], "C1", "{e1}");
     assert_eq!(e1["systems"][0]["joined"], json!([]));
+    // Covered but not joined: the gate is not met yet.
+    assert_eq!(e1["systems"][0]["satisfied"], false);
     assert_eq!(e1["can_join"], json!(["C1"]));
     let bobs = get(&w, &server, "bob", &format!("{SITE}/permits/E1")).await;
     assert_eq!(bobs["can_join"], json!([]), "{bobs}");
@@ -505,7 +519,7 @@ async fn permit_view_shows_coverage(_pool: PgPoolOptions, opts: PgConnectOptions
     let e1 = get(&w, &server, "alice", &format!("{SITE}/permits/E1")).await;
     assert_eq!(
         e1["systems"],
-        json!([{"system": "lv-board", "need": "isolated", "covered_by": "C1", "joined": ["C1"]}]),
+        json!([{"system": "lv-board", "need": "isolated", "covered_by": "C1", "joined": ["C1"], "satisfied": true}]),
         "{e1}"
     );
     assert_eq!(e1["can_join"], json!([]));
@@ -519,6 +533,21 @@ async fn permit_view_shows_coverage(_pool: PgPoolOptions, opts: PgConnectOptions
     let e1 = get(&w, &server, "alice", &format!("{SITE}/permits/E1")).await;
     assert_eq!(e1["state"], "active", "{e1}");
     assert_eq!(e1["can_leave"], json!([]));
+    assert_eq!(e1["systems"][0]["satisfied"], true);
+    // Reported lost: still joined, no longer satisfied; it may be left now.
+    ok(
+        &w,
+        &server,
+        "bob",
+        &format!("{SITE}/certificates/C1/lost"),
+        json!({"reason": "Breaker 2.4 found closed"}),
+    )
+    .await;
+    let e1 = get(&w, &server, "alice", &format!("{SITE}/permits/E1")).await;
+    assert_eq!(e1["systems"][0]["joined"], json!(["C1"]), "{e1}");
+    assert_eq!(e1["systems"][0]["covered_by"], Value::Null);
+    assert_eq!(e1["systems"][0]["satisfied"], false);
+    assert_eq!(e1["can_leave"], json!(["C1"]));
 
     let catalog = get(&w, &server, "alice", &format!("{SITE}/catalog")).await;
     let isolation_of = |id: &str| {
@@ -578,6 +607,8 @@ async fn locked_out_reason_names_the_system(_pool: PgPoolOptions, opts: PgConnec
     transition(&w, &server, "bob", "T1", "approve").await;
     w.clock.set(at(8, 0));
     transition(&w, &server, "ivan", "T1", "issue").await;
+    let t1 = get(&w, &server, "alice", &format!("{SITE}/permits/T1")).await;
+    assert_eq!(t1["systems"][0]["satisfied"], true, "{t1}");
 
     ok(
         &w,
@@ -605,6 +636,6 @@ async fn locked_out_reason_names_the_system(_pool: PgPoolOptions, opts: PgConnec
     );
     assert_eq!(
         t1["systems"],
-        json!([{"system": "lv-board", "need": "live", "covered_by": null, "joined": []}])
+        json!([{"system": "lv-board", "need": "live", "covered_by": null, "joined": [], "satisfied": false}])
     );
 }

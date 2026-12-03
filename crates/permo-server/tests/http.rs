@@ -740,21 +740,7 @@ impl World {
     /// `c-gas` over it to Verified: gas-line work (`isolation = "required"`)
     /// names `gas-supply` isolated and joins `c-gas` before it is issued.
     async fn verified_gas_isolation(&self) {
-        for (uri, body) in [
-            (
-                "/api/sites/demo/systems",
-                json!({"system": common::gas_supply()}),
-            ),
-            (
-                "/api/sites/demo/certificates",
-                json!({"certificate": "c-gas", "systems": ["gas-supply"]}),
-            ),
-            (
-                "/api/sites/demo/certificates/c-gas/locks",
-                json!({"system": "gas-supply", "point": "v1"}),
-            ),
-            ("/api/sites/demo/certificates/c-gas/verify", json!({})),
-        ] {
+        for (uri, body) in common::gas_isolation_requests() {
             let (status, resp) = self.post_signed("root", uri, &body).await;
             assert_eq!(status, StatusCode::CREATED, "{uri}: {resp}");
             assert_eq!(

@@ -775,6 +775,11 @@ export interface components {
             seq: number;
             work_types: components["schemas"]["WorkTypeView"][];
         };
+        /**
+         * @description The state of an isolation certificate.
+         * @enum {string}
+         */
+        CertificateState: "draft" | "applied" | "verified" | "removed" | "lost";
         /** @description An isolation certificate. */
         CertificateView: {
             id: string;
@@ -784,7 +789,7 @@ export interface components {
             /** @description Every point of its systems, snapshotted when planned. */
             points: components["schemas"]["PointLockView"][];
             /** @description `draft`, `applied`, `verified`, `removed` or `lost`. */
-            state: string;
+            state: components["schemas"]["CertificateState"];
             systems: string[];
             /** Format: date-time */
             verified_at?: string | null;
@@ -914,6 +919,11 @@ export interface components {
         HealthResponse: {
             status: string;
         };
+        /**
+         * @description A permit type's isolation rule.
+         * @enum {string}
+         */
+        IsolationRule: "required" | "none";
         /**
          * @description `GET /api/sites/{site}/isolations`: every system (retired included) and
          *     every isolation certificate (removed included), in id order.
@@ -1052,10 +1062,10 @@ export interface components {
         /** @description One system a permit names, with its isolation status. */
         PermitSystemView: {
             /**
-             * @description For a system needed isolated: a Verified certificate covering it
-             *     (one the permit joined first), else null. Always null for `live`.
-             *     `Issue` and `Resume` need every isolated system covered by a
-             *     Verified certificate the permit joined.
+             * @description For a system needed isolated: a Verified certificate covering it,
+             *     one the permit joined if any, else one it could join; null when
+             *     none (always null for `live`). It may name a certificate the permit
+             *     has not joined: read `satisfied` for the gate.
              */
             covered_by?: string | null;
             /**
@@ -1063,8 +1073,16 @@ export interface components {
              *     state), in id order.
              */
             joined: string[];
-            /** @description `isolated` or `live`. */
-            need: string;
+            need: components["schemas"]["Need"];
+            /**
+             * @description Whether this system is in order for the work. `isolated`: the
+             *     permit joined a Verified certificate covering it and no Lost one
+             *     covering it (the `Issue`/`Resume` gate for this system; the gate
+             *     also refuses while the permit is joined to any Lost certificate).
+             *     `live`: no certificate holds the system (live work on a held
+             *     system is Red).
+             */
+            satisfied: boolean;
             system: string;
         };
         /** @description A permit type of the catalog. */
@@ -1082,7 +1100,7 @@ export interface components {
              * @description `required`: a permit of this type cannot be requested without naming
              *     at least one system it needs isolated; `none`: no such rule.
              */
-            isolation: string;
+            isolation: components["schemas"]["IsolationRule"];
             /** Format: int32 */
             max_duration_hours: number;
             work_type: string;

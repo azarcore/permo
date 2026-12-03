@@ -486,6 +486,24 @@ pub fn gas_supply() -> Value {
     })
 }
 
+/// The signed requests (path, body without signing fields) defining
+/// `gas-supply` and taking certificate `c-gas` over it to Verified on site
+/// `demo`, in order.
+pub fn gas_isolation_requests() -> [(&'static str, Value); 4] {
+    [
+        ("/api/sites/demo/systems", json!({"system": gas_supply()})),
+        (
+            "/api/sites/demo/certificates",
+            json!({"certificate": "c-gas", "systems": ["gas-supply"]}),
+        ),
+        (
+            "/api/sites/demo/certificates/c-gas/locks",
+            json!({"system": "gas-supply", "point": "v1"}),
+        ),
+        ("/api/sites/demo/certificates/c-gas/verify", json!({})),
+    ]
+}
+
 /// The `systems` of a gas-line permit: `gas-supply` isolated.
 pub fn gas_needs() -> Value {
     json!([{"system": "gas-supply", "need": "isolated"}])
@@ -495,20 +513,8 @@ impl World {
     /// `who` (an isolation authority or site admin) defines `gas-supply`
     /// and takes certificate `c-gas` over it to Verified, over HTTP.
     pub async fn verified_gas_isolation(&self, server: &Server, who: &str) {
-        let site = "/api/sites/demo";
-        for (path, body) in [
-            (format!("{site}/systems"), json!({"system": gas_supply()})),
-            (
-                format!("{site}/certificates"),
-                json!({"certificate": "c-gas", "systems": ["gas-supply"]}),
-            ),
-            (
-                format!("{site}/certificates/c-gas/locks"),
-                json!({"system": "gas-supply", "point": "v1"}),
-            ),
-            (format!("{site}/certificates/c-gas/verify"), json!({})),
-        ] {
-            let (status, body) = self.client.post_signed(server, who, &path, &body).await;
+        for (path, body) in gas_isolation_requests() {
+            let (status, body) = self.client.post_signed(server, who, path, &body).await;
             assert_eq!(status, StatusCode::CREATED, "{path}: {body}");
             assert_eq!(
                 body["event"]["outcome"],

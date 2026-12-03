@@ -84,6 +84,27 @@ pub struct PointDefinitionSchema {
     pub method: String,
 }
 
+/// A permit type's isolation rule.
+#[derive(Serialize, ToSchema)]
+#[schema(as = IsolationRule)]
+#[serde(rename_all = "snake_case")]
+pub enum IsolationRuleSchema {
+    Required,
+    None,
+}
+
+/// The state of an isolation certificate.
+#[derive(Serialize, ToSchema)]
+#[schema(as = CertificateState)]
+#[serde(rename_all = "snake_case")]
+pub enum CertificateStateSchema {
+    Draft,
+    Applied,
+    Verified,
+    Removed,
+    Lost,
+}
+
 pub use PackPinSchema as PackPin;
 pub use SystemDefinitionSchema as SystemDefinition;
 pub use SystemNeedSchema as SystemNeed;
@@ -330,7 +351,7 @@ impl Modify for BearerAuth {
         EventView, SpaceVerdict, VerifyView, SegmentView, SegmentModeView, OverrideRequest, OverrideView, PendingHandoverView,
         OverrideReportRow, StatementView, SiteModelView, SpaceView, AreaView, MemberView,
         CatalogView, WorkTypeView, PermitTypeView, ControlDefView, OverrideRulesView,
-        SystemNeedSchema, NeedSchema, SystemDefinitionSchema, PointDefinitionSchema, PermitSystemView,
+        SystemNeedSchema, NeedSchema, IsolationRuleSchema, CertificateStateSchema, SystemDefinitionSchema, PointDefinitionSchema, PermitSystemView,
         IsolationsView, SystemView, PointView, CertificateView, PointLockView, LostView,
         DefineSystemRequest, SignedRequest, PlanIsolationRequest, LockPointRequest, ReportLostRequest,
         JoinIsolationRequest,

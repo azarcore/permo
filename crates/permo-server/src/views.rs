@@ -570,19 +570,25 @@ pub struct PermitView {
 pub struct PermitSystemView {
     #[schema(value_type = String)]
     pub system: SystemId,
-    /// `isolated` or `live`.
-    #[schema(value_type = String)]
+    #[schema(value_type = crate::openapi::NeedSchema)]
     pub need: Need,
-    /// For a system needed isolated: a Verified certificate covering it
-    /// (one the permit joined first), else null. Always null for `live`.
-    /// `Issue` and `Resume` need every isolated system covered by a
-    /// Verified certificate the permit joined.
+    /// For a system needed isolated: a Verified certificate covering it,
+    /// one the permit joined if any, else one it could join; null when
+    /// none (always null for `live`). It may name a certificate the permit
+    /// has not joined: read `satisfied` for the gate.
     #[schema(value_type = Option<String>)]
     pub covered_by: Option<CertificateId>,
     /// The certificates covering the system that the permit joined (any
     /// state), in id order.
     #[schema(value_type = Vec<String>)]
     pub joined: Vec<CertificateId>,
+    /// Whether this system is in order for the work. `isolated`: the
+    /// permit joined a Verified certificate covering it and no Lost one
+    /// covering it (the `Issue`/`Resume` gate for this system; the gate
+    /// also refuses while the permit is joined to any Lost certificate).
+    /// `live`: no certificate holds the system (live work on a held
+    /// system is Red).
+    pub satisfied: bool,
 }
 
 impl PermitSystemView {
@@ -606,11 +612,20 @@ impl PermitSystemView {
                 .or_else(|| covering.iter().find(verified))
                 .map(|c| c.id.clone()),
         };
+        let satisfied = match n.need {
+            Need::Isolated => {
+                let mine = || covering.iter().filter(|c| c.joined.contains(permit));
+                mine().any(|c| c.state == CertificateState::Verified)
+                    && !mine().any(|c| matches!(c.state, CertificateState::Lost { .. }))
+            }
+            Need::Live => !covering.iter().any(|c| c.holds()),
+        };
         PermitSystemView {
             system: n.system.clone(),
             need: n.need,
             covered_by,
             joined,
+            satisfied,
         }
     }
 }
@@ -853,6 +868,7 @@ pub struct PermitTypeView {
     pub approvals: BTreeMap<TransitionName, Vec<String>>,
     /// `required`: a permit of this type cannot be requested without naming
     /// at least one system it needs isolated; `none`: no such rule.
+    #[schema(value_type = crate::openapi::IsolationRuleSchema)]
     pub isolation: &'static str,
 }
 
@@ -1208,6 +1224,7 @@ pub struct CertificateView {
     #[schema(value_type = Vec<String>)]
     pub systems: Vec<SystemId>,
     /// `draft`, `applied`, `verified`, `removed` or `lost`.
+    #[schema(value_type = crate::openapi::CertificateStateSchema)]
     pub state: &'static str,
     /// Every point of its systems, snapshotted when planned.
     pub points: Vec<PointLockView>,

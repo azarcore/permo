@@ -1445,6 +1445,7 @@ impl SiteState {
                     holder.clone(),
                     volume.clone(),
                     window,
+                    Vec::new(),
                 );
                 EventBody::PermitCreated {
                     by: by_name,

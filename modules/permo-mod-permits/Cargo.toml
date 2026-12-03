@@ -14,6 +14,7 @@ permo-spatial = { path = "../../crates/permo-spatial" }
 permo-pack = { path = "../../crates/permo-pack" }
 permo-engine = { path = "../../crates/permo-engine" }
 permo-module = { path = "../../crates/permo-module" }
+permo-mod-isolations = { path = "../permo-mod-isolations" }
 chrono = { workspace = true }
 semver = { workspace = true }
 thiserror = { workspace = true }

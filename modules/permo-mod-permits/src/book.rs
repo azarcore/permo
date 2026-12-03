@@ -5,10 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::TimeDelta;
 use permo_core::{
-    ActorId, ControlKindId, Decision, ModuleId, PermitId, RoleId, TimeWindow, Timestamp, Verdict,
+    ActorId, ControlKindId, Decision, ModuleId, Need, PermitId, RoleId, SystemNeed, TimeWindow,
+    Timestamp, Verdict,
 };
 use permo_engine::{Activity, CheckRequest, Engine, RecheckOutcome, Site};
-use permo_pack::{ControlDef, OverrideRules, PackSet, TransitionName};
+use permo_mod_isolations::IsolationGateError;
+use permo_pack::{ControlDef, IsolationRule, OverrideRules, PackSet, TransitionName};
 use permo_spatial::Shape;
 
 use crate::model::{
@@ -26,6 +28,10 @@ const MAX_REASON_CHARS: usize = 500;
 #[derive(Clone, Debug, Default)]
 pub struct PermitBook {
     permits: BTreeMap<PermitId, Permit>,
+    /// Whether `Request` enforces `isolation = "required"`
+    /// (`IsolationRequired`). Off by default until the recorded commands can
+    /// name systems (isolations Task 4): see [`PermitBook::enforce_isolation_required`].
+    isolation_required: bool,
 }
 
 /// Is `t` allowed from `state` (spec §9 diagram; handover keeps the state)?
@@ -190,8 +196,19 @@ fn permit_activity(site: &Site, permit: &Permit) -> Result<Activity, PermitError
         sensitive_to: wt.sensitive_to.clone(),
         source: ModuleId::new(crate::MODULE_ID),
         gated: true,
-        live_systems: Vec::new(),
+        live_systems: permit.systems_needing(Need::Live),
     })
+}
+
+/// Whether the permit's own pack version (`permit.pack`) marks its type
+/// `isolation = "required"` (isolations design §5.3). A permit created under
+/// another version of the pack than the active one (in flight when the
+/// active version was activated) carries on as it was: only the active
+/// version's definitions are known, so it is not required.
+fn isolation_required(packs: &PackSet, permit: &Permit) -> bool {
+    packs
+        .permit_type(&permit.permit_type)
+        .is_some_and(|(r, pt)| r == &permit.pack && pt.isolation == IsolationRule::Required)
 }
 
 /// Replaces the permit's activity with the same activity, open-ended, so it
@@ -252,6 +269,14 @@ fn unconfirmed_kinds(permit: &Permit, now: Timestamp) -> Vec<ControlKindId> {
 impl PermitBook {
     pub fn new() -> PermitBook {
         PermitBook::default()
+    }
+
+    /// Turns the `IsolationRequired` check of `Request` on or off (isolations
+    /// design §5.3). INTERIM: off by default because `CreatePermit` cannot
+    /// name systems yet, so every recorded electrical or gas permit under
+    /// pack 0.3.0 would be refused; it must be on by default once it can.
+    pub fn enforce_isolation_required(&mut self, on: bool) {
+        self.isolation_required = on;
     }
 
     pub fn get(&self, id: &PermitId) -> Option<&Permit> {
@@ -343,7 +368,10 @@ impl PermitBook {
     /// Creates a `Draft` permit. The window must end after it starts
     /// (`InvalidWindow`), be closed and no longer than
     /// the permit type's `max_duration_hours`. A duplicate id is reported as
-    /// the duplicate activity it would become.
+    /// the duplicate activity it would become. `systems` are the systems the
+    /// work needs isolated or live; the caller checks that they exist and
+    /// are not retired.
+    #[allow(clippy::too_many_arguments)]
     pub fn create(
         &mut self,
         site: &Site,
@@ -352,6 +380,7 @@ impl PermitBook {
         holder: ActorId,
         volume: Shape,
         window: TimeWindow,
+        systems: Vec<SystemNeed>,
     ) -> Result<(), PermitError> {
         let (pack, pt) = site
             .packs()
@@ -384,16 +413,22 @@ impl PermitBook {
             controls: Vec::new(),
             signatures: Vec::new(),
             last_decision: None,
+            systems,
         };
         self.permits.insert(id, permit);
         Ok(())
     }
 
     /// Applies `t` to permit `id`. Order: role check, transition validity,
-    /// engine gate (Approve/Issue/Resume), control confirmation, effects.
+    /// engine gate (Approve/Issue/Resume), control confirmation, isolation
+    /// gate (Issue/Resume: `iso_gate`, computed by the caller from the
+    /// isolation book), effects. `Request` is refused (`IsolationRequired`)
+    /// when the permit's own pack requires isolation for its type and no
+    /// system is named with need Isolated.
     /// `Resume` of a permit never approved is an `InvalidTransition`; such a
     /// `Suspended` permit accepts `Approve`, which keeps it `Suspended`
     /// (ruling S18).
+    #[allow(clippy::too_many_arguments)]
     pub fn transition(
         &mut self,
         site: &mut Site,
@@ -402,6 +437,7 @@ impl PermitBook {
         id: &PermitId,
         t: Transition,
         now: Timestamp,
+        iso_gate: Result<(), IsolationGateError>,
     ) -> Result<PermitState, PermitError> {
         let permit = self.permits.get_mut(id).ok_or(PermitError::UnknownPermit)?;
         let name = t.name();
@@ -413,7 +449,15 @@ impl PermitBook {
 
         let mut decision = None;
         let next = match t {
-            Transition::Request => PermitState::Requested,
+            Transition::Request => {
+                if self.isolation_required
+                    && isolation_required(site.packs(), permit)
+                    && permit.systems_needing(Need::Isolated).is_empty()
+                {
+                    return Err(PermitError::IsolationRequired);
+                }
+                PermitState::Requested
+            }
             Transition::Reject => {
                 site.remove_activity(&permit.activity_id());
                 PermitState::Rejected
@@ -497,6 +541,7 @@ impl PermitBook {
                 if !missing.is_empty() {
                     return Err(PermitError::ControlsNotConfirmed(missing));
                 }
+                iso_gate?;
                 decision = Some(d);
                 PermitState::Active
             }
@@ -533,8 +578,11 @@ impl PermitBook {
     /// confirmed but are still attached. Order: role `override-authority`
     /// (`Forbidden`), state and window (`InvalidOverride`), reason
     /// (1..=500 characters, not blank), category (one of `rules`), duration
-    /// (1..=`max_override_minutes`). The permit's activity is (re-)added to
-    /// the site if missing. Nothing changes on error.
+    /// (1..=`max_override_minutes`). An override never skips isolation
+    /// (owner decision 2026-12-02): after role, state and window, `iso_gate`
+    /// (computed by the caller from the isolation book) must pass. The
+    /// permit's activity is (re-)added to the site if missing. Nothing
+    /// changes on error.
     #[allow(clippy::too_many_arguments)]
     pub fn override_permit(
         &mut self,
@@ -547,9 +595,11 @@ impl PermitBook {
         duration_minutes: u32,
         rules: &OverrideRules,
         now: Timestamp,
+        iso_gate: Result<(), IsolationGateError>,
     ) -> Result<PermitState, PermitError> {
         let permit = self.permits.get_mut(id).ok_or(PermitError::UnknownPermit)?;
         let from = override_admissible(permit, actor, now)?;
+        iso_gate?;
         let invalid = |m: String| Err(PermitError::InvalidOverride(m));
         if reason.trim().is_empty() || reason.chars().count() > MAX_REASON_CHARS {
             return invalid(format!(
@@ -727,6 +777,27 @@ impl PermitBook {
         }
     }
 
+    /// Suspends permit `id` by the system with `reason` if it is Active or
+    /// ActiveOverridden (an isolation it relies on was reported lost,
+    /// isolations design §5.2); returns whether it was suspended. Any other
+    /// state, or an unknown permit, is left unchanged.
+    pub fn suspend_by_system(&mut self, id: &PermitId, reason: &str) -> bool {
+        let Some(permit) = self.permits.get_mut(id) else {
+            return false;
+        };
+        if !matches!(
+            permit.state,
+            PermitState::Active | PermitState::ActiveOverridden { .. }
+        ) {
+            return false;
+        }
+        permit.state = PermitState::Suspended {
+            by_system: true,
+            reason: reason.to_string(),
+        };
+        true
+    }
+
     /// The current override (permit id and override) whose permit's
     /// activity one of `decision`'s reasons relates to.
     fn current_override_related_to(&self, decision: &Decision) -> Option<(PermitId, Override)> {
@@ -831,6 +902,6 @@ fn check_request(permit: &Permit) -> CheckRequest {
         volume: permit.volume.clone(),
         window: permit.window,
         exclude: Some(permit.activity_id()),
-        live_systems: Vec::new(),
+        live_systems: permit.systems_needing(Need::Live),
     }
 }

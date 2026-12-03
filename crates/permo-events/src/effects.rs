@@ -535,6 +535,8 @@ impl PermitRecord {
                 .collect(),
             overrides: self.overrides.iter().map(Override::from).collect(),
             last_decision: self.decision.as_ref().map(decision_of).transpose()?,
+            // Persisted from engine 0.4.0 (isolations Task 4).
+            systems: Vec::new(),
         })
     }
 }

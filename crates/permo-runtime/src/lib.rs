@@ -11,20 +11,24 @@
 //! Site runtime: composes the site, engine, building model and permit book
 //! into one single-writer object; every change triggers re-checks (spec §15.4).
 
+use std::collections::BTreeSet;
+
 use permo_core::{
-    ActivityId, ActorId, ControlKindId, Decision, ModuleId, PermitId, TimeWindow, Timestamp,
-    WorkTypeId,
+    ActivityId, ActorId, CertificateId, ControlKindId, Decision, ModuleId, Need, PermitId, PointId,
+    RoleId, SystemId, SystemNeed, TimeWindow, Timestamp, WorkTypeId,
 };
 use permo_engine::{CheckRequest, Engine, EngineError, RecheckOutcome, Site, SiteError};
 use permo_mod_conflicts::ConflictsModule;
-use permo_mod_isolations::IsolationsModule;
+use permo_mod_isolations::{
+    CertificateState, IsolationBook, IsolationError, IsolationsModule, System,
+};
 use permo_mod_permits::{
     ActorContext, Override, PermitBook, PermitError, PermitState, PermitsModule, Transition,
     permit_activity_id,
 };
 use permo_mod_zones::{SiteModel, ZonesModule, closure_activity};
 use permo_module::{Module, ModuleRegistry, RegistryError};
-use permo_pack::{PackSet, TransitionName};
+use permo_pack::{ISOLATION_AUTHORITY, PackSet, TransitionName};
 use permo_spatial::{Aabb, GeometryError, Shape};
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -41,6 +45,38 @@ pub enum RuntimeError {
     Geometry(#[from] GeometryError),
     #[error("unknown area closure {0}")]
     UnknownArea(ActivityId),
+    #[error(transparent)]
+    Isolation(#[from] IsolationError),
+    /// Joining an isolation certificate from a finished permit (Closed,
+    /// Cancelled, Rejected or Expired).
+    #[error("permit {permit} is {state}: it cannot join an isolation certificate")]
+    JoinNotAllowed {
+        permit: PermitId,
+        state: &'static str,
+    },
+}
+
+/// Reserved core role, allowed every isolation command (as in
+/// `permo-events`).
+const SITE_ADMIN: &str = "site-admin";
+/// Pack role that may leave an isolation certificate for a permit.
+const AREA_AUTHORITY: &str = "area-authority";
+
+/// `Forbidden` unless `actor` holds one of `roles`.
+fn require_role(actor: &ActorContext, roles: &[&str]) -> Result<(), RuntimeError> {
+    if roles.iter().any(|r| actor.roles.contains(&RoleId::new(*r))) {
+        return Ok(());
+    }
+    Err(PermitError::Forbidden {
+        needed: roles.iter().map(|r| RoleId::new(*r)).collect(),
+    }
+    .into())
+}
+
+/// Role check of the isolation-authority commands (define, retire, plan,
+/// lock, verify, remove).
+fn require_isolation_authority(actor: &ActorContext) -> Result<(), RuntimeError> {
+    require_role(actor, &[ISOLATION_AUTHORITY, SITE_ADMIN])
 }
 
 /// One site's state. All mutating methods take `&mut self` (single writer).
@@ -50,6 +86,8 @@ pub struct SiteRuntime {
     pub engine: Engine,
     pub model: SiteModel,
     pub permits: PermitBook,
+    /// Systems and isolation certificates (isolations design §5.1, §5.2).
+    pub isolations: IsolationBook,
     /// Every re-check performed, in order, until drained.
     recheck_log: Vec<RecheckOutcome>,
 }
@@ -76,6 +114,7 @@ impl SiteRuntime {
             engine,
             model,
             permits: PermitBook::new(),
+            isolations: IsolationBook::new(),
             recheck_log: Vec::new(),
         })
     }
@@ -203,6 +242,9 @@ impl SiteRuntime {
         Ok(self.recheck_over(&bounds, now))
     }
 
+    /// Creates a Draft permit (see [`PermitBook::create`]). Every system in
+    /// `systems` must be defined (`UnknownSystem`), not retired
+    /// (`SystemRetired`) and named once (`DuplicateSystem`).
     pub fn permit_create(
         &mut self,
         id: PermitId,
@@ -210,10 +252,36 @@ impl SiteRuntime {
         holder: ActorId,
         volume: Shape,
         window: TimeWindow,
+        systems: Vec<SystemNeed>,
     ) -> Result<(), RuntimeError> {
+        let mut seen = BTreeSet::new();
+        for n in &systems {
+            let system = self
+                .isolations
+                .system(&n.system)
+                .ok_or_else(|| IsolationError::UnknownSystem(n.system.clone()))?;
+            if system.retired {
+                return Err(IsolationError::SystemRetired(n.system.clone()).into());
+            }
+            if !seen.insert(&n.system) {
+                return Err(IsolationError::DuplicateSystem(n.system.clone()).into());
+            }
+        }
         Ok(self
             .permits
-            .create(&self.site, id, permit_type, holder, volume, window)?)
+            .create(&self.site, id, permit_type, holder, volume, window, systems)?)
+    }
+
+    /// The isolation gate of permit `id` (isolations design §5.3); passes for
+    /// an unknown permit (the permit book reports it).
+    fn isolation_gate(
+        &self,
+        id: &PermitId,
+    ) -> Result<(), permo_mod_isolations::IsolationGateError> {
+        match self.permits.get(id) {
+            Some(p) => self.isolations.gate(id, &p.systems),
+            None => Ok(()),
+        }
     }
 
     pub fn permit_transition(
@@ -225,9 +293,18 @@ impl SiteRuntime {
     ) -> Result<PermitState, RuntimeError> {
         let activity = permit_activity_id(id);
         let before = self.site.activity(&activity).cloned();
-        let state = self
-            .permits
-            .transition(&mut self.site, &self.engine, actor, id, t, now)?;
+        let gate = self.isolation_gate(id);
+        let state =
+            self.permits
+                .transition(&mut self.site, &self.engine, actor, id, t, now, gate)?;
+        // A permit reaching Closed, Cancelled or Rejected leaves its
+        // certificates in the same command; Expired does not (design §5.2).
+        if matches!(
+            state,
+            PermitState::Closed | PermitState::Cancelled | PermitState::Rejected
+        ) {
+            self.isolations.leave_all(id);
+        }
         // Any transition that adds, removes or replaces the permit's activity
         // re-checks the neighbours over the old and new reach (spec §15.4).
         let after = self.site.activity(&activity);
@@ -306,6 +383,7 @@ impl SiteRuntime {
         let rules = self.site.packs().override_rules().ok_or_else(|| {
             PermitError::InvalidOverride("the active packs define no override rules".into())
         })?;
+        let gate = self.isolation_gate(id);
         let state = self.permits.override_permit(
             &mut self.site,
             &self.engine,
@@ -316,6 +394,7 @@ impl SiteRuntime {
             duration_minutes,
             &rules,
             now,
+            gate,
         )?;
         let bounds = self
             .site
@@ -339,6 +418,193 @@ impl SiteRuntime {
         let expired = self.permits.tick(&mut self.site, &self.engine, now)?;
         self.recheck_everything(now);
         Ok(expired)
+    }
+
+    /// Systems and isolation certificates.
+    pub fn isolations(&self) -> &IsolationBook {
+        &self.isolations
+    }
+
+    /// After an isolation command: if the held systems changed, hands them
+    /// to the site and re-checks every gated activity (a certificate starting
+    /// or stopping to hold may turn live-need permits Red or clear them,
+    /// design §5.4). Returns the re-check outcomes (empty if nothing changed).
+    fn sync_held(&mut self, now: Timestamp) -> Vec<RecheckOutcome> {
+        let held = self.isolations.held();
+        if &held == self.site.held_systems() {
+            return Vec::new();
+        }
+        self.site.set_held_systems(held);
+        self.recheck_everything(now)
+    }
+
+    /// Creates or replaces a system (isolation authority or site admin).
+    pub fn define_system(
+        &mut self,
+        actor: &ActorContext,
+        system: System,
+    ) -> Result<(), RuntimeError> {
+        require_isolation_authority(actor)?;
+        Ok(self.isolations.define_system(system, &self.model)?)
+    }
+
+    /// Retires a system (isolation authority or site admin).
+    pub fn retire_system(
+        &mut self,
+        actor: &ActorContext,
+        id: &SystemId,
+    ) -> Result<(), RuntimeError> {
+        require_isolation_authority(actor)?;
+        Ok(self.isolations.retire_system(id)?)
+    }
+
+    /// Plans a Draft certificate (isolation authority or site admin).
+    pub fn plan_isolation(
+        &mut self,
+        actor: &ActorContext,
+        id: CertificateId,
+        systems: Vec<SystemId>,
+    ) -> Result<(), RuntimeError> {
+        require_isolation_authority(actor)?;
+        Ok(self.isolations.plan(id, systems)?)
+    }
+
+    /// Records one signed lock (isolation authority or site admin). The
+    /// first lock makes the certificate hold its systems: every gated
+    /// activity is re-checked; the outcomes are returned.
+    pub fn lock_point(
+        &mut self,
+        actor: &ActorContext,
+        certificate: &CertificateId,
+        system: &SystemId,
+        point: &PointId,
+        now: Timestamp,
+    ) -> Result<Vec<RecheckOutcome>, RuntimeError> {
+        require_isolation_authority(actor)?;
+        self.isolations
+            .lock_point(certificate, system, point, &actor.id, now)?;
+        Ok(self.sync_held(now))
+    }
+
+    /// Records the zero-energy test: Applied → Verified (isolation authority
+    /// or site admin).
+    pub fn verify_isolation(
+        &mut self,
+        actor: &ActorContext,
+        certificate: &CertificateId,
+        now: Timestamp,
+    ) -> Result<(), RuntimeError> {
+        require_isolation_authority(actor)?;
+        Ok(self.isolations.verify(certificate, &actor.id, now)?)
+    }
+
+    /// Joins permit `permit` to a Verified certificate covering a system it
+    /// needs isolated (group lockout). Only the permit holder may join, and
+    /// not once the permit is Closed, Cancelled, Rejected or Expired
+    /// (`JoinNotAllowed`).
+    pub fn join_isolation(
+        &mut self,
+        actor: &ActorContext,
+        certificate: &CertificateId,
+        permit: &PermitId,
+    ) -> Result<(), RuntimeError> {
+        let p = self.permits.get(permit).ok_or(PermitError::UnknownPermit)?;
+        if p.holder != actor.id {
+            return Err(PermitError::Forbidden {
+                needed: BTreeSet::new(),
+            }
+            .into());
+        }
+        if matches!(
+            p.state,
+            PermitState::Closed
+                | PermitState::Cancelled
+                | PermitState::Rejected
+                | PermitState::Expired
+        ) {
+            return Err(RuntimeError::JoinNotAllowed {
+                permit: permit.clone(),
+                state: p.state.name(),
+            });
+        }
+        let isolated = p.systems_needing(Need::Isolated);
+        Ok(self.isolations.join(certificate, permit, &isolated)?)
+    }
+
+    /// Leaves a certificate, by the permit holder or an area authority.
+    /// Allowed while the permit is Draft, Requested, Approved or
+    /// AwaitingClose, and from a Lost certificate in any state; otherwise
+    /// `LeaveNotAllowed` (design §5.2).
+    pub fn leave_isolation(
+        &mut self,
+        actor: &ActorContext,
+        certificate: &CertificateId,
+        permit: &PermitId,
+    ) -> Result<(), RuntimeError> {
+        let p = self.permits.get(permit).ok_or(PermitError::UnknownPermit)?;
+        if p.holder != actor.id {
+            require_role(actor, &[AREA_AUTHORITY])?;
+        }
+        let cert = self
+            .isolations
+            .certificate(certificate)
+            .ok_or_else(|| IsolationError::UnknownCertificate(certificate.clone()))?;
+        let lost = matches!(cert.state, CertificateState::Lost { .. });
+        let state_allows = matches!(
+            p.state,
+            PermitState::Draft
+                | PermitState::Requested
+                | PermitState::Approved { .. }
+                | PermitState::AwaitingClose
+        );
+        if !lost && !state_allows {
+            return Err(PermitError::LeaveNotAllowed.into());
+        }
+        Ok(self.isolations.leave(certificate, permit)?)
+    }
+
+    /// Removes a certificate (isolation authority or site admin); refused
+    /// while any permit is joined. Its systems may stop being held: every
+    /// gated activity is re-checked; the outcomes are returned.
+    pub fn remove_isolation(
+        &mut self,
+        actor: &ActorContext,
+        certificate: &CertificateId,
+        now: Timestamp,
+    ) -> Result<Vec<RecheckOutcome>, RuntimeError> {
+        require_isolation_authority(actor)?;
+        self.isolations.remove(certificate)?;
+        Ok(self.sync_held(now))
+    }
+
+    /// Reports a certificate lost, by any actor holding a role at the site.
+    /// Never refused otherwise, except for an unknown certificate or one that
+    /// holds nothing. Every joined Active or ActiveOverridden permit is
+    /// suspended by the system ("Isolation {id} reported lost: {reason}");
+    /// the joins stay. Returns the permits suspended, in id order.
+    pub fn report_isolation_lost(
+        &mut self,
+        actor: &ActorContext,
+        certificate: &CertificateId,
+        reason: String,
+        now: Timestamp,
+    ) -> Result<Vec<PermitId>, RuntimeError> {
+        if actor.roles.is_empty() {
+            return Err(PermitError::Forbidden {
+                needed: BTreeSet::new(),
+            }
+            .into());
+        }
+        let joined = self
+            .isolations
+            .report_lost(certificate, reason.clone(), &actor.id, now)?;
+        let why = format!("Isolation {certificate} reported lost: {reason}");
+        let suspended = joined
+            .into_iter()
+            .filter(|p| self.permits.suspend_by_system(p, &why))
+            .collect();
+        self.sync_held(now);
+        Ok(suspended)
     }
 }
 
@@ -490,6 +756,7 @@ mod tests {
             ActorId::new("alice"),
             near_plant_room(),
             win(8, 12),
+            vec![],
         )
         .unwrap();
         rt.permit_transition(&alice, &pid("hot"), Transition::Request, at(7, 0))
@@ -535,6 +802,7 @@ mod tests {
             ActorId::new("alice"),
             plant,
             win(8, 12),
+            vec![],
         )
         .unwrap();
         rt.permit_transition(
@@ -677,6 +945,7 @@ mod tests {
             ActorId::new("alice"),
             far_box(21.0),
             win(8, 12),
+            vec![],
         )
         .unwrap();
         rt.permit_transition(
@@ -720,6 +989,7 @@ mod tests {
             ActorId::new("alice"),
             plant,
             win(14, 18),
+            vec![],
         )
         .unwrap();
         rt.permit_create(
@@ -728,6 +998,7 @@ mod tests {
             ActorId::new("alice"),
             near_plant_room(),
             win(8, 12),
+            vec![],
         )
         .unwrap();
         for id in ["gas", "hot"] {
@@ -774,6 +1045,7 @@ mod tests {
             ActorId::new("alice"),
             room.clone(),
             win(8, 10),
+            vec![],
         )
         .unwrap();
         rt.permit_create(
@@ -782,6 +1054,7 @@ mod tests {
             ActorId::new("alice"),
             room,
             win(10, 12),
+            vec![],
         )
         .unwrap();
         for id in ["hot", "gas"] {
@@ -818,6 +1091,7 @@ mod tests {
             ActorId::new("alice"),
             office(&rt),
             win(8, 10),
+            vec![],
         )
         .unwrap();
         rt.permit_transition(&alice, &pid("gas"), Transition::Request, at(7, 0))
@@ -857,6 +1131,7 @@ mod tests {
             ActorId::new("alice"),
             room.clone(),
             win(8, 12),
+            vec![],
         )
         .unwrap();
         rt.permit_create(
@@ -865,6 +1140,7 @@ mod tests {
             ActorId::new("alice"),
             room,
             win(8, 12),
+            vec![],
         )
         .unwrap();
         for id in ["hot", "gm"] {
@@ -992,6 +1268,7 @@ mod tests {
                 ActorId::new("alice"),
                 room.clone(),
                 win(8, 12),
+                vec![],
             )
             .unwrap();
         }
@@ -1075,6 +1352,7 @@ mod tests {
             ActorId::new("alice"),
             plant,
             win(8, 10),
+            vec![],
         )
         .unwrap();
         rt.permit_create(
@@ -1083,6 +1361,7 @@ mod tests {
             ActorId::new("alice"),
             near_plant_room(),
             win(10, 12),
+            vec![],
         )
         .unwrap();
         for id in ["gas", "hot"] {
@@ -1191,6 +1470,7 @@ mod tests {
             ActorId::new("alice"),
             plant.clone(),
             win(8, 12),
+            vec![],
         )
         .unwrap();
         rt.permit_transition(

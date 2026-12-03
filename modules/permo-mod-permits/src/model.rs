@@ -3,10 +3,11 @@
 use std::collections::BTreeSet;
 
 use permo_core::{
-    ActivityId, ActorId, Control, ControlKindId, Decision, PackRef, PermitId, RoleId, TimeWindow,
-    Timestamp, WorkTypeId,
+    ActivityId, ActorId, CertificateId, Control, ControlKindId, Decision, Need, PackRef, PermitId,
+    RoleId, SystemId, SystemNeed, TimeWindow, Timestamp, WorkTypeId,
 };
 use permo_engine::SiteError;
+use permo_mod_isolations::IsolationGateError;
 use permo_pack::TransitionName;
 use permo_spatial::Shape;
 
@@ -182,12 +183,24 @@ pub struct Permit {
     /// Every override of this permit, current and expired, in order.
     pub overrides: Vec<Override>,
     pub last_decision: Option<Decision>,
+    /// The systems the work needs isolated or live (isolations design §5.3),
+    /// as named at creation; empty for permits naming none.
+    pub systems: Vec<SystemNeed>,
 }
 
 impl Permit {
     /// The id of the permit's activity in the site: `permit:<id>`.
     pub fn activity_id(&self) -> ActivityId {
         permit_activity_id(&self.id)
+    }
+
+    /// The systems the work needs with `need`, in the order named.
+    pub fn systems_needing(&self, need: Need) -> Vec<SystemId> {
+        self.systems
+            .iter()
+            .filter(|s| s.need == need)
+            .map(|s| s.system.clone())
+            .collect()
     }
 }
 
@@ -225,6 +238,33 @@ pub enum PermitError {
     InvalidWindow,
     #[error("invalid override: {0}")]
     InvalidOverride(String),
+    /// `Issue`, `Resume` or override: an Isolated system is not covered by a
+    /// Verified certificate the permit joined (isolations design §5.3).
+    #[error("isolation not verified for systems {systems:?}")]
+    IsolationNotVerified { systems: Vec<SystemId> },
+    /// `Issue`, `Resume` or override while joined to a Lost certificate.
+    #[error("joined to lost isolation certificates {certificates:?}")]
+    JoinedToLostIsolation { certificates: Vec<CertificateId> },
+    /// `Request` of a permit whose type requires isolation and that names no
+    /// system with need Isolated.
+    #[error("the permit type requires at least one system to be isolated")]
+    IsolationRequired,
+    /// Leaving an isolation certificate in a state that does not allow it.
+    #[error("the permit cannot leave the isolation certificate in its current state")]
+    LeaveNotAllowed,
     #[error(transparent)]
     Site(SiteError),
+}
+
+impl From<IsolationGateError> for PermitError {
+    fn from(e: IsolationGateError) -> PermitError {
+        match e {
+            IsolationGateError::IsolationNotVerified { systems } => {
+                PermitError::IsolationNotVerified { systems }
+            }
+            IsolationGateError::JoinedToLostIsolation { certificates } => {
+                PermitError::JoinedToLostIsolation { certificates }
+            }
+        }
+    }
 }

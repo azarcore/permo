@@ -340,7 +340,7 @@ impl Executor for Memory {
                 volume,
                 window,
             } => done(
-                rt.permit_create(permit, &permit_type, holder, volume, window),
+                rt.permit_create(permit, &permit_type, holder, volume, window, Vec::new()),
                 |()| None,
             ),
             Op::Transition {

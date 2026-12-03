@@ -137,6 +137,7 @@ fn create(w: &mut World, id: &str, ty: &str, volume: Shape, window: TimeWindow) 
             ActorId::new("alice"),
             volume,
             window,
+            Vec::new(),
         )
         .unwrap();
 }
@@ -149,7 +150,7 @@ fn go(
     now: Timestamp,
 ) -> Result<PermitState, PermitError> {
     w.book
-        .transition(&mut w.site, &w.engine, who, &pid(id), t, now)
+        .transition(&mut w.site, &w.engine, who, &pid(id), t, now, Ok(()))
         .map(|s| {
             assert_eq!(w.book.get(&pid(id)).unwrap().state, s);
             s
@@ -350,6 +351,7 @@ fn unknown_permit_and_type() {
             ActorId::new("alice"),
             office,
             win(8, 12),
+            Vec::new(),
         )
         .unwrap_err();
     assert_eq!(err, PermitError::UnknownPermitType);
@@ -681,6 +683,7 @@ fn inverted_or_empty_window_rejected() {
                 ActorId::new("alice"),
                 office.clone(),
                 bad,
+                Vec::new(),
             )
             .unwrap_err();
         assert_eq!(err, PermitError::InvalidWindow);
@@ -701,6 +704,7 @@ fn window_longer_than_max_rejected() {
             ActorId::new("alice"),
             office.clone(),
             TimeWindow::new(at(6, 0), Some(at(18, 1))).unwrap(),
+            Vec::new(),
         )
         .unwrap_err();
     assert_eq!(err, PermitError::WindowTooLong);
@@ -713,6 +717,7 @@ fn window_longer_than_max_rejected() {
             ActorId::new("alice"),
             office.clone(),
             TimeWindow::new(at(6, 0), None).unwrap(),
+            Vec::new(),
         )
         .unwrap_err();
     assert_eq!(err, PermitError::WindowTooLong);
@@ -726,6 +731,7 @@ fn window_longer_than_max_rejected() {
             ActorId::new("alice"),
             office,
             win(6, 18),
+            Vec::new(),
         )
         .unwrap();
 }
@@ -1134,6 +1140,7 @@ fn override_hot(
         minutes,
         &rules,
         now,
+        Ok(()),
     )
 }
 
@@ -1179,6 +1186,7 @@ fn override_limits_enforced() {
             30,
             &rules,
             at(9, 0),
+            Ok(()),
         )
         .unwrap_err();
     assert!(invalid(&err), "{err:?}");
@@ -1257,6 +1265,7 @@ fn override_of(w: &mut World, id: &str, minutes: u32, now: Timestamp) -> PermitS
             minutes,
             &rules,
             now,
+            Ok(()),
         )
         .unwrap()
 }
@@ -1380,6 +1389,7 @@ fn green_permit_cannot_be_overridden() {
                 30,
                 &rules,
                 at(9, 0),
+                Ok(()),
             )
             .unwrap_err();
         assert_eq!(
@@ -1491,6 +1501,7 @@ fn override_refused_outside_its_states_and_window() {
             minutes,
             &rules,
             now,
+            Ok(()),
         )
     };
 
@@ -1573,6 +1584,7 @@ fn override_from_requested_inserts_activity() {
             60,
             &rules,
             at(9, 0),
+            Ok(()),
         )
         .unwrap();
     assert!(matches!(s, PermitState::ActiveOverridden { .. }), "{s:?}");
@@ -1878,7 +1890,7 @@ fn allowed_transitions_match_transition_checks() {
                     let tn = t.name();
                     let mut site = w.site.clone();
                     let mut book = w.book.clone();
-                    let res = book.transition(&mut site, &w.engine, &who, &pid(id), t, now);
+                    let res = book.transition(&mut site, &w.engine, &who, &pid(id), t, now, Ok(()));
                     let refused = matches!(
                         res,
                         Err(PermitError::Forbidden { .. } | PermitError::InvalidTransition { .. })

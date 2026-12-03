@@ -8,6 +8,7 @@ use permo_core::{
     Timestamp, Verdict,
 };
 use permo_engine::RecheckOutcome;
+use permo_mod_isolations::IsolationError;
 use permo_mod_permits::{PermitError, PermitState, Transition};
 use permo_runtime::RuntimeError;
 use serde::{Deserialize, Serialize};
@@ -320,6 +321,10 @@ pub fn error_name(e: &RuntimeError) -> &'static str {
             PermitError::WindowTooLong => "WindowTooLong",
             PermitError::InvalidWindow => "InvalidWindow",
             PermitError::InvalidOverride(_) => "InvalidOverride",
+            PermitError::IsolationNotVerified { .. } => "IsolationNotVerified",
+            PermitError::JoinedToLostIsolation { .. } => "JoinedToLostIsolation",
+            PermitError::IsolationRequired => "IsolationRequired",
+            PermitError::LeaveNotAllowed => "LeaveNotAllowed",
             PermitError::Site(_) => "Site",
         },
         RuntimeError::Site(_) => "Site",
@@ -327,5 +332,23 @@ pub fn error_name(e: &RuntimeError) -> &'static str {
         RuntimeError::Engine(_) => "Engine",
         RuntimeError::Geometry(_) => "Geometry",
         RuntimeError::UnknownArea(_) => "UnknownArea",
+        RuntimeError::JoinNotAllowed { .. } => "JoinNotAllowed",
+        RuntimeError::Isolation(i) => match i {
+            IsolationError::InvalidId(_) => "InvalidId",
+            IsolationError::InvalidSystem { .. } => "InvalidSystem",
+            IsolationError::UnknownSpace { .. } => "UnknownSpace",
+            IsolationError::UnknownSystem(_) => "UnknownSystem",
+            IsolationError::SystemRetired(_) => "SystemRetired",
+            IsolationError::SystemHeld(_) => "SystemHeld",
+            IsolationError::DuplicateSystem(_) => "DuplicateSystem",
+            IsolationError::UnknownCertificate(_) => "UnknownCertificate",
+            IsolationError::DuplicateCertificate(_) => "DuplicateCertificate",
+            IsolationError::NoSystems(_) => "NoSystems",
+            IsolationError::UnknownPoint { .. } => "UnknownPoint",
+            IsolationError::CertificateState { .. } => "CertificateState",
+            IsolationError::PermitsJoined { .. } => "PermitsJoined",
+            IsolationError::NotCovered { .. } => "NotCovered",
+            IsolationError::NotJoined { .. } => "NotJoined",
+        },
     }
 }

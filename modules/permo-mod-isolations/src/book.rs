@@ -367,6 +367,16 @@ impl IsolationBook {
         Ok(())
     }
 
+    /// System `id` (retired included).
+    pub fn system(&self, id: &SystemId) -> Option<&System> {
+        self.systems.get(id)
+    }
+
+    /// Certificate `id` (Removed included).
+    pub fn certificate(&self, id: &CertificateId) -> Option<&Certificate> {
+        self.certificates.get(id)
+    }
+
     /// All systems (retired included), in id order.
     pub fn systems(&self) -> impl Iterator<Item = &System> {
         self.systems.values()

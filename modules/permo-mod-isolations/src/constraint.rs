@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use permo_core::{Reason, ReasonCode, Verdict};
+use permo_core::{CertificateId, Reason, ReasonCode, Verdict};
 use permo_engine::{Constraint, ConstraintError, ConstraintResult, EvalContext};
 
 const ID: &str = "isolations.live";
@@ -26,7 +26,6 @@ impl Constraint for LiveNeedConstraint {
             if certificates.is_empty() {
                 continue;
             }
-            let ids: Vec<&str> = certificates.iter().map(|c| c.as_str()).collect();
             verdict = Verdict::Red;
             reasons.push(Reason {
                 code: ReasonCode::SystemLockedOut {
@@ -34,13 +33,21 @@ impl Constraint for LiveNeedConstraint {
                     certificates: certificates.clone(),
                 },
                 source: ID.into(),
-                message: format!(
-                    "System {system} is locked out under certificate {}",
-                    ids.join(", ")
-                ),
+                message: locked_out_message(system.as_str(), certificates),
                 related: vec![],
             });
         }
         Ok(ConstraintResult { verdict, reasons })
     }
+}
+
+/// The message of a `SystemLockedOut` reason: "System {system} is locked
+/// out under certificate {c1, c2}". The engine names the system by its id
+/// (the recorded message); views name it by its display name.
+pub fn locked_out_message(system: &str, certificates: &[CertificateId]) -> String {
+    let ids: Vec<&str> = certificates.iter().map(|c| c.as_str()).collect();
+    format!(
+        "System {system} is locked out under certificate {}",
+        ids.join(", ")
+    )
 }

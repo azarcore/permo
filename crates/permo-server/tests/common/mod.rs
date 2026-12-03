@@ -122,25 +122,7 @@ impl Client {
         path: &str,
         body: &Value,
     ) -> (StatusCode, Value) {
-        let (status, ticket) = self
-            .post(
-                server,
-                who,
-                "/api/auth/signing-ticket",
-                &json!({"password": PASSWORD}),
-            )
-            .await;
-        assert_eq!(status, StatusCode::CREATED, "{ticket}");
-        let mut body = body.clone();
-        body["signing_ticket"] = ticket["ticket"].clone();
-        if body.get("statement_hash").is_none() {
-            // The hash of the statement shown, as a client gets it.
-            let site = path.split('/').nth(3).unwrap_or_default();
-            let (_, statements) = self
-                .get(server, who, &format!("/api/sites/{site}/statements"))
-                .await;
-            body["statement_hash"] = json!(statement_hash_for(&statements, path, &body));
-        }
+        let body = self.signed_body(server, who, path, body).await;
         self.post(server, who, path, &body).await
     }
 
@@ -164,6 +146,64 @@ impl Client {
             .await
             .unwrap();
         json_of(resp).await
+    }
+
+    /// `DELETE` with a JSON body.
+    pub async fn delete_json(
+        &self,
+        server: &Server,
+        who: &str,
+        path: &str,
+        body: &Value,
+    ) -> (StatusCode, Value) {
+        let resp = self
+            .http
+            .delete(format!("{}{path}", server.base))
+            .bearer_auth(&self.tokens[who])
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        json_of(resp).await
+    }
+
+    /// The signing fields (a fresh ticket of `who` and the hash of the
+    /// statement for the request's action) added to `body`.
+    pub async fn signed_body(&self, server: &Server, who: &str, path: &str, body: &Value) -> Value {
+        let (status, ticket) = self
+            .post(
+                server,
+                who,
+                "/api/auth/signing-ticket",
+                &json!({"password": PASSWORD}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{ticket}");
+        let mut body = body.clone();
+        body["signing_ticket"] = ticket["ticket"].clone();
+        if body.get("statement_hash").is_none() {
+            // The hash of the statement shown, as a client gets it.
+            let site = path.split('/').nth(3).unwrap_or_default();
+            let (_, statements) = self
+                .get(server, who, &format!("/api/sites/{site}/statements"))
+                .await;
+            body["statement_hash"] = json!(statement_hash_for(&statements, path, &body));
+        }
+        body
+    }
+
+    /// A signed `DELETE` (leaving an isolation: the signature goes in the
+    /// body).
+    pub async fn delete_signed(
+        &self,
+        server: &Server,
+        who: &str,
+        path: &str,
+        body: &Value,
+    ) -> (StatusCode, Value) {
+        let body = self.signed_body(server, who, path, body).await;
+        self.delete_json(server, who, path, &body).await
     }
 
     pub async fn stream(&self, server: &Server, who: &str, path: &str) -> Sse {
@@ -302,7 +342,13 @@ impl World {
             tokens.insert(name, token);
         }
         let pin = store
-            .publish_pack(&facility_without_isolation(), at(6, 0))
+            .publish_pack(
+                &permo_pack::read_pack_sources(std::path::Path::new(&format!(
+                    "{ROOT}/packs/facility-maintenance"
+                )))
+                .unwrap(),
+                at(6, 0),
+            )
             .await
             .unwrap();
         let cfg = ServerConfig::from_toml(
@@ -388,8 +434,27 @@ pub fn signed_action(path: &str, body: &Value) -> String {
     } else if path.ends_with("/override") {
         "override".into()
     } else {
-        "activate_packs".into()
+        isolation_action(path).unwrap_or("activate_packs").into()
     }
+}
+
+/// The action of a signed isolation request to `path` (POST, or the
+/// `DELETE` that leaves an isolation), if it is one.
+pub fn isolation_action(path: &str) -> Option<&'static str> {
+    let segments: Vec<&str> = path.split('/').collect();
+    // ["", "api", "sites", site, ...rest]
+    Some(match segments.get(4..).unwrap_or_default() {
+        ["systems"] => "define_system",
+        ["systems", _, "retire"] => "retire_system",
+        ["certificates"] => "plan_isolation",
+        ["certificates", _, "locks"] => "lock_point",
+        ["certificates", _, "verify"] => "verify_isolation",
+        ["certificates", _, "remove"] => "remove_isolation",
+        ["certificates", _, "lost"] => "report_isolation_lost",
+        ["permits", _, "isolations"] => "join_isolation",
+        ["permits", _, "isolations", _] => "leave_isolation",
+        _ => return None,
+    })
 }
 
 /// The `hash` of the statement for the action of a signed request, from a
@@ -404,18 +469,63 @@ pub fn statement_hash_for(statements: &Value, path: &str, body: &Value) -> Strin
         .map_or_else(|| "0".repeat(64), str::to_string)
 }
 
-/// The facility pack with no permit type requiring isolation, for HTTP
-/// tests that are not about isolation: until the server's isolation routes
-/// exist (isolations Task 5), a permit created over HTTP cannot name
-/// systems or join a certificate, so gas-line work under the shipped pack
-/// (`isolation = "required"`) could never be requested over HTTP. The rule
-/// itself is unchanged and proven by the isolation tests.
-pub fn facility_without_isolation() -> permo_pack::PackSources {
-    let mut sources = permo_pack::read_pack_sources(std::path::Path::new(&format!(
-        "{ROOT}/packs/facility-maintenance"
-    )))
-    .unwrap();
-    let types = sources.get_mut("permit_types.toml").unwrap();
-    *types = types.replace("isolation = \"required\"\n", "");
-    sources
+/// The system `gas-supply` (serving the L2 plant room, one valve) as a
+/// define request names it.
+pub fn gas_supply() -> Value {
+    json!({
+        "id": "gas-supply",
+        "name": "Gas supply",
+        "kind": "process",
+        "serves": ["L2-plant-room"],
+        "points": [{
+            "id": "v1",
+            "name": "Gas valve 1",
+            "space": "L2-plant-room",
+            "method": "Close valve, lock and tag",
+        }],
+    })
+}
+
+/// The `systems` of a gas-line permit: `gas-supply` isolated.
+pub fn gas_needs() -> Value {
+    json!([{"system": "gas-supply", "need": "isolated"}])
+}
+
+impl World {
+    /// `who` (an isolation authority or site admin) defines `gas-supply`
+    /// and takes certificate `c-gas` over it to Verified, over HTTP.
+    pub async fn verified_gas_isolation(&self, server: &Server, who: &str) {
+        let site = "/api/sites/demo";
+        for (path, body) in [
+            (format!("{site}/systems"), json!({"system": gas_supply()})),
+            (
+                format!("{site}/certificates"),
+                json!({"certificate": "c-gas", "systems": ["gas-supply"]}),
+            ),
+            (
+                format!("{site}/certificates/c-gas/locks"),
+                json!({"system": "gas-supply", "point": "v1"}),
+            ),
+            (format!("{site}/certificates/c-gas/verify"), json!({})),
+        ] {
+            let (status, body) = self.client.post_signed(server, who, &path, &body).await;
+            assert_eq!(status, StatusCode::CREATED, "{path}: {body}");
+            assert_eq!(
+                body["event"]["outcome"],
+                json!({"result": "ok"}),
+                "{path}: {body}"
+            );
+        }
+    }
+
+    /// The holder `who` joins `permit` to `c-gas`.
+    pub async fn join_gas(&self, server: &Server, who: &str, permit: &str) {
+        let path = format!("/api/sites/demo/permits/{permit}/isolations");
+        let (status, body) = self
+            .client
+            .post_signed(server, who, &path, &json!({"certificate": "c-gas"}))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        assert_eq!(body["event"]["outcome"], json!({"result": "ok"}), "{body}");
+    }
 }

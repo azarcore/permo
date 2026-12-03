@@ -7,20 +7,23 @@
 
 use permo_core::WorkTypeId;
 use permo_core::{
-    ActivityId, ActorId, ControlKindId, PackRef, PermitId, RoleId, SiteId, SpaceId, TimeWindow,
-    Timestamp,
+    ActivityId, ActorId, CertificateId, ControlKindId, Need, PackRef, PermitId, PointId,
+    ReasonCode, RoleId, SiteId, SpaceId, SystemId, SystemNeed, TimeWindow, Timestamp,
 };
 use permo_events::dto::state_name;
 use permo_events::{
-    Command, DecisionDto, EventBody, PackPin, ReplayError, ReplayPlan, SegmentMode, TransitionDto,
-    WindowDto,
+    Command, DecisionDto, EventBody, PackPin, ReplayError, ReplayPlan, SegmentMode, SystemDto,
+    TransitionDto, WindowDto,
+};
+use permo_mod_isolations::{
+    Certificate, CertificateState, IsolationBook, System, locked_out_message,
 };
 use permo_mod_permits::{
     Override, OverrideOrigin, PendingHandover, Permit, PermitState, Transition,
 };
 use permo_pack::{
-    ControlDef, OverrideRules, PackSet, PermitTypeDef, StatementDef, TransitionName, WorkTypeDef,
-    statement_hash,
+    ControlDef, IsolationRule, OverrideRules, PackSet, PermitTypeDef, StatementDef, TransitionName,
+    WorkTypeDef, statement_hash,
 };
 use permo_spatial::Shape;
 use permo_store::VerifyReport;
@@ -76,6 +79,13 @@ pub struct CreatePermitRequest {
     pub volume: Shape,
     #[schema(value_type = crate::openapi::Window)]
     pub window: WindowDto,
+    /// The systems the work needs isolated or live (defined, not retired,
+    /// each named once); absent or empty for none. A permit type the packs
+    /// mark `isolation = "required"` cannot be requested without at least
+    /// one system needed isolated.
+    #[serde(default)]
+    #[schema(value_type = Option<Vec<crate::openapi::SystemNeed>>)]
+    pub systems: Option<Vec<SystemNeed>>,
 }
 
 impl CreatePermitRequest {
@@ -86,8 +96,7 @@ impl CreatePermitRequest {
             holder: self.holder,
             volume: self.volume,
             window: window(self.window)?,
-            // Naming systems over HTTP comes with the isolation routes.
-            systems: Vec::new(),
+            systems: self.systems.unwrap_or_default(),
         })
     }
 }
@@ -273,6 +282,166 @@ impl ActivatePacksRequest {
     }
 }
 
+/// The signing fields of a request: the ticket and statement hash.
+fn signing(signing_ticket: String, statement_hash: String) -> Signing {
+    Signing {
+        ticket: signing_ticket,
+        statement_hash,
+    }
+}
+
+/// `POST /api/sites/{site}/systems`: defines a system, or replaces one no
+/// certificate (other than a Removed one) covers. Isolation authority or
+/// site admin.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DefineSystemRequest {
+    #[schema(value_type = crate::openapi::SystemDefinition)]
+    pub system: SystemDto,
+    /// From `POST /api/auth/signing-ticket`; consumed by this request.
+    pub signing_ticket: String,
+    /// The `hash` (from `GET /statements`) of the statement the signer was
+    /// shown for this action: 64 lowercase hex characters.
+    pub statement_hash: String,
+}
+
+impl DefineSystemRequest {
+    pub fn into_command(self) -> (Command, Signing) {
+        let command = Command::DefineSystem {
+            system: self.system,
+            signature: None,
+        };
+        (command, signing(self.signing_ticket, self.statement_hash))
+    }
+}
+
+/// The body of a signed isolation request that needs nothing else: retire
+/// a system, verify or remove a certificate, leave a certificate (`DELETE`).
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SignedRequest {
+    /// From `POST /api/auth/signing-ticket`; consumed by this request.
+    pub signing_ticket: String,
+    /// The `hash` (from `GET /statements`) of the statement the signer was
+    /// shown for this action: 64 lowercase hex characters.
+    pub statement_hash: String,
+}
+
+impl SignedRequest {
+    /// `command` (unsigned) with this request's signing fields.
+    pub fn with(self, command: Command) -> (Command, Signing) {
+        (command, signing(self.signing_ticket, self.statement_hash))
+    }
+}
+
+/// `POST /api/sites/{site}/certificates`: plans a Draft isolation
+/// certificate over `systems` (their points are snapshotted). Isolation
+/// authority or site admin.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlanIsolationRequest {
+    #[schema(value_type = String)]
+    pub certificate: CertificateId,
+    #[schema(value_type = Vec<String>)]
+    pub systems: Vec<SystemId>,
+    /// From `POST /api/auth/signing-ticket`; consumed by this request.
+    pub signing_ticket: String,
+    /// The `hash` (from `GET /statements`) of the statement the signer was
+    /// shown for this action: 64 lowercase hex characters.
+    pub statement_hash: String,
+}
+
+impl PlanIsolationRequest {
+    pub fn into_command(self) -> (Command, Signing) {
+        let command = Command::PlanIsolation {
+            certificate: self.certificate,
+            systems: self.systems,
+            signature: None,
+        };
+        (command, signing(self.signing_ticket, self.statement_hash))
+    }
+}
+
+/// `POST /api/sites/{site}/certificates/{certificate}/locks`: records one
+/// signed lock; locking the last point makes the certificate Applied.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LockPointRequest {
+    #[schema(value_type = String)]
+    pub system: SystemId,
+    #[schema(value_type = String)]
+    pub point: PointId,
+    /// From `POST /api/auth/signing-ticket`; consumed by this request.
+    pub signing_ticket: String,
+    /// The `hash` (from `GET /statements`) of the statement the signer was
+    /// shown for this action: 64 lowercase hex characters.
+    pub statement_hash: String,
+}
+
+impl LockPointRequest {
+    pub fn into_command(self, certificate: CertificateId) -> (Command, Signing) {
+        let command = Command::LockPoint {
+            certificate,
+            system: self.system,
+            point: self.point,
+            signature: None,
+        };
+        (command, signing(self.signing_ticket, self.statement_hash))
+    }
+}
+
+/// `POST /api/sites/{site}/certificates/{certificate}/lost`: reports the
+/// isolation lost. Any actor holding a role at the site; never refused for
+/// a known certificate.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReportLostRequest {
+    /// What was found; free text kept in the log: no personal data.
+    pub reason: String,
+    /// From `POST /api/auth/signing-ticket`; consumed by this request.
+    pub signing_ticket: String,
+    /// The `hash` (from `GET /statements`) of the statement the signer was
+    /// shown for this action: 64 lowercase hex characters.
+    pub statement_hash: String,
+}
+
+impl ReportLostRequest {
+    pub fn into_command(self, certificate: CertificateId) -> (Command, Signing) {
+        let command = Command::ReportIsolationLost {
+            certificate,
+            reason: self.reason,
+            signature: None,
+        };
+        (command, signing(self.signing_ticket, self.statement_hash))
+    }
+}
+
+/// `POST /api/sites/{site}/permits/{permit}/isolations`: the permit holder
+/// joins the permit to a Verified certificate covering a system it needs
+/// isolated (group lockout).
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JoinIsolationRequest {
+    #[schema(value_type = String)]
+    pub certificate: CertificateId,
+    /// From `POST /api/auth/signing-ticket`; consumed by this request.
+    pub signing_ticket: String,
+    /// The `hash` (from `GET /statements`) of the statement the signer was
+    /// shown for this action: 64 lowercase hex characters.
+    pub statement_hash: String,
+}
+
+impl JoinIsolationRequest {
+    pub fn into_command(self, permit: PermitId) -> (Command, Signing) {
+        let command = Command::JoinIsolation {
+            certificate: self.certificate,
+            permit,
+            signature: None,
+        };
+        (command, signing(self.signing_ticket, self.statement_hash))
+    }
+}
+
 /// `POST /api/sites/{site}/checks`: an explicit, recorded check.
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -380,6 +549,70 @@ pub struct PermitView {
     /// The control kinds the last decision requires that the caller may
     /// confirm and that are not confirmed and valid now, in kind order.
     pub can_confirm: Vec<String>,
+    /// The systems the work needs isolated or live, as created, with their
+    /// isolation status.
+    pub systems: Vec<PermitSystemView>,
+    /// The certificates the caller may join the permit to now (it is the
+    /// holder, the permit is not finished, the certificate is Verified and
+    /// covers a system the permit needs isolated), not those already
+    /// joined; in id order.
+    #[schema(value_type = Vec<String>)]
+    pub can_join: Vec<CertificateId>,
+    /// The certificates the permit joined that the caller may leave now (the
+    /// holder or an area authority; the permit Draft, Requested, Approved or
+    /// AwaitingClose, or the certificate Lost); in id order.
+    #[schema(value_type = Vec<String>)]
+    pub can_leave: Vec<CertificateId>,
+}
+
+/// One system a permit names, with its isolation status.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PermitSystemView {
+    #[schema(value_type = String)]
+    pub system: SystemId,
+    /// `isolated` or `live`.
+    #[schema(value_type = String)]
+    pub need: Need,
+    /// For a system needed isolated: a Verified certificate covering it
+    /// (one the permit joined first), else null. Always null for `live`.
+    /// `Issue` and `Resume` need every isolated system covered by a
+    /// Verified certificate the permit joined.
+    #[schema(value_type = Option<String>)]
+    pub covered_by: Option<CertificateId>,
+    /// The certificates covering the system that the permit joined (any
+    /// state), in id order.
+    #[schema(value_type = Vec<String>)]
+    pub joined: Vec<CertificateId>,
+}
+
+impl PermitSystemView {
+    fn new(permit: &PermitId, n: &SystemNeed, book: &IsolationBook) -> PermitSystemView {
+        let covering: Vec<&Certificate> = book
+            .certificates()
+            .filter(|c| c.covers(&n.system))
+            .collect();
+        let joined: Vec<CertificateId> = covering
+            .iter()
+            .filter(|c| c.joined.contains(permit))
+            .map(|c| c.id.clone())
+            .collect();
+        let verified = |c: &&&Certificate| c.state == CertificateState::Verified;
+        let covered_by = match n.need {
+            Need::Live => None,
+            Need::Isolated => covering
+                .iter()
+                .filter(verified)
+                .find(|c| c.joined.contains(permit))
+                .or_else(|| covering.iter().find(verified))
+                .map(|c| c.id.clone()),
+        };
+        PermitSystemView {
+            system: n.system.clone(),
+            need: n.need,
+            covered_by,
+            joined,
+        }
+    }
 }
 
 /// An emergency override of a permit.
@@ -511,15 +744,44 @@ impl StatementView {
     }
 }
 
+/// What the server says a caller may do with a permit now.
+pub struct PermitAbilities {
+    pub allowed_transitions: Vec<TransitionName>,
+    pub can_override: bool,
+    pub can_confirm: Vec<ControlKindId>,
+    pub can_join: Vec<CertificateId>,
+    pub can_leave: Vec<CertificateId>,
+}
+
+/// `d` as a client reads it: a `SystemLockedOut` reason names the system
+/// by its display name (when the system is known); the reason code keeps
+/// the id. The recorded decision is unchanged.
+pub fn decision_view(d: &permo_core::Decision, book: &IsolationBook) -> DecisionDto {
+    let mut dto = DecisionDto::from(d);
+    for (reason, out) in d.reasons.iter().zip(dto.reasons.iter_mut()) {
+        if let ReasonCode::SystemLockedOut {
+            system,
+            certificates,
+        } = &reason.code
+            && let Some(known) = book.system(system)
+        {
+            out.message = locked_out_message(&known.name, certificates);
+        }
+    }
+    dto
+}
+
 impl PermitView {
     /// The view of `p` for a caller, with what the server says that caller
     /// may do with it.
-    pub fn new(
-        p: &Permit,
-        allowed_transitions: Vec<TransitionName>,
-        can_override: bool,
-        can_confirm: Vec<ControlKindId>,
-    ) -> PermitView {
+    pub fn new(p: &Permit, book: &IsolationBook, can: PermitAbilities) -> PermitView {
+        let PermitAbilities {
+            allowed_transitions,
+            can_override,
+            can_confirm,
+            can_join,
+            can_leave,
+        } = can;
         PermitView {
             id: p.id.clone(),
             permit_type: p.permit_type.clone(),
@@ -538,12 +800,19 @@ impl PermitView {
                     valid_until: c.valid_until,
                 })
                 .collect(),
-            last_decision: p.last_decision.as_ref().map(DecisionDto::from),
+            last_decision: p.last_decision.as_ref().map(|d| decision_view(d, book)),
             override_: current_override(p).map(OverrideView::from),
             pending_handover: p.pending_handover.as_ref().map(PendingHandoverView::from),
             allowed_transitions,
             can_override,
             can_confirm: can_confirm.iter().map(|k| k.as_str().to_string()).collect(),
+            systems: p
+                .systems
+                .iter()
+                .map(|n| PermitSystemView::new(&p.id, n, book))
+                .collect(),
+            can_join,
+            can_leave,
         }
     }
 }
@@ -582,6 +851,9 @@ pub struct PermitTypeView {
     /// transition not listed can be applied by nobody.
     #[schema(value_type = BTreeMap<String, Vec<String>>)]
     pub approvals: BTreeMap<TransitionName, Vec<String>>,
+    /// `required`: a permit of this type cannot be requested without naming
+    /// at least one system it needs isolated; `none`: no such rule.
+    pub isolation: &'static str,
 }
 
 /// A control kind of the catalog.
@@ -645,6 +917,10 @@ impl PermitTypeView {
                 .iter()
                 .map(|(t, roles)| (*t, roles.iter().map(|r| r.as_str().to_string()).collect()))
                 .collect(),
+            isolation: match pt.isolation {
+                IsolationRule::Required => "required",
+                IsolationRule::None => "none",
+            },
         }
     }
 }
@@ -881,4 +1157,157 @@ pub struct MemberView {
     /// The actor's display name; null when it has none or was erased.
     pub name: Option<String>,
     pub roles: Vec<String>,
+}
+
+/// `GET /api/sites/{site}/isolations`: every system (retired included) and
+/// every isolation certificate (removed included), in id order.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct IsolationsView {
+    pub systems: Vec<SystemView>,
+    pub certificates: Vec<CertificateView>,
+}
+
+/// A system that can be locked out.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SystemView {
+    #[schema(value_type = String)]
+    pub id: SystemId,
+    pub name: String,
+    /// Free text for display (electrical, mechanical, process).
+    pub kind: String,
+    /// The spaces it serves (display only: it does not block by space).
+    #[schema(value_type = Vec<String>)]
+    pub serves: Vec<SpaceId>,
+    pub points: Vec<PointView>,
+    /// Retired: hidden from new permits and certificates.
+    pub retired: bool,
+    /// The certificates holding the system now (a Draft with a locked
+    /// point, Applied, Verified or Lost), in id order; empty when not
+    /// held. Live work on a held system is Red.
+    #[schema(value_type = Vec<String>)]
+    pub held_by: Vec<CertificateId>,
+}
+
+/// One isolation point of a system.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PointView {
+    #[schema(value_type = String)]
+    pub id: PointId,
+    pub name: String,
+    #[schema(value_type = String)]
+    pub space: SpaceId,
+    /// Free text, e.g. "Open breaker 2.4, lock and tag".
+    pub method: String,
+}
+
+/// An isolation certificate.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CertificateView {
+    #[schema(value_type = String)]
+    pub id: CertificateId,
+    #[schema(value_type = Vec<String>)]
+    pub systems: Vec<SystemId>,
+    /// `draft`, `applied`, `verified`, `removed` or `lost`.
+    pub state: &'static str,
+    /// Every point of its systems, snapshotted when planned.
+    pub points: Vec<PointLockView>,
+    /// The permits joined to it, in id order.
+    #[schema(value_type = Vec<String>)]
+    pub joined: Vec<PermitId>,
+    #[schema(value_type = Option<String>)]
+    pub verified_by: Option<ActorId>,
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub verified_at: Option<Timestamp>,
+    /// The loss report when the state is `lost`, else null.
+    pub lost: Option<LostView>,
+}
+
+/// One point of a certificate and who locked it.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PointLockView {
+    #[schema(value_type = String)]
+    pub system: SystemId,
+    #[schema(value_type = String)]
+    pub point: PointId,
+    #[schema(value_type = Option<String>)]
+    pub locked_by: Option<ActorId>,
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub locked_at: Option<Timestamp>,
+}
+
+/// The report that made a certificate Lost.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct LostView {
+    pub reason: String,
+    #[schema(value_type = String)]
+    pub by: ActorId,
+    #[schema(value_type = String, format = DateTime)]
+    pub at: Timestamp,
+}
+
+impl IsolationsView {
+    pub fn new(book: &IsolationBook) -> IsolationsView {
+        let held = book.held();
+        IsolationsView {
+            systems: book
+                .systems()
+                .map(|s| SystemView::new(s, held.get(&s.id).cloned().unwrap_or_default()))
+                .collect(),
+            certificates: book.certificates().map(CertificateView::from).collect(),
+        }
+    }
+}
+
+impl SystemView {
+    fn new(s: &System, held_by: Vec<CertificateId>) -> SystemView {
+        SystemView {
+            id: s.id.clone(),
+            name: s.name.clone(),
+            kind: s.kind.clone(),
+            serves: s.serves.clone(),
+            points: s
+                .points
+                .iter()
+                .map(|p| PointView {
+                    id: p.id.clone(),
+                    name: p.name.clone(),
+                    space: p.space.clone(),
+                    method: p.method.clone(),
+                })
+                .collect(),
+            retired: s.retired,
+            held_by,
+        }
+    }
+}
+
+impl From<&Certificate> for CertificateView {
+    fn from(c: &Certificate) -> CertificateView {
+        CertificateView {
+            id: c.id.clone(),
+            systems: c.systems.clone(),
+            state: c.state.name(),
+            points: c
+                .points
+                .iter()
+                .map(|p| PointLockView {
+                    system: p.system.clone(),
+                    point: p.point.clone(),
+                    locked_by: p.locked_by.clone(),
+                    locked_at: p.locked_at,
+                })
+                .collect(),
+            joined: c.joined.iter().cloned().collect(),
+            verified_by: c.verified_by.clone(),
+            verified_at: c.verified_at,
+            lost: match &c.state {
+                CertificateState::Lost { reason, by, at } => Some(LostView {
+                    reason: reason.clone(),
+                    by: by.clone(),
+                    at: *at,
+                }),
+                _ => None,
+            },
+        }
+    }
 }

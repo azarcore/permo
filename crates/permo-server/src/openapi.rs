@@ -12,12 +12,14 @@ use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi, ToSchema};
 
 use crate::views::{
-    ActivatePacksRequest, AreaView, CatalogView, CheckRequest, CloseAreaRequest,
+    ActivatePacksRequest, AreaView, CatalogView, CertificateView, CheckRequest, CloseAreaRequest,
     ConfirmControlRequest, ControlDefView, ControlView, CreatePermitRequest, CreateSiteRequest,
-    EventView, GrantRoleRequest, MemberView, OverrideReportRow, OverrideRequest, OverrideRulesView,
-    OverrideView, PendingHandoverView, PermitTypeView, PermitView, SegmentModeView, SegmentView,
-    SiteListItem, SiteModelView, SiteView, SpaceVerdict, SpaceView, StatementView,
-    TransitionRequest, VerifyView, WorkTypeView,
+    DefineSystemRequest, EventView, GrantRoleRequest, IsolationsView, JoinIsolationRequest,
+    LockPointRequest, LostView, MemberView, OverrideReportRow, OverrideRequest, OverrideRulesView,
+    OverrideView, PendingHandoverView, PermitSystemView, PermitTypeView, PermitView,
+    PlanIsolationRequest, PointLockView, PointView, ReportLostRequest, SegmentModeView,
+    SegmentView, SignedRequest, SiteListItem, SiteModelView, SiteView, SpaceVerdict, SpaceView,
+    StatementView, SystemView, TransitionRequest, VerifyView, WorkTypeView,
 };
 
 /// A rule pack pin (`permo_events::PackPin`).
@@ -39,7 +41,52 @@ pub struct WindowSchema {
     pub end: Option<String>,
 }
 
+/// What a permit needs of one system (`permo_core::SystemNeed`).
+#[derive(Serialize, ToSchema)]
+#[schema(as = SystemNeed)]
+pub struct SystemNeedSchema {
+    pub system: String,
+    pub need: NeedSchema,
+}
+
+/// Whether work needs a system isolated (locked out) or live (running).
+#[derive(Serialize, ToSchema)]
+#[schema(as = Need)]
+#[serde(rename_all = "snake_case")]
+pub enum NeedSchema {
+    Isolated,
+    Live,
+}
+
+/// A system as a define request gives it (`permo_events::SystemDto`): at
+/// least one point and one served space, every space id in the site model.
+#[derive(Serialize, ToSchema)]
+#[schema(as = SystemDefinition)]
+pub struct SystemDefinitionSchema {
+    pub id: String,
+    pub name: String,
+    /// Free text for display (electrical, mechanical, process).
+    pub kind: String,
+    /// Space ids.
+    pub serves: Vec<String>,
+    pub points: Vec<PointDefinitionSchema>,
+}
+
+/// One isolation point of a system definition (`permo_events::PointDto`).
+#[derive(Serialize, ToSchema)]
+#[schema(as = PointDefinition)]
+pub struct PointDefinitionSchema {
+    pub id: String,
+    pub name: String,
+    /// A space id.
+    pub space: String,
+    /// Free text, e.g. "Open breaker 2.4, lock and tag".
+    pub method: String,
+}
+
 pub use PackPinSchema as PackPin;
+pub use SystemDefinitionSchema as SystemDefinition;
+pub use SystemNeedSchema as SystemNeed;
 pub use WindowSchema as Window;
 
 /// `GET /api/health`.
@@ -273,7 +320,7 @@ impl Modify for BearerAuth {
 #[openapi(
     info(title = "Permo server", version = "0.1.0",
         description = "Permit-to-work safety interlock: real-time server core."),
-    paths(health, ready, openapi_doc, auth_token, auth_signing_ticket, auth_sign_out, whoami, list_sites, create_site, site_info, list_permits, create_permit, permit_info, transition_permit, confirm_control, override_permit, events, stream, verify, verdict_map, statements, overrides, site_model, closed_areas, members, catalog, close_area, reopen_area, grant_role, revoke_role, activate_packs, check, release_site),
+    paths(health, ready, openapi_doc, auth_token, auth_signing_ticket, auth_sign_out, whoami, list_sites, create_site, site_info, list_permits, create_permit, permit_info, transition_permit, confirm_control, override_permit, events, stream, verify, verdict_map, statements, overrides, site_model, closed_areas, members, catalog, close_area, reopen_area, grant_role, revoke_role, activate_packs, check, release_site, isolations, define_system, retire_system, plan_isolation, lock_point, verify_isolation, remove_isolation, report_isolation_lost, join_isolation, leave_isolation),
     components(schemas(
         PackPinSchema, WindowSchema, HealthResponse, ReadyResponse, TokenResponse, SigningTicketResponse, WhoamiResponse,
         SeqResponse, RecordedResponse, ErrorBody, ChainBrokenBody, ControlView,
@@ -283,6 +330,10 @@ impl Modify for BearerAuth {
         EventView, SpaceVerdict, VerifyView, SegmentView, SegmentModeView, OverrideRequest, OverrideView, PendingHandoverView,
         OverrideReportRow, StatementView, SiteModelView, SpaceView, AreaView, MemberView,
         CatalogView, WorkTypeView, PermitTypeView, ControlDefView, OverrideRulesView,
+        SystemNeedSchema, NeedSchema, SystemDefinitionSchema, PointDefinitionSchema, PermitSystemView,
+        IsolationsView, SystemView, PointView, CertificateView, PointLockView, LostView,
+        DefineSystemRequest, SignedRequest, PlanIsolationRequest, LockPointRequest, ReportLostRequest,
+        JoinIsolationRequest,
     )),
     modifiers(&BearerAuth),
 )]
@@ -418,7 +469,7 @@ fn events() {}
 
 #[utoipa::path(get, path = "/api/sites/{site}/stream", tag = "audit", summary = "Live event stream (server-sent events)",
     params(("site" = String, Path, description = "Site id"), ("from" = Option<i64>, Query, description = "Replay stored events with seq > from first")),
-    responses((status = 200, content_type = "text/event-stream", body = String, description = "Server-sent events. Each message has `id: <seq>`, `event: <kind>` and `data: <EventBody JSON>` (an `engine_upgraded` event is sent as a summary: from, to, now and rechecks, never its checkpoint). Event names are the event kinds: site_created, packs_activated, role_granted, role_revoked, area_closed, area_reopened, permit_created, permit_transitioned, control_confirmed, permit_overridden, ticked, check_recorded, engine_upgraded; `resync` (data {missed, last_seq}) after which the stream closes; `unavailable` (data {reason: \"quarantined\", last_seq}) when the site is quarantined, or (data {reason: \"upgraded\", last_seq}) when the site was upgraded past this server instance's engine (reconnect to a newer instance), after which the stream closes; `revoked` (data {last_seq}) when the subscriber loses access, after which the stream closes: after a role_revoked event leaves the subscriber with no role at the site, or when the stream's token no longer authenticates (revoked token, disabled account, erased actor; re-checked every stream_reauth_secs, default 15 s); and `unavailable` (data {reason: \"auth_check_failed\", last_seq}) when that access check cannot be completed (fail-closed), after which the stream closes. After `revoked`, reconnecting is refused (401 or 404) until access is restored. On ANY disconnect (resync, unavailable, revoked, server shutdown, network error) the client must reconnect with from=<last received id>; the Last-Event-ID header is not honoured. The stream holds one of the server's live-stream slots (max_streams, separate from the request slots) while open; when every stream slot is taken the stream is refused at once with 503 too_many_streams."), ReadErrors),
+    responses((status = 200, content_type = "text/event-stream", body = String, description = "Server-sent events. Each message has `id: <seq>`, `event: <kind>` and `data: <EventBody JSON>` (an `engine_upgraded` event is sent as a summary: from, to, now and rechecks, never its checkpoint). Event names are the event kinds: site_created, packs_activated, role_granted, role_revoked, area_closed, area_reopened, permit_created, permit_transitioned, control_confirmed, permit_overridden, ticked, check_recorded, engine_upgraded, system_defined, system_retired, isolation_planned, point_locked, isolation_verified, isolation_joined, isolation_left, isolation_removed, isolation_lost; `resync` (data {missed, last_seq}) after which the stream closes; `unavailable` (data {reason: \"quarantined\", last_seq}) when the site is quarantined, or (data {reason: \"upgraded\", last_seq}) when the site was upgraded past this server instance's engine (reconnect to a newer instance), after which the stream closes; `revoked` (data {last_seq}) when the subscriber loses access, after which the stream closes: after a role_revoked event leaves the subscriber with no role at the site, or when the stream's token no longer authenticates (revoked token, disabled account, erased actor; re-checked every stream_reauth_secs, default 15 s); and `unavailable` (data {reason: \"auth_check_failed\", last_seq}) when that access check cannot be completed (fail-closed), after which the stream closes. After `revoked`, reconnecting is refused (401 or 404) until access is restored. On ANY disconnect (resync, unavailable, revoked, server shutdown, network error) the client must reconnect with from=<last received id>; the Last-Event-ID header is not honoured. The stream holds one of the server's live-stream slots (max_streams, separate from the request slots) while open; when every stream slot is taken the stream is refused at once with 503 too_many_streams."), ReadErrors),
     security(("bearer" = [])))]
 #[allow(dead_code)]
 fn stream() {}
@@ -534,3 +585,92 @@ fn check() {}
     security(("bearer" = [])))]
 #[allow(dead_code)]
 fn release_site() {}
+
+#[utoipa::path(get, path = "/api/sites/{site}/isolations", tag = "isolations", summary = "Every system and isolation certificate of the site",
+    description = "Systems (retired included) with the certificates holding each, and certificates (removed included) with their points, who locked each, joined permits and any loss report; in id order.",
+    params(("site" = String, Path, description = "Site id"), ("Permo-Min-Seq" = Option<i64>, Header, description = "Highest event seq the client has seen (a non-negative integer). When this instance is behind it, it catches up from the log before answering, so the read includes a write another instance acknowledged. 400 when malformed; 422 when the log does not reach it.")),
+    responses((status = 200, body = IsolationsView), ReadErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn isolations() {}
+
+#[utoipa::path(post, path = "/api/sites/{site}/systems", tag = "isolations", summary = "Define or replace a system (signed: consumes signing_ticket)",
+    description = "Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). Isolation authority or site admin. Every point and served space must exist in the site model; replacing is refused (SystemHeld) while a certificate other than a removed one covers the system. Refusals are recorded as error outcomes (Forbidden, InvalidSystem, UnknownSpace, InvalidId, SystemHeld).",
+    params(("site" = String, Path, description = "Site id")),
+    request_body = DefineSystemRequest,
+    responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn define_system() {}
+
+#[utoipa::path(post, path = "/api/sites/{site}/systems/{system}/retire", tag = "isolations", summary = "Retire a system (signed: consumes signing_ticket)",
+    description = "Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). Isolation authority or site admin. A retired system cannot be named by new permits or certificates; refused (SystemHeld) while held. Refusals are recorded as error outcomes (Forbidden, UnknownSystem, SystemHeld).",
+    params(("site" = String, Path, description = "Site id"), ("system" = String, Path, description = "System id")),
+    request_body = SignedRequest,
+    responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn retire_system() {}
+
+#[utoipa::path(post, path = "/api/sites/{site}/certificates", tag = "isolations", summary = "Plan a Draft isolation certificate (signed: consumes signing_ticket)",
+    description = "Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). Isolation authority or site admin. The points of the systems are snapshotted. Refusals are recorded as error outcomes (Forbidden, DuplicateCertificate, NoSystems, UnknownSystem, SystemRetired, DuplicateSystem, InvalidId).",
+    params(("site" = String, Path, description = "Site id")),
+    request_body = PlanIsolationRequest,
+    responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn plan_isolation() {}
+
+#[utoipa::path(post, path = "/api/sites/{site}/certificates/{certificate}/locks", tag = "isolations", summary = "Lock one point of a certificate (signed: consumes signing_ticket)",
+    description = "Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). Isolation authority or site admin, per point. The first lock makes the certificate hold its systems (live work on them turns Red); locking the last point makes it Applied. Refusals are recorded as error outcomes (Forbidden, UnknownCertificate, UnknownPoint, CertificateState).",
+    params(("site" = String, Path, description = "Site id"), ("certificate" = String, Path, description = "Isolation certificate id")),
+    request_body = LockPointRequest,
+    responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn lock_point() {}
+
+#[utoipa::path(post, path = "/api/sites/{site}/certificates/{certificate}/verify", tag = "isolations", summary = "Verify an applied isolation: zero-energy test done (signed: consumes signing_ticket)",
+    description = "Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). Isolation authority or site admin; Applied to Verified. Refusals are recorded as error outcomes (Forbidden, UnknownCertificate, CertificateState).",
+    params(("site" = String, Path, description = "Site id"), ("certificate" = String, Path, description = "Isolation certificate id")),
+    request_body = SignedRequest,
+    responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn verify_isolation() {}
+
+#[utoipa::path(post, path = "/api/sites/{site}/certificates/{certificate}/remove", tag = "isolations", summary = "Remove an isolation certificate (signed: consumes signing_ticket)",
+    description = "Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). Isolation authority or site admin. Refused while any permit is joined (PermitsJoined, also for an expired permit); otherwise from draft, applied, verified or lost. Refusals are recorded as error outcomes (Forbidden, UnknownCertificate, CertificateState, PermitsJoined).",
+    params(("site" = String, Path, description = "Site id"), ("certificate" = String, Path, description = "Isolation certificate id")),
+    request_body = SignedRequest,
+    responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn remove_isolation() {}
+
+#[utoipa::path(post, path = "/api/sites/{site}/certificates/{certificate}/lost", tag = "isolations", summary = "Report an isolation lost (signed: consumes signing_ticket)",
+    description = "Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). Any actor holding a role at the site. Never refused for a known certificate: every joined active permit is suspended by the system (reason names the certificate) and stays joined; resume is refused (JoinedToLostIsolation) until it leaves. Reporting again, or a certificate holding nothing, is an accepted no-op. reason is free text kept in the log: no personal data. Refusals are recorded as error outcomes (UnknownCertificate, NoSiteRole).",
+    params(("site" = String, Path, description = "Site id"), ("certificate" = String, Path, description = "Isolation certificate id")),
+    request_body = ReportLostRequest,
+    responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn report_isolation_lost() {}
+
+#[utoipa::path(post, path = "/api/sites/{site}/permits/{permit}/isolations", tag = "isolations", summary = "Join a permit to a verified isolation certificate (signed: consumes signing_ticket)",
+    description = "Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). The permit holder only. The certificate must be Verified and cover a system the permit needs isolated; the permit must not be closed, cancelled, rejected or expired. Issue and resume need every isolated system covered by a Verified certificate the permit joined (IsolationNotVerified otherwise). Refusals are recorded as error outcomes (NotHolder, JoinNotAllowed, UnknownPermit, UnknownCertificate, CertificateState, NotCovered).",
+    params(("site" = String, Path, description = "Site id"), ("permit" = String, Path, description = "Permit id")),
+    request_body = JoinIsolationRequest,
+    responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn join_isolation() {}
+
+#[utoipa::path(delete, path = "/api/sites/{site}/permits/{permit}/isolations/{certificate}", tag = "isolations", summary = "Leave an isolation certificate (signed: the signing fields go in the JSON body)",
+    description = "Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). The permit holder or an area authority, while the permit is draft, requested, approved or awaiting_close; a lost certificate may be left in any state. Refusals are recorded as error outcomes (LeaveNotAllowed, Forbidden, UnknownPermit, UnknownCertificate, NotJoined).",
+    params(("site" = String, Path, description = "Site id"), ("permit" = String, Path, description = "Permit id"), ("certificate" = String, Path, description = "Isolation certificate id")),
+    request_body = SignedRequest,
+    responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn leave_isolation() {}

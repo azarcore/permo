@@ -12,7 +12,7 @@ use permo_pack::PackSet;
 use semver::{Comparator, Op, Prerelease, VersionReq};
 
 pub use book::IsolationBook;
-pub use constraint::LiveNeedConstraint;
+pub use constraint::{LiveNeedConstraint, locked_out_message};
 pub use model::{
     Certificate, CertificateState, IsolationError, IsolationGateError, IsolationPoint, PointLock,
     System,

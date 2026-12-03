@@ -229,9 +229,24 @@ async fn two_instances_conflicting_approvals_over_http(
     )
     .await;
     // Hot work and gas-line work in one room at one time are forbidden.
+    // Gas-line work must name a system it needs isolated to be requested.
+    let (status, body) = w
+        .client
+        .post_signed(
+            &a,
+            "root",
+            "/api/sites/demo/systems",
+            &json!({"system": common::gas_supply()}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["event"]["outcome"], json!({"result": "ok"}), "{body}");
     let room = boxed([22.0, 2.0, 4.0], [30.0, 10.0, 8.0]);
     let mut seq = 0;
-    for (id, ty) in [("hot", "hot-work"), ("gas", "gas-line-work")] {
+    for (id, ty, systems) in [
+        ("hot", "hot-work", json!([])),
+        ("gas", "gas-line-work", common::gas_needs()),
+    ] {
         let (status, body) = w
             .client
             .post(
@@ -244,6 +259,7 @@ async fn two_instances_conflicting_approvals_over_http(
                     "holder": w.actors["alice"],
                     "volume": room,
                     "window": window_from_now(60, 300),
+                    "systems": systems,
                 }),
             )
             .await;

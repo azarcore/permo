@@ -92,6 +92,11 @@ describe("phraseReasons", () => {
       "boiler-1 is locked out.",
     );
   });
+  it("system_locked_out_phrase_names_the_system", () => {
+    const named = { ...ctx, systems: new Map([["boiler-1", "Boiler 1"]]) };
+    const l = phraseReasons([r("system-locked-out:boiler-1:cert-1")], named)[0];
+    expect(l?.text).toBe("Boiler 1 is locked out (cert-1).");
+  });
   it("constraint_failure_phrase", () => {
     expect(line([r("constraint-failure:max-two")]).text).toBe(
       "A site rule (max-two) is not met.",

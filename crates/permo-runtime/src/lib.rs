@@ -533,6 +533,17 @@ impl SiteRuntime {
         certificate: &CertificateId,
         permit: &PermitId,
     ) -> Result<(), RuntimeError> {
+        let isolated = self.join_allowed(actor, permit)?;
+        Ok(self.isolations.join(certificate, permit, &isolated)?)
+    }
+
+    /// The permit-side checks of [`Self::join_isolation`] (holder, state);
+    /// returns the systems the permit needs isolated.
+    fn join_allowed(
+        &self,
+        actor: &ActorContext,
+        permit: &PermitId,
+    ) -> Result<Vec<SystemId>, RuntimeError> {
         let p = self.permits.get(permit).ok_or(PermitError::UnknownPermit)?;
         if p.holder != actor.id {
             return Err(RuntimeError::NotHolder {
@@ -551,8 +562,26 @@ impl SiteRuntime {
                 state: p.state.name(),
             });
         }
-        let isolated = p.systems_needing(Need::Isolated);
-        Ok(self.isolations.join(certificate, permit, &isolated)?)
+        Ok(p.systems_needing(Need::Isolated))
+    }
+
+    /// The certificates `actor` may join permit `permit` to now (every
+    /// check of [`Self::join_isolation`] passes), not counting those it has
+    /// joined already; in id order.
+    pub fn joinable_certificates(
+        &self,
+        actor: &ActorContext,
+        permit: &PermitId,
+    ) -> Vec<CertificateId> {
+        let Ok(isolated) = self.join_allowed(actor, permit) else {
+            return Vec::new();
+        };
+        self.isolations
+            .certificates()
+            .filter(|c| !c.joined.contains(permit))
+            .filter(|c| self.isolations.check_join(&c.id, permit, &isolated).is_ok())
+            .map(|c| c.id.clone())
+            .collect()
     }
 
     /// Leaves a certificate, by the permit holder or an area authority.
@@ -561,6 +590,18 @@ impl SiteRuntime {
     /// `LeaveNotAllowed` (design §5.2).
     pub fn leave_isolation(
         &mut self,
+        actor: &ActorContext,
+        certificate: &CertificateId,
+        permit: &PermitId,
+    ) -> Result<(), RuntimeError> {
+        self.leave_allowed(actor, certificate, permit)?;
+        Ok(self.isolations.leave(certificate, permit)?)
+    }
+
+    /// The checks of [`Self::leave_isolation`] before the book's (that the
+    /// permit is joined).
+    fn leave_allowed(
+        &self,
         actor: &ActorContext,
         certificate: &CertificateId,
         permit: &PermitId,
@@ -584,7 +625,23 @@ impl SiteRuntime {
         if !lost && !state_allows {
             return Err(PermitError::LeaveNotAllowed.into());
         }
-        Ok(self.isolations.leave(certificate, permit)?)
+        Ok(())
+    }
+
+    /// The certificates permit `permit` has joined that `actor` may make it
+    /// leave now (every check of [`Self::leave_isolation`] passes); in id
+    /// order.
+    pub fn leavable_certificates(
+        &self,
+        actor: &ActorContext,
+        permit: &PermitId,
+    ) -> Vec<CertificateId> {
+        self.isolations
+            .certificates()
+            .filter(|c| c.joined.contains(permit))
+            .filter(|c| self.leave_allowed(actor, &c.id, permit).is_ok())
+            .map(|c| c.id.clone())
+            .collect()
     }
 
     /// Removes a certificate (isolation authority or site admin); refused

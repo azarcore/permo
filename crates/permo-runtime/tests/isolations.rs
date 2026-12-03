@@ -741,3 +741,48 @@ fn live_permit_suspended_when_lock_applied() {
     go(&mut rt, &ivan(), "live", Transition::Resume, at(9, 31));
     assert_eq!(state(&rt, "live"), PermitState::Active);
 }
+
+#[test]
+fn joinable_and_leavable_follow_the_commands() {
+    let mut rt = runtime();
+    elec_approved(&mut rt, "elec");
+    // Nothing to join yet: no Verified certificate.
+    assert!(rt.joinable_certificates(&alice(), &pid("elec")).is_empty());
+    verified(&mut rt, "c1", &["lv-board"]);
+    verified(&mut rt, "c-gas", &["gas-supply"]);
+    rt.plan_isolation(&ian(), cid("c-draft"), vec![sid("lv-board")])
+        .unwrap();
+    // Only the holder, only a Verified certificate covering a system the
+    // permit needs isolated.
+    assert_eq!(
+        rt.joinable_certificates(&alice(), &pid("elec")),
+        vec![cid("c1")]
+    );
+    assert!(rt.joinable_certificates(&bob(), &pid("elec")).is_empty());
+    assert!(rt.leavable_certificates(&alice(), &pid("elec")).is_empty());
+    rt.join_isolation(&alice(), &cid("c1"), &pid("elec"))
+        .unwrap();
+    assert!(rt.joinable_certificates(&alice(), &pid("elec")).is_empty());
+    // Approved: the holder and an area authority may leave; others not.
+    assert_eq!(
+        rt.leavable_certificates(&alice(), &pid("elec")),
+        vec![cid("c1")]
+    );
+    assert_eq!(
+        rt.leavable_certificates(&bob(), &pid("elec")),
+        vec![cid("c1")]
+    );
+    assert!(rt.leavable_certificates(&carol(), &pid("elec")).is_empty());
+    // Active: no leaving, until the certificate is lost.
+    go(&mut rt, &ivan(), "elec", Transition::Issue, at(8, 0));
+    assert!(rt.leavable_certificates(&alice(), &pid("elec")).is_empty());
+    rt.report_isolation_lost(&bob(), &cid("c1"), "breaker found closed".into(), at(9, 0))
+        .unwrap();
+    assert_eq!(
+        rt.leavable_certificates(&alice(), &pid("elec")),
+        vec![cid("c1")]
+    );
+    // Unknown permit: nothing.
+    assert!(rt.joinable_certificates(&alice(), &pid("nope")).is_empty());
+    assert!(rt.leavable_certificates(&alice(), &pid("nope")).is_empty());
+}

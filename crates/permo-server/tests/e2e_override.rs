@@ -23,7 +23,11 @@ use tokio::sync::oneshot;
 const GAS: &str = "/api/sites/demo/permits/GAS";
 const HOT: &str = "/api/sites/demo/permits/HOT";
 
+/// Creates permit `id`; gas-line work (`isolation = "required"`) names
+/// `gas-supply` isolated and its holder joins it to the verified `c-gas`.
 async fn create(w: &World, server: &Server, id: &str, permit_type: &str, volume: Value) {
+    let gas = permit_type == "facility-maintenance/gas-line-work";
+    let systems = if gas { common::gas_needs() } else { json!([]) };
     let (status, body) = w
         .client
         .post(
@@ -36,11 +40,15 @@ async fn create(w: &World, server: &Server, id: &str, permit_type: &str, volume:
                 "holder": w.actors["alice"],
                 "volume": volume,
                 "window": window(8, 16),
+                "systems": systems,
             }),
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     assert_eq!(body["event"]["outcome"], json!({"result": "ok"}), "{body}");
+    if gas {
+        w.join_gas(server, "alice", id).await;
+    }
 }
 
 /// A signed transition; returns the recorded outcome.
@@ -94,7 +102,9 @@ async fn sr_ovr_003_override_expiry_survives_restart(_pool: PgPoolOptions, opts:
         .stream(&server, "bob", "/api/sites/demo/stream")
         .await;
 
-    // Gas-line work, taken to Active at 08:00.
+    // Gas-line work under a verified gas isolation, taken to Active at
+    // 08:00.
+    w.verified_gas_isolation(&server, "root").await;
     create(
         &w,
         &server,

@@ -202,6 +202,106 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sites/{site}/certificates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Plan a Draft isolation certificate (signed: consumes signing_ticket)
+         * @description Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). Isolation authority or site admin. The points of the systems are snapshotted. Refusals are recorded as error outcomes (Forbidden, DuplicateCertificate, NoSystems, UnknownSystem, SystemRetired, DuplicateSystem, InvalidId).
+         */
+        post: operations["plan_isolation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sites/{site}/certificates/{certificate}/locks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Lock one point of a certificate (signed: consumes signing_ticket)
+         * @description Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). Isolation authority or site admin, per point. The first lock makes the certificate hold its systems (live work on them turns Red); locking the last point makes it Applied. Refusals are recorded as error outcomes (Forbidden, UnknownCertificate, UnknownPoint, CertificateState).
+         */
+        post: operations["lock_point"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sites/{site}/certificates/{certificate}/lost": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Report an isolation lost (signed: consumes signing_ticket)
+         * @description Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). Any actor holding a role at the site. Never refused for a known certificate: every joined active permit is suspended by the system (reason names the certificate) and stays joined; resume is refused (JoinedToLostIsolation) until it leaves. Reporting again, or a certificate holding nothing, is an accepted no-op. reason is free text kept in the log: no personal data. Refusals are recorded as error outcomes (UnknownCertificate, NoSiteRole).
+         */
+        post: operations["report_isolation_lost"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sites/{site}/certificates/{certificate}/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove an isolation certificate (signed: consumes signing_ticket)
+         * @description Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). Isolation authority or site admin. Refused while any permit is joined (PermitsJoined, also for an expired permit); otherwise from draft, applied, verified or lost. Refusals are recorded as error outcomes (Forbidden, UnknownCertificate, CertificateState, PermitsJoined).
+         */
+        post: operations["remove_isolation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sites/{site}/certificates/{certificate}/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Verify an applied isolation: zero-energy test done (signed: consumes signing_ticket)
+         * @description Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). Isolation authority or site admin; Applied to Verified. Refusals are recorded as error outcomes (Forbidden, UnknownCertificate, CertificateState).
+         */
+        post: operations["verify_isolation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sites/{site}/checks": {
         parameters: {
             query?: never;
@@ -228,6 +328,26 @@ export interface paths {
         };
         /** Events of the log, paged */
         get: operations["events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sites/{site}/isolations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every system and isolation certificate of the site
+         * @description Systems (retired included) with the certificates holding each, and certificates (removed included) with their points, who locked each, joined permits and any loss report; in id order.
+         */
+        get: operations["isolations"];
         put?: never;
         post?: never;
         delete?: never;
@@ -365,6 +485,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sites/{site}/permits/{permit}/isolations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Join a permit to a verified isolation certificate (signed: consumes signing_ticket)
+         * @description Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). The permit holder only. The certificate must be Verified and cover a system the permit needs isolated; the permit must not be closed, cancelled, rejected or expired. Issue and resume need every isolated system covered by a Verified certificate the permit joined (IsolationNotVerified otherwise). Refusals are recorded as error outcomes (NotHolder, JoinNotAllowed, UnknownPermit, UnknownCertificate, CertificateState, NotCovered).
+         */
+        post: operations["join_isolation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sites/{site}/permits/{permit}/isolations/{certificate}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Leave an isolation certificate (signed: the signing fields go in the JSON body)
+         * @description Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). The permit holder or an area authority, while the permit is draft, requested, approved or awaiting_close; a lost certificate may be left in any state. Refusals are recorded as error outcomes (LeaveNotAllowed, Forbidden, UnknownPermit, UnknownCertificate, NotJoined).
+         */
+        delete: operations["leave_isolation"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sites/{site}/permits/{permit}/override": {
         parameters: {
             query?: never;
@@ -490,6 +650,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sites/{site}/systems": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Define or replace a system (signed: consumes signing_ticket)
+         * @description Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). Isolation authority or site admin. Every point and served space must exist in the site model; replacing is refused (SystemHeld) while a certificate other than a removed one covers the system. Refusals are recorded as error outcomes (Forbidden, InvalidSystem, UnknownSpace, InvalidId, SystemHeld).
+         */
+        post: operations["define_system"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sites/{site}/systems/{system}/retire": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Retire a system (signed: consumes signing_ticket)
+         * @description Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). Isolation authority or site admin. A retired system cannot be named by new permits or certificates; refused (SystemHeld) while held. Refusals are recorded as error outcomes (Forbidden, UnknownSystem, SystemHeld).
+         */
+        post: operations["retire_system"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sites/{site}/verdict-map": {
         parameters: {
             query?: never;
@@ -575,6 +775,21 @@ export interface components {
             seq: number;
             work_types: components["schemas"]["WorkTypeView"][];
         };
+        /** @description An isolation certificate. */
+        CertificateView: {
+            id: string;
+            /** @description The permits joined to it, in id order. */
+            joined: string[];
+            lost?: null | components["schemas"]["LostView"];
+            /** @description Every point of its systems, snapshotted when planned. */
+            points: components["schemas"]["PointLockView"][];
+            /** @description `draft`, `applied`, `verified`, `removed` or `lost`. */
+            state: string;
+            systems: string[];
+            /** Format: date-time */
+            verified_at?: string | null;
+            verified_by?: string | null;
+        };
         /** @description The `chain_broken` error body of `/verify`. */
         ChainBrokenBody: {
             error: string;
@@ -636,6 +851,13 @@ export interface components {
             holder: string;
             permit: string;
             permit_type: string;
+            /**
+             * @description The systems the work needs isolated or live (defined, not retired,
+             *     each named once); absent or empty for none. A permit type the packs
+             *     mark `isolation = "required"` cannot be requested without at least
+             *     one system needed isolated.
+             */
+            systems?: components["schemas"]["SystemNeed"][] | null;
             /** @description A shape; JSON object discriminated by its `type` field. */
             volume: Record<string, never>;
             window: components["schemas"]["Window"];
@@ -647,6 +869,21 @@ export interface components {
             site: string;
             site_model_toml: string;
             vocabulary_toml: string;
+        };
+        /**
+         * @description `POST /api/sites/{site}/systems`: defines a system, or replaces one no
+         *     certificate (other than a Removed one) covers. Isolation authority or
+         *     site admin.
+         */
+        DefineSystemRequest: {
+            /** @description From `POST /api/auth/signing-ticket`; consumed by this request. */
+            signing_ticket: string;
+            /**
+             * @description The `hash` (from `GET /statements`) of the statement the signer was
+             *     shown for this action: 64 lowercase hex characters.
+             */
+            statement_hash: string;
+            system: components["schemas"]["SystemDefinition"];
         };
         /** @description The JSON error body of every error response. */
         ErrorBody: {
@@ -678,6 +915,51 @@ export interface components {
             status: string;
         };
         /**
+         * @description `GET /api/sites/{site}/isolations`: every system (retired included) and
+         *     every isolation certificate (removed included), in id order.
+         */
+        IsolationsView: {
+            certificates: components["schemas"]["CertificateView"][];
+            systems: components["schemas"]["SystemView"][];
+        };
+        /**
+         * @description `POST /api/sites/{site}/permits/{permit}/isolations`: the permit holder
+         *     joins the permit to a Verified certificate covering a system it needs
+         *     isolated (group lockout).
+         */
+        JoinIsolationRequest: {
+            certificate: string;
+            /** @description From `POST /api/auth/signing-ticket`; consumed by this request. */
+            signing_ticket: string;
+            /**
+             * @description The `hash` (from `GET /statements`) of the statement the signer was
+             *     shown for this action: 64 lowercase hex characters.
+             */
+            statement_hash: string;
+        };
+        /**
+         * @description `POST /api/sites/{site}/certificates/{certificate}/locks`: records one
+         *     signed lock; locking the last point makes the certificate Applied.
+         */
+        LockPointRequest: {
+            point: string;
+            /** @description From `POST /api/auth/signing-ticket`; consumed by this request. */
+            signing_ticket: string;
+            /**
+             * @description The `hash` (from `GET /statements`) of the statement the signer was
+             *     shown for this action: 64 lowercase hex characters.
+             */
+            statement_hash: string;
+            system: string;
+        };
+        /** @description The report that made a certificate Lost. */
+        LostView: {
+            /** Format: date-time */
+            at: string;
+            by: string;
+            reason: string;
+        };
+        /**
          * @description One row of `GET /api/sites/{site}/members`: an actor holding at least
          *     one role at the site.
          */
@@ -687,6 +969,11 @@ export interface components {
             name?: string | null;
             roles: string[];
         };
+        /**
+         * @description Whether work needs a system isolated (locked out) or live (running).
+         * @enum {string}
+         */
+        Need: "isolated" | "live";
         /** @description One row of `GET /overrides`: every override, current and past. */
         OverrideReportRow: {
             /**
@@ -762,6 +1049,24 @@ export interface components {
             offered_by: string;
             to: string;
         };
+        /** @description One system a permit names, with its isolation status. */
+        PermitSystemView: {
+            /**
+             * @description For a system needed isolated: a Verified certificate covering it
+             *     (one the permit joined first), else null. Always null for `live`.
+             *     `Issue` and `Resume` need every isolated system covered by a
+             *     Verified certificate the permit joined.
+             */
+            covered_by?: string | null;
+            /**
+             * @description The certificates covering the system that the permit joined (any
+             *     state), in id order.
+             */
+            joined: string[];
+            /** @description `isolated` or `live`. */
+            need: string;
+            system: string;
+        };
         /** @description A permit type of the catalog. */
         PermitTypeView: {
             /**
@@ -773,6 +1078,11 @@ export interface components {
             };
             /** @description Namespaced: `<pack-id>/<permit-type-id>`, as a create request names it. */
             id: string;
+            /**
+             * @description `required`: a permit of this type cannot be requested without naming
+             *     at least one system it needs isolated; `none`: no such rule.
+             */
+            isolation: string;
             /** Format: int32 */
             max_duration_hours: number;
             work_type: string;
@@ -797,6 +1107,19 @@ export interface components {
              */
             can_confirm: string[];
             /**
+             * @description The certificates the caller may join the permit to now (it is the
+             *     holder, the permit is not finished, the certificate is Verified and
+             *     covers a system the permit needs isolated), not those already
+             *     joined; in id order.
+             */
+            can_join: string[];
+            /**
+             * @description The certificates the permit joined that the caller may leave now (the
+             *     holder or an area authority; the permit Draft, Requested, Approved or
+             *     AwaitingClose, or the certificate Lost); in id order.
+             */
+            can_leave: string[];
+            /**
              * @description Whether the caller may override the permit now: it holds
              *     `override-authority` and the permit is `requested`, `approved` (also
              *     blocked) or `suspended` (also by the system) with its window not
@@ -814,10 +1137,56 @@ export interface components {
             permit_type: string;
             /** @description `permo_events::state_name`. */
             state: string;
+            /**
+             * @description The systems the work needs isolated or live, as created, with their
+             *     isolation status.
+             */
+            systems: components["schemas"]["PermitSystemView"][];
             /** @description A shape; JSON object discriminated by its `type` field. */
             volume: Record<string, never>;
             window: components["schemas"]["Window"];
             work_type: string;
+        };
+        /**
+         * @description `POST /api/sites/{site}/certificates`: plans a Draft isolation
+         *     certificate over `systems` (their points are snapshotted). Isolation
+         *     authority or site admin.
+         */
+        PlanIsolationRequest: {
+            certificate: string;
+            /** @description From `POST /api/auth/signing-ticket`; consumed by this request. */
+            signing_ticket: string;
+            /**
+             * @description The `hash` (from `GET /statements`) of the statement the signer was
+             *     shown for this action: 64 lowercase hex characters.
+             */
+            statement_hash: string;
+            systems: string[];
+        };
+        /** @description One isolation point of a system definition (`permo_events::PointDto`). */
+        PointDefinition: {
+            id: string;
+            /** @description Free text, e.g. "Open breaker 2.4, lock and tag". */
+            method: string;
+            name: string;
+            /** @description A space id. */
+            space: string;
+        };
+        /** @description One point of a certificate and who locked it. */
+        PointLockView: {
+            /** Format: date-time */
+            locked_at?: string | null;
+            locked_by?: string | null;
+            point: string;
+            system: string;
+        };
+        /** @description One isolation point of a system. */
+        PointView: {
+            id: string;
+            /** @description Free text, e.g. "Open breaker 2.4, lock and tag". */
+            method: string;
+            name: string;
+            space: string;
         };
         /**
          * @description `GET /api/ready`: `{"ready": true}`, or `{"ready": false, "reason":
@@ -840,6 +1209,22 @@ export interface components {
             event: Record<string, never>;
             /** Format: int64 */
             seq: number;
+        };
+        /**
+         * @description `POST /api/sites/{site}/certificates/{certificate}/lost`: reports the
+         *     isolation lost. Any actor holding a role at the site; never refused for
+         *     a known certificate.
+         */
+        ReportLostRequest: {
+            /** @description What was found; free text kept in the log: no personal data. */
+            reason: string;
+            /** @description From `POST /api/auth/signing-ticket`; consumed by this request. */
+            signing_ticket: string;
+            /**
+             * @description The `hash` (from `GET /statements`) of the statement the signer was
+             *     shown for this action: 64 lowercase hex characters.
+             */
+            statement_hash: string;
         };
         /**
          * @description How a segment is checked on open: `re_executed` (run again and compared),
@@ -866,6 +1251,19 @@ export interface components {
         SeqResponse: {
             /** Format: int64 */
             seq: number;
+        };
+        /**
+         * @description The body of a signed isolation request that needs nothing else: retire
+         *     a system, verify or remove a certificate, leave a certificate (`DELETE`).
+         */
+        SignedRequest: {
+            /** @description From `POST /api/auth/signing-ticket`; consumed by this request. */
+            signing_ticket: string;
+            /**
+             * @description The `hash` (from `GET /statements`) of the statement the signer was
+             *     shown for this action: 64 lowercase hex characters.
+             */
+            statement_hash: string;
         };
         /**
          * @description `POST /api/auth/signing-ticket`: the caller's own password again. Never
@@ -935,6 +1333,42 @@ export interface components {
             text: string;
             /** Format: int32 */
             version: number;
+        };
+        /**
+         * @description A system as a define request gives it (`permo_events::SystemDto`): at
+         *     least one point and one served space, every space id in the site model.
+         */
+        SystemDefinition: {
+            id: string;
+            /** @description Free text for display (electrical, mechanical, process). */
+            kind: string;
+            name: string;
+            points: components["schemas"]["PointDefinition"][];
+            /** @description Space ids. */
+            serves: string[];
+        };
+        /** @description What a permit needs of one system (`permo_core::SystemNeed`). */
+        SystemNeed: {
+            need: components["schemas"]["Need"];
+            system: string;
+        };
+        /** @description A system that can be locked out. */
+        SystemView: {
+            /**
+             * @description The certificates holding the system now (a Draft with a locked
+             *     point, Applied, Verified or Lost), in id order; empty when not
+             *     held. Live work on a held system is Red.
+             */
+            held_by: string[];
+            id: string;
+            /** @description Free text for display (electrical, mechanical, process). */
+            kind: string;
+            name: string;
+            points: components["schemas"]["PointView"][];
+            /** @description Retired: hidden from new permits and certificates. */
+            retired: boolean;
+            /** @description The spaces it serves (display only: it does not block by space). */
+            serves: string[];
         };
         TokenRequest: {
             label: string;
@@ -1945,6 +2379,599 @@ export interface operations {
             };
         };
     };
+    plan_isolation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Site id */
+                site: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlanIsolationRequest"];
+            };
+        };
+        responses: {
+            /** @description Recorded command; the outcome is in event.outcome */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordedResponse"];
+                };
+            };
+            /** @description bad_request (a request the server cannot parse) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unauthorized, or reauthentication_required (signed requests — transitions, controls, override, packs/activate — whose signing_ticket is unknown, expired, already used or another actor's; nothing is executed or recorded) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found (also for a site the caller is not a member of) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description method_not_allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description last_live_admin or conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description payload_too_large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input (unsupported media type: JSON bodies need `Content-Type: application/json`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input and the other rejected-command codes */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description internal */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready), shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    lock_point: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Site id */
+                site: string;
+                /** @description Isolation certificate id */
+                certificate: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LockPointRequest"];
+            };
+        };
+        responses: {
+            /** @description Recorded command; the outcome is in event.outcome */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordedResponse"];
+                };
+            };
+            /** @description bad_request (a request the server cannot parse) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unauthorized, or reauthentication_required (signed requests — transitions, controls, override, packs/activate — whose signing_ticket is unknown, expired, already used or another actor's; nothing is executed or recorded) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found (also for a site the caller is not a member of) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description method_not_allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description last_live_admin or conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description payload_too_large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input (unsupported media type: JSON bodies need `Content-Type: application/json`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input and the other rejected-command codes */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description internal */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready), shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    report_isolation_lost: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Site id */
+                site: string;
+                /** @description Isolation certificate id */
+                certificate: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportLostRequest"];
+            };
+        };
+        responses: {
+            /** @description Recorded command; the outcome is in event.outcome */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordedResponse"];
+                };
+            };
+            /** @description bad_request (a request the server cannot parse) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unauthorized, or reauthentication_required (signed requests — transitions, controls, override, packs/activate — whose signing_ticket is unknown, expired, already used or another actor's; nothing is executed or recorded) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found (also for a site the caller is not a member of) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description method_not_allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description last_live_admin or conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description payload_too_large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input (unsupported media type: JSON bodies need `Content-Type: application/json`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input and the other rejected-command codes */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description internal */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready), shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    remove_isolation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Site id */
+                site: string;
+                /** @description Isolation certificate id */
+                certificate: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SignedRequest"];
+            };
+        };
+        responses: {
+            /** @description Recorded command; the outcome is in event.outcome */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordedResponse"];
+                };
+            };
+            /** @description bad_request (a request the server cannot parse) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unauthorized, or reauthentication_required (signed requests — transitions, controls, override, packs/activate — whose signing_ticket is unknown, expired, already used or another actor's; nothing is executed or recorded) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found (also for a site the caller is not a member of) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description method_not_allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description last_live_admin or conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description payload_too_large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input (unsupported media type: JSON bodies need `Content-Type: application/json`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input and the other rejected-command codes */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description internal */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready), shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    verify_isolation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Site id */
+                site: string;
+                /** @description Isolation certificate id */
+                certificate: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SignedRequest"];
+            };
+        };
+        responses: {
+            /** @description Recorded command; the outcome is in event.outcome */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordedResponse"];
+                };
+            };
+            /** @description bad_request (a request the server cannot parse) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unauthorized, or reauthentication_required (signed requests — transitions, controls, override, packs/activate — whose signing_ticket is unknown, expired, already used or another actor's; nothing is executed or recorded) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found (also for a site the caller is not a member of) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description method_not_allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description last_live_admin or conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description payload_too_large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input (unsupported media type: JSON bodies need `Content-Type: application/json`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input and the other rejected-command codes */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description internal */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready), shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     check: {
         parameters: {
             query?: never;
@@ -2085,6 +3112,103 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EventView"][];
+                };
+            };
+            /** @description bad_request (a request the server cannot parse, e.g. a malformed Permo-Min-Seq header) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found (also for a site the caller is not a member of) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description method_not_allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input (unsupported media type: JSON bodies need `Content-Type: application/json`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input; beyond_head for a Permo-Min-Seq (or stream from) beyond the site's last recorded event (a client drops its stale seq and reads again) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description internal */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description busy, site_stopped, timeout, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready) or shutting_down */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    isolations: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Highest event seq the client has seen (a non-negative integer). When this instance is behind it, it catches up from the log before answering, so the read includes a write another instance acknowledged. 400 when malformed; 422 when the log does not reach it. */
+                "Permo-Min-Seq"?: number | null;
+            };
+            path: {
+                /** @description Site id */
+                site: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IsolationsView"];
                 };
             };
             /** @description bad_request (a request the server cannot parse, e.g. a malformed Permo-Min-Seq header) */
@@ -3001,6 +4125,246 @@ export interface operations {
             };
         };
     };
+    join_isolation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Site id */
+                site: string;
+                /** @description Permit id */
+                permit: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JoinIsolationRequest"];
+            };
+        };
+        responses: {
+            /** @description Recorded command; the outcome is in event.outcome */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordedResponse"];
+                };
+            };
+            /** @description bad_request (a request the server cannot parse) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unauthorized, or reauthentication_required (signed requests — transitions, controls, override, packs/activate — whose signing_ticket is unknown, expired, already used or another actor's; nothing is executed or recorded) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found (also for a site the caller is not a member of) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description method_not_allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description last_live_admin or conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description payload_too_large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input (unsupported media type: JSON bodies need `Content-Type: application/json`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input and the other rejected-command codes */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description internal */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready), shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    leave_isolation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Site id */
+                site: string;
+                /** @description Permit id */
+                permit: string;
+                /** @description Isolation certificate id */
+                certificate: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SignedRequest"];
+            };
+        };
+        responses: {
+            /** @description Recorded command; the outcome is in event.outcome */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordedResponse"];
+                };
+            };
+            /** @description bad_request (a request the server cannot parse) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unauthorized, or reauthentication_required (signed requests — transitions, controls, override, packs/activate — whose signing_ticket is unknown, expired, already used or another actor's; nothing is executed or recorded) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found (also for a site the caller is not a member of) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description method_not_allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description last_live_admin or conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description payload_too_large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input (unsupported media type: JSON bodies need `Content-Type: application/json`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input and the other rejected-command codes */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description internal */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready), shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     override_permit: {
         parameters: {
             query?: never;
@@ -3678,7 +5042,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Server-sent events. Each message has `id: <seq>`, `event: <kind>` and `data: <EventBody JSON>` (an `engine_upgraded` event is sent as a summary: from, to, now and rechecks, never its checkpoint). Event names are the event kinds: site_created, packs_activated, role_granted, role_revoked, area_closed, area_reopened, permit_created, permit_transitioned, control_confirmed, permit_overridden, ticked, check_recorded, engine_upgraded; `resync` (data {missed, last_seq}) after which the stream closes; `unavailable` (data {reason: "quarantined", last_seq}) when the site is quarantined, or (data {reason: "upgraded", last_seq}) when the site was upgraded past this server instance's engine (reconnect to a newer instance), after which the stream closes; `revoked` (data {last_seq}) when the subscriber loses access, after which the stream closes: after a role_revoked event leaves the subscriber with no role at the site, or when the stream's token no longer authenticates (revoked token, disabled account, erased actor; re-checked every stream_reauth_secs, default 15 s); and `unavailable` (data {reason: "auth_check_failed", last_seq}) when that access check cannot be completed (fail-closed), after which the stream closes. After `revoked`, reconnecting is refused (401 or 404) until access is restored. On ANY disconnect (resync, unavailable, revoked, server shutdown, network error) the client must reconnect with from=<last received id>; the Last-Event-ID header is not honoured. The stream holds one of the server's live-stream slots (max_streams, separate from the request slots) while open; when every stream slot is taken the stream is refused at once with 503 too_many_streams. */
+            /** @description Server-sent events. Each message has `id: <seq>`, `event: <kind>` and `data: <EventBody JSON>` (an `engine_upgraded` event is sent as a summary: from, to, now and rechecks, never its checkpoint). Event names are the event kinds: site_created, packs_activated, role_granted, role_revoked, area_closed, area_reopened, permit_created, permit_transitioned, control_confirmed, permit_overridden, ticked, check_recorded, engine_upgraded, system_defined, system_retired, isolation_planned, point_locked, isolation_verified, isolation_joined, isolation_left, isolation_removed, isolation_lost; `resync` (data {missed, last_seq}) after which the stream closes; `unavailable` (data {reason: "quarantined", last_seq}) when the site is quarantined, or (data {reason: "upgraded", last_seq}) when the site was upgraded past this server instance's engine (reconnect to a newer instance), after which the stream closes; `revoked` (data {last_seq}) when the subscriber loses access, after which the stream closes: after a role_revoked event leaves the subscriber with no role at the site, or when the stream's token no longer authenticates (revoked token, disabled account, erased actor; re-checked every stream_reauth_secs, default 15 s); and `unavailable` (data {reason: "auth_check_failed", last_seq}) when that access check cannot be completed (fail-closed), after which the stream closes. After `revoked`, reconnecting is refused (401 or 404) until access is restored. On ANY disconnect (resync, unavailable, revoked, server shutdown, network error) the client must reconnect with from=<last received id>; the Last-Event-ID header is not honoured. The stream holds one of the server's live-stream slots (max_streams, separate from the request slots) while open; when every stream slot is taken the stream is refused at once with 503 too_many_streams. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -3751,6 +5115,242 @@ export interface operations {
                 };
             };
             /** @description busy, site_stopped, timeout, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready) or shutting_down */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    define_system: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Site id */
+                site: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DefineSystemRequest"];
+            };
+        };
+        responses: {
+            /** @description Recorded command; the outcome is in event.outcome */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordedResponse"];
+                };
+            };
+            /** @description bad_request (a request the server cannot parse) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unauthorized, or reauthentication_required (signed requests — transitions, controls, override, packs/activate — whose signing_ticket is unknown, expired, already used or another actor's; nothing is executed or recorded) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found (also for a site the caller is not a member of) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description method_not_allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description last_live_admin or conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description payload_too_large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input (unsupported media type: JSON bodies need `Content-Type: application/json`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input and the other rejected-command codes */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description internal */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready), shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    retire_system: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Site id */
+                site: string;
+                /** @description System id */
+                system: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SignedRequest"];
+            };
+        };
+        responses: {
+            /** @description Recorded command; the outcome is in event.outcome */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordedResponse"];
+                };
+            };
+            /** @description bad_request (a request the server cannot parse) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unauthorized, or reauthentication_required (signed requests — transitions, controls, override, packs/activate — whose signing_ticket is unknown, expired, already used or another actor's; nothing is executed or recorded) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found (also for a site the caller is not a member of) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description method_not_allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description last_live_admin or conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description payload_too_large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input (unsupported media type: JSON bodies need `Content-Type: application/json`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input and the other rejected-command codes */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description internal */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready), shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
             503: {
                 headers: {
                     [name: string]: unknown;

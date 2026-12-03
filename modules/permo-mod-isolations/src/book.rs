@@ -228,7 +228,22 @@ impl IsolationBook {
         permit: &PermitId,
         isolated_systems: &[SystemId],
     ) -> Result<(), IsolationError> {
-        let cert = self.certificate_mut(c)?;
+        self.check_join(c, permit, isolated_systems)?;
+        self.certificate_mut(c)?.joined.insert(permit.clone());
+        Ok(())
+    }
+
+    /// Whether [`Self::join`] would accept, without changing anything.
+    pub fn check_join(
+        &self,
+        c: &CertificateId,
+        permit: &PermitId,
+        isolated_systems: &[SystemId],
+    ) -> Result<(), IsolationError> {
+        let cert = self
+            .certificates
+            .get(c)
+            .ok_or_else(|| IsolationError::UnknownCertificate(c.clone()))?;
         if cert.state != CertificateState::Verified {
             return Err(state_error(cert, "join"));
         }
@@ -238,7 +253,6 @@ impl IsolationBook {
                 permit: permit.clone(),
             });
         }
-        cert.joined.insert(permit.clone());
         Ok(())
     }
 

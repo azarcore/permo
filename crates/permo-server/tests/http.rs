@@ -728,20 +728,54 @@ impl World {
         let (_, statements) = self
             .get(who, &format!("/api/sites/{site}/statements"))
             .await;
-        let action = if uri.ends_with("/transitions") {
-            body["transition"]["name"].as_str().unwrap_or_default()
-        } else if uri.ends_with("/controls") {
-            "confirm_control"
-        } else if uri.ends_with("/override") {
-            "override"
-        } else {
-            "activate_packs"
-        };
+        let action = common::signed_action(uri, body);
         statements
             .as_array()
-            .and_then(|a| a.iter().find(|s| s["action"] == action))
+            .and_then(|a| a.iter().find(|s| s["action"] == action.as_str()))
             .and_then(|s| s["hash"].as_str())
             .map_or_else(|| "0".repeat(64), str::to_string)
+    }
+
+    /// `root` (site admin) defines `gas-supply` and takes certificate
+    /// `c-gas` over it to Verified: gas-line work (`isolation = "required"`)
+    /// names `gas-supply` isolated and joins `c-gas` before it is issued.
+    async fn verified_gas_isolation(&self) {
+        for (uri, body) in [
+            (
+                "/api/sites/demo/systems",
+                json!({"system": common::gas_supply()}),
+            ),
+            (
+                "/api/sites/demo/certificates",
+                json!({"certificate": "c-gas", "systems": ["gas-supply"]}),
+            ),
+            (
+                "/api/sites/demo/certificates/c-gas/locks",
+                json!({"system": "gas-supply", "point": "v1"}),
+            ),
+            ("/api/sites/demo/certificates/c-gas/verify", json!({})),
+        ] {
+            let (status, resp) = self.post_signed("root", uri, &body).await;
+            assert_eq!(status, StatusCode::CREATED, "{uri}: {resp}");
+            assert_eq!(
+                resp["event"]["outcome"],
+                json!({"result": "ok"}),
+                "{uri}: {resp}"
+            );
+        }
+    }
+
+    /// The holder `who` joins `permit` to `c-gas`.
+    async fn join_gas(&self, who: &str, permit: &str) {
+        let (status, resp) = self
+            .post_signed(
+                who,
+                &format!("/api/sites/demo/permits/{permit}/isolations"),
+                &json!({"certificate": "c-gas"}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{resp}");
+        assert_eq!(resp["event"]["outcome"], json!({"result": "ok"}), "{resp}");
     }
 
     async fn get(&self, who: &str, uri: &str) -> (StatusCode, Value) {
@@ -814,7 +848,13 @@ async fn world(pool: PgPool, mut cfg: ActorConfig) -> World {
         tokens.insert(name, token);
     }
     let pin = store
-        .publish_pack(&common::facility_without_isolation(), at(6, 0))
+        .publish_pack(
+            &permo_pack::read_pack_sources(std::path::Path::new(&format!(
+                "{ROOT}/packs/facility-maintenance"
+            )))
+            .unwrap(),
+            at(6, 0),
+        )
         .await
         .unwrap();
     let clock = Arc::new(ManualClock::new(at(7, 0)));
@@ -957,6 +997,7 @@ async fn sr_srv_003_client_cannot_choose_actor_or_time(pool: PgPool) {
 async fn gas_leak_flow_over_http(pool: PgPool) {
     let w = world(pool, ActorConfig::with_injected_time()).await;
     w.site("demo").await;
+    w.verified_gas_isolation().await;
 
     let plant_room = boxed([0.0, 0.0, 4.0], [10.0, 10.0, 8.0]);
     let (status, resp) = w
@@ -969,12 +1010,14 @@ async fn gas_leak_flow_over_http(pool: PgPool) {
                 "holder": w.actor("alice"),
                 "volume": plant_room,
                 "window": window(8, 16),
+                "systems": common::gas_needs(),
             }),
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{resp}");
     assert_eq!(resp["event"]["kind"], "permit_created");
     assert_eq!(resp["event"]["outcome"], json!({"result": "ok"}), "{resp}");
+    w.join_gas("alice", "GAS").await;
 
     let step = |who: &'static str, permit: &'static str, name: &'static str| {
         let w = &w;
@@ -1313,9 +1356,11 @@ async fn future_time_impossible(pool: PgPool) {
 // Read endpoints
 // ---------------------------------------------------------------------------
 
-/// `alice` creates GAS (gas-line-work in the L2 plant room) and takes it to
+/// `root` verifies `c-gas`; `alice` creates GAS (gas-line-work in the L2
+/// plant room, `gas-supply` isolated), joins it to `c-gas` and takes it to
 /// `active` (clock 08:00).
 async fn gas_active(w: &World) {
+    w.verified_gas_isolation().await;
     let (status, resp) = w
         .post(
             "alice",
@@ -1326,10 +1371,12 @@ async fn gas_active(w: &World) {
                 "holder": w.actor("alice"),
                 "volume": boxed([0.0, 0.0, 4.0], [10.0, 10.0, 8.0]),
                 "window": window(8, 16),
+                "systems": common::gas_needs(),
             }),
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{resp}");
+    w.join_gas("alice", "GAS").await;
     for (who, name) in [("alice", "request"), ("bob", "approve")] {
         let (status, resp) = w
             .post_signed(
@@ -1396,7 +1443,8 @@ async fn permit_view_matches_state(pool: PgPool) {
     let (status, site) = w.get("alice", "/api/sites/demo").await;
     assert_eq!(status, StatusCode::OK, "{site}");
     assert_eq!(site["site"], "demo");
-    assert_eq!(site["seq"], 8);
+    // 4 site events, 4 isolation set-up, created, joined, 3 transitions.
+    assert_eq!(site["seq"], 13);
     assert_eq!(site["packs"], json!([w.pin]));
     assert_eq!(site["roles_of_caller"], json!(["requester"]));
 }
@@ -1699,6 +1747,8 @@ fn concrete(path: &str) -> String {
         .replace("{area}", "a1")
         .replace("{actor}", "alice")
         .replace("{role}", "r1")
+        .replace("{system}", "sys1")
+        .replace("{certificate}", "c1")
 }
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
@@ -1763,6 +1813,12 @@ async fn openapi_lists_every_route(pool: PgPool) {
         "ConfirmControlRequest",
         "ActivatePacksRequest",
         "OverrideRequest",
+        "DefineSystemRequest",
+        "SignedRequest",
+        "PlanIsolationRequest",
+        "LockPointRequest",
+        "ReportLostRequest",
+        "JoinIsolationRequest",
     ] {
         let s = &doc["components"]["schemas"][schema];
         for field in ["signing_ticket", "statement_hash"] {

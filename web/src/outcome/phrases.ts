@@ -10,6 +10,7 @@ export interface PhraseContext {
   workTypes: ReadonlyMap<string, string>;
   areas: ReadonlyMap<string, AreaView>; // by area id; a related id is bare or "area:"-prefixed
   requestedWorkType?: string;
+  systems?: ReadonlyMap<string, string>; // system id -> name (GET /isolations); the id when absent
 }
 
 export interface ReasonLine {
@@ -94,7 +95,8 @@ function single(reason: Reason, ctx: PhraseContext): ReasonLine {
   }
   if (code.startsWith("system-locked-out:")) {
     const [system = "", certificates = ""] = splitOnce(code.slice("system-locked-out:".length));
-    return { text: c.systemLockedOut(system, certificates.split(",").join(", ")), reasons: [reason] };
+    const name = ctx.systems?.get(system) ?? system;
+    return { text: c.systemLockedOut(name, certificates.split(",").join(", ")), reasons: [reason] };
   }
   if (code.startsWith("constraint-failure:")) {
     return { text: c.constraint(code.slice("constraint-failure:".length)), reasons: [reason] };

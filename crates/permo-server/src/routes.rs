@@ -19,7 +19,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, delete, get, post};
 use axum::{Json, Router};
 use futures::{FutureExt, StreamExt};
-use permo_core::{ActivityId, ActorId, Clock, PermitId, RoleId, SiteId, SystemClock, Timestamp};
+use permo_core::{
+    ActivityId, ActorId, CertificateId, Clock, PermitId, RoleId, SiteId, SystemClock, SystemId,
+    Timestamp,
+};
 use permo_events::WindowDto;
 use permo_events::dto::DecisionDto;
 use permo_events::{AREA_AUTHORITY, Command, RoleBook, SITE_ADMIN, SignatureInput, decode};
@@ -49,7 +52,10 @@ use crate::views::{
     SiteModelView, SiteView, SpaceVerdict, SpaceView, StatementView, TransitionRequest,
     VerdictMapQuery, VerifyView, event_json, override_report, recorded_view,
 };
-use crate::views::{Signing, SigningTicketRequest};
+use crate::views::{
+    DefineSystemRequest, IsolationsView, JoinIsolationRequest, LockPointRequest, PermitAbilities,
+    PlanIsolationRequest, ReportLostRequest, SignedRequest, Signing, SigningTicketRequest,
+};
 
 /// Shared by every request handler. Cheap to clone.
 #[derive(Clone)]
@@ -341,6 +347,46 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/api/sites/{site}/release",
     },
+    Route {
+        method: "GET",
+        path: "/api/sites/{site}/isolations",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sites/{site}/systems",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sites/{site}/systems/{system}/retire",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sites/{site}/certificates",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sites/{site}/certificates/{certificate}/locks",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sites/{site}/certificates/{certificate}/verify",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sites/{site}/certificates/{certificate}/remove",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sites/{site}/certificates/{certificate}/lost",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sites/{site}/permits/{permit}/isolations",
+    },
+    Route {
+        method: "DELETE",
+        path: "/api/sites/{site}/permits/{permit}/isolations/{certificate}",
+    },
 ];
 
 /// Whether `route` executes a command (records an event). A timed-out
@@ -394,6 +440,20 @@ pub fn handler_of(route: &Route) -> Option<MethodRouter<AppState>> {
         ("POST", "/api/sites/{site}/packs/activate") => post(activate_packs),
         ("POST", "/api/sites/{site}/checks") => post(check),
         ("POST", "/api/sites/{site}/release") => post(release_site),
+        ("GET", "/api/sites/{site}/isolations") => get(isolations),
+        ("POST", "/api/sites/{site}/systems") => post(define_system),
+        ("POST", "/api/sites/{site}/systems/{system}/retire") => post(retire_system),
+        ("POST", "/api/sites/{site}/certificates") => post(plan_isolation),
+        ("POST", "/api/sites/{site}/certificates/{certificate}/locks") => post(lock_point),
+        ("POST", "/api/sites/{site}/certificates/{certificate}/verify") => post(verify_isolation),
+        ("POST", "/api/sites/{site}/certificates/{certificate}/remove") => post(remove_isolation),
+        ("POST", "/api/sites/{site}/certificates/{certificate}/lost") => {
+            post(report_isolation_lost)
+        }
+        ("POST", "/api/sites/{site}/permits/{permit}/isolations") => post(join_isolation),
+        ("DELETE", "/api/sites/{site}/permits/{permit}/isolations/{certificate}") => {
+            delete(leave_isolation)
+        }
         _ => return None,
     })
 }
@@ -951,12 +1011,9 @@ async fn execute_signed(
             statement_hash: signing.statement_hash.clone(),
             reauthenticated_at: reauth.at,
         });
-    match &mut command {
-        Command::Transition { signature, .. }
-        | Command::ConfirmControl { signature, .. }
-        | Command::ActivatePacks { signature, .. }
-        | Command::Override { signature, .. } => *signature = sig,
-        _ => return Err(ApiError::Internal("command is not signable".into())),
+    match command.signature_mut() {
+        Some(signature) => *signature = sig,
+        None => return Err(ApiError::Internal("command is not signable".into())),
     }
     execute(state, site, principal, command).await
 }
@@ -1048,6 +1105,106 @@ async fn activate_packs(
     StrictJson(req): StrictJson<ActivatePacksRequest>,
 ) -> Result<Response, ApiError> {
     execute_signed(&state, &site, principal, req.into_command()).await
+}
+
+async fn define_system(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path(site): Path<SiteId>,
+    StrictJson(req): StrictJson<DefineSystemRequest>,
+) -> Result<Response, ApiError> {
+    execute_signed(&state, &site, principal, req.into_command()).await
+}
+
+async fn retire_system(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path((site, system)): Path<(SiteId, SystemId)>,
+    StrictJson(req): StrictJson<SignedRequest>,
+) -> Result<Response, ApiError> {
+    let command = Command::RetireSystem {
+        system,
+        signature: None,
+    };
+    execute_signed(&state, &site, principal, req.with(command)).await
+}
+
+async fn plan_isolation(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path(site): Path<SiteId>,
+    StrictJson(req): StrictJson<PlanIsolationRequest>,
+) -> Result<Response, ApiError> {
+    execute_signed(&state, &site, principal, req.into_command()).await
+}
+
+async fn lock_point(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path((site, certificate)): Path<(SiteId, CertificateId)>,
+    StrictJson(req): StrictJson<LockPointRequest>,
+) -> Result<Response, ApiError> {
+    execute_signed(&state, &site, principal, req.into_command(certificate)).await
+}
+
+async fn verify_isolation(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path((site, certificate)): Path<(SiteId, CertificateId)>,
+    StrictJson(req): StrictJson<SignedRequest>,
+) -> Result<Response, ApiError> {
+    let command = Command::VerifyIsolation {
+        certificate,
+        signature: None,
+    };
+    execute_signed(&state, &site, principal, req.with(command)).await
+}
+
+async fn remove_isolation(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path((site, certificate)): Path<(SiteId, CertificateId)>,
+    StrictJson(req): StrictJson<SignedRequest>,
+) -> Result<Response, ApiError> {
+    let command = Command::RemoveIsolation {
+        certificate,
+        signature: None,
+    };
+    execute_signed(&state, &site, principal, req.with(command)).await
+}
+
+async fn report_isolation_lost(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path((site, certificate)): Path<(SiteId, CertificateId)>,
+    StrictJson(req): StrictJson<ReportLostRequest>,
+) -> Result<Response, ApiError> {
+    execute_signed(&state, &site, principal, req.into_command(certificate)).await
+}
+
+async fn join_isolation(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path((site, permit)): Path<(SiteId, PermitId)>,
+    StrictJson(req): StrictJson<JoinIsolationRequest>,
+) -> Result<Response, ApiError> {
+    execute_signed(&state, &site, principal, req.into_command(permit)).await
+}
+
+/// `DELETE /permits/{permit}/isolations/{certificate}`: leaves a
+/// certificate; the signing fields go in the JSON body.
+async fn leave_isolation(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path((site, permit, certificate)): Path<(SiteId, PermitId, CertificateId)>,
+    StrictJson(req): StrictJson<SignedRequest>,
+) -> Result<Response, ApiError> {
+    let command = Command::LeaveIsolation {
+        certificate,
+        permit,
+        signature: None,
+    };
+    execute_signed(&state, &site, principal, req.with(command)).await
 }
 
 async fn check(
@@ -1183,10 +1340,28 @@ fn permit_view(
     let runtime = &snapshot.state.runtime;
     PermitView::new(
         p,
-        runtime.allowed_transitions(caller, &p.id, now),
-        runtime.can_override(caller, &p.id, now),
-        runtime.confirmable_controls(caller, &p.id, now),
+        runtime.isolations(),
+        PermitAbilities {
+            allowed_transitions: runtime.allowed_transitions(caller, &p.id, now),
+            can_override: runtime.can_override(caller, &p.id, now),
+            can_confirm: runtime.confirmable_controls(caller, &p.id, now),
+            can_join: runtime.joinable_certificates(caller, &p.id),
+            can_leave: runtime.leavable_certificates(caller, &p.id),
+        },
     )
+}
+
+/// `GET /isolations`: every system and isolation certificate of the site.
+async fn isolations(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    min_seq: MinSeq,
+    Path(site): Path<SiteId>,
+) -> Result<Json<IsolationsView>, ApiError> {
+    let snapshot = readable_at(&state, &site, &principal, min_seq).await?;
+    Ok(Json(IsolationsView::new(
+        snapshot.state.runtime.isolations(),
+    )))
 }
 
 async fn list_permits(

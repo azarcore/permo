@@ -163,6 +163,43 @@ afterEach(() => {
 });
 
 describe("check here", () => {
+  it("verdict_comes_before_the_locked_out_card", async () => {
+    // The plant room is locked out: on a phone the answer is read first,
+    // the systems locked out here (and "Report lost isolation") after it.
+    const held = {
+      systems: [
+        {
+          id: "gas-supply",
+          name: "Gas supply",
+          kind: "process",
+          serves: ["L2-plant"],
+          points: [{ id: "gv-1", name: "Gas valve 1", space: "L2-plant", method: "Close valve, lock and tag" }],
+          retired: false,
+          held_by: ["C1"],
+        },
+      ],
+      certificates: [
+        {
+          id: "C1",
+          systems: ["gas-supply"],
+          state: "verified",
+          points: [{ system: "gas-supply", point: "gv-1", locked_by: "u-ian", locked_at: "2026-11-23T08:10:00Z" }],
+          joined: [],
+          verified_by: "u-ian",
+          verified_at: "2026-11-23T08:20:00Z",
+          lost: null,
+        },
+      ],
+    };
+    mockFetch(on("GET", "/api/sites/s1/isolations", () => json(200, held)), ...siteRoutes(answerWith(redDecision)));
+    renderApp("/sites/s1/check");
+    const result = await checkSpace("Level 2 plant room", "Hot work");
+    const verdict = await within(result).findByText("No.");
+    const here = await screen.findByRole("region", { name: "Locked out here" });
+    expect(within(here).getByRole("button", { name: "Report lost isolation C1" })).toBeInTheDocument();
+    expect(verdict.compareDocumentPosition(here) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("check_sends_space_shape_and_now", async () => {
     const { seen } = mockFetch(...siteRoutes(answerWith(redDecision)));
     renderApp("/sites/s1/check");

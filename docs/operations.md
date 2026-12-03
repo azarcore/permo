@@ -308,7 +308,9 @@ authority's approval is that check.
 5. **Leave** (`DELETE /permits/{permit}/isolations/{id}`, signing fields in
    the JSON body; the holder or an area authority): allowed before the work
    starts and once it is complete (Awaiting close), not while it is under way
-   (`LeaveNotAllowed`). A permit reaching Closed, Cancelled or Rejected leaves
+   (`LeaveNotAllowed`). A Lost certificate may be left in any permit state
+   (Active, Suspended and the rest), so suspended work can move to a fresh
+   isolation. A permit reaching Closed, Cancelled or Rejected leaves
    its certificates by itself. An Expired permit keeps them until it is closed:
    the crew may still be on the equipment.
 6. **Remove** (`POST /certificates/{id}/remove`, isolation authority): the

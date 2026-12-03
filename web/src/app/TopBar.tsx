@@ -30,6 +30,7 @@ const SECTIONS: Record<string, string> = {
   overrides: copy.shell.overrides,
   me: copy.shell.me,
   areas: copy.shell.areas,
+  isolations: copy.shell.isolations,
 };
 
 interface Crumb {

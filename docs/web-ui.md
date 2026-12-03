@@ -226,7 +226,11 @@ isolations draws no marking and says so. "Check here" shows a "Locked out
 here" card for the chosen space (each held system and its certificates) with
 "Report lost isolation" for each holding certificate, two steps from the
 signature; once one is reported lost the card says so and to stop work on
-those systems.
+those systems. The order on the page is fixed: the answer first (the verdict
+word, its first reason and "Why", then Check again), the "Locked out here"
+card after it, so on a phone the verdict is on screen without scrolling in a
+locked-out space too (before a work type is picked, the card follows the list
+of work types).
 
 **On a phone** (under 768 px) the sidebar is a sheet and a bottom tab bar
 offers Map, Check here, Permits (with the count of permits that are not closed,
@@ -372,13 +376,16 @@ emergency override with its countdown and report, every streamed event body
 matching its type, an axe scan (no serious or critical WCAG 2.1 AA violations)
 of sign-in, the Overview, the map (plans and 3D), the permits workspace, permit
 detail, check here and the site picker, the 3D view loading and keeping its selection when switching
-back to Plans, the phone check showing "No.", and an isolation flow (last, as
+back to Plans, the phone check showing "No." (on screen without scrolling,
+above the tab bar, also in the locked-out plant room), and an isolation flow (last, as
 it leaves LV board 2 locked out): iris plans, locks point by point and
 verifies `ISO-2` over LV board 2 on the Isolations screen (axe-scanned too),
 the issuer sees the isolation gate line on an electrical permit until its
 holder joins `ISO-2`, Issue then goes through, the map names and marks the
 office locked out, and fiona on a phone reports `ISO-2` lost from check here,
-which suspends the permit by the system. The seed's isolation also shows in
+which suspends the permit by the system; checking work there afterwards still
+shows the verdict on screen first. It starts by asserting LV board 2 is not
+yet locked out, so a reorder fails loudly. The seed's isolation also shows in
 the first test (the plant room is "Not allowed, locked out").
 
 ## Screenshots

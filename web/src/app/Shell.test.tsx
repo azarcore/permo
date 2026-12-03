@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TOKEN_KEY } from "../api/auth";
 import { copy } from "../copy";
 import { json, LocationProbe, mockFetch, on, renderApp, type Route } from "../test/harness";
+import { crumbsFor } from "./TopBar";
 
 const permit = (id: string, state: string) => ({
   id,
@@ -384,6 +385,13 @@ describe("shell", () => {
       "/sites/s1/overrides",
     );
     expect(within(managerNav).getByRole("link", { name: /^Areas$/ })).toHaveAttribute("href", "/sites/s1/areas");
+  });
+
+  it("breadcrumb_names_the_isolations_section", () => {
+    expect(crumbsFor("/sites/s1/isolations")).toEqual([
+      { label: "s1", to: "/sites/s1" },
+      { label: "Isolations" },
+    ]);
   });
 
   it("breadcrumb_names_site_section_item", async () => {

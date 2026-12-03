@@ -255,16 +255,6 @@ export function CheckHere() {
             </div>
           )}
 
-          {space !== undefined && (
-            <LockedOutHere
-              site={site}
-              isolations={isolations}
-              space={space}
-              spaces={spaces}
-              member={hasSiteRole(siteQuery.data?.roles_of_caller)}
-            />
-          )}
-
           {step === "result" && space !== undefined && workType !== undefined && (
             <div className="grid gap-3">
               <h2 ref={headingRef} tabIndex={-1} className={STEP_HEADING}>
@@ -305,6 +295,19 @@ export function CheckHere() {
                 </Button>
               </div>
             </div>
+          )}
+
+          {/* After the answer: the verdict is the first thing a worker sees on a
+              phone; the systems locked out here (and "Report lost isolation")
+              follow. One fixed place, so a report's signing survives refetches. */}
+          {space !== undefined && (
+            <LockedOutHere
+              site={site}
+              isolations={isolations}
+              space={space}
+              spaces={spaces}
+              member={hasSiteRole(siteQuery.data?.roles_of_caller)}
+            />
           )}
         </>
       )}

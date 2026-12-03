@@ -77,6 +77,27 @@ async function assertPhoneLayout(page: Page) {
   expect(small, "controls smaller than 44 × 44 px").toEqual([]);
 }
 
+/**
+ * On a phone, the check's verdict (the word "No." / "Yes." and its sentence)
+ * is on screen without scrolling: measured from the top of the page
+ * (whatever the page scrolled to by itself), the verdict box ends above the
+ * bottom tab bar of the first screenful, even where a "Locked out here" card
+ * is shown for the space.
+ */
+async function assertVerdictOnScreen(page: Page) {
+  const verdict = page.locator(".phone-verdict");
+  await expect(verdict.locator(".phone-verdict__word")).toBeVisible();
+  const fit = await verdict.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const bar = document.querySelector('nav[aria-label="Main sections"]')?.getBoundingClientRect();
+    return {
+      bottom: Math.round(r.bottom + window.scrollY),
+      limit: Math.round(window.innerHeight - (bar?.height ?? 0)),
+    };
+  });
+  expect(fit.bottom, `the verdict ends above the tab bar of the first screen (${fit.limit} px)`).toBeLessThanOrEqual(fit.limit);
+}
+
 async function showView(page: Page, name: "Plans" | "3D") {
   await page
     .getByRole("radiogroup", { name: "View" })
@@ -207,6 +228,9 @@ test("check_here_on_phone", async ({ browser }) => {
   const panel = page.locator("section.phone-answer");
   await expect(panel.locator(".phone-verdict--red")).toBeVisible();
   await expect(panel.locator(".phone-verdict__word")).toHaveText("No.");
+  // The plant room is locked out (the seed's ISO-1): the answer still comes first.
+  await expect(page.getByRole("region", { name: "Locked out here" })).toBeVisible();
+  await assertVerdictOnScreen(page);
   await expect(panel).toContainText("is not allowed here right now");
   await panel.getByText("Why", { exact: true }).click();
   await expect(panel.locator(".phone-answer__details")).toContainText("gas-line-work");
@@ -563,6 +587,7 @@ test("phone_check_shows_word", async ({ browser }) => {
   await page.getByRole("button", { name: "Level 2 plant room" }).click();
   await page.getByRole("button", { name: "Hot work" }).click();
   await expect(page.locator(".phone-verdict--red .phone-verdict__word")).toHaveText("No.");
+  await assertVerdictOnScreen(page);
   // The bottom tab bar is the phone's navigation.
   await expect(page.getByRole("navigation", { name: "Main sections" })).toBeVisible();
   // The phone Overview: the hero headline shows and nothing scrolls sideways.
@@ -616,6 +641,13 @@ test("map_on_b_updates_when_permit_requested_on_a", async ({ browser }) => {
 // Last in the file: LV-2 stays locked out afterwards (a lost isolation holds).
 test("isolation_lockout_join_issue_and_report_lost", async ({ browser }) => {
   test.setTimeout(150_000);
+  // Guard: this test must run last and on a site where LV-2 is not yet held
+  // (earlier tests' labels assume it); a reorder or a changed seed fails here.
+  const before = await apiAs("bob");
+  const lv2 = (await before.isolations(SITE)).systems.find((s: { id: string }) => s.id === "LV-2");
+  await before.signOut();
+  expect(lv2, "the seed defines LV-2").toBeDefined();
+  expect(lv2.held_by, "LV-2 is not locked out before this test").toEqual([]);
   // Electrical work at the roof access, needing LV-2 isolated: requested and
   // approved through the API (Request needs a system named isolated).
   const aliceApi = await apiAs("alice");
@@ -733,6 +765,18 @@ test("isolation_lockout_join_issue_and_report_lost", async ({ browser }) => {
   await expect(here).toContainText("An isolation here was reported lost.");
   await expect(here).toContainText("ISO-2 (reported lost)");
   await assertPhoneLayout(fp);
+  // Checking work here now: the answer comes before the (now longer) card.
+  await fp.getByRole("button", { name: "Hot work" }).click();
+  await expect(fp.locator("section.phone-answer")).toBeVisible();
+  await assertVerdictOnScreen(fp);
+  // The plant room is held twice now (ISO-1 on the gas supply, ISO-2 on LV
+  // board 2): the longest card of the run, and still the verdict comes first.
+  await fp.goto(`/sites/${SITE}/check`);
+  await fp.getByRole("button", { name: "Level 2 plant room" }).click();
+  await fp.getByRole("button", { name: "Hot work" }).click();
+  await expect(fp.getByRole("region", { name: "Locked out here" })).toContainText("Locked out under ISO-1");
+  await expect(fp.getByRole("region", { name: "Locked out here" })).toContainText("ISO-2 (reported lost)");
+  await assertVerdictOnScreen(fp);
 
   await fp.goto(`/sites/${SITE}/permits/ELEC-1`);
   await expect(currentStep(fp)).toContainText("suspended by the system");

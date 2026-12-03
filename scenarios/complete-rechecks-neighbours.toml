@@ -22,6 +22,37 @@ roles = ["area-authority"]
 id = "ivan"
 roles = ["issuer"]
 
+[[actor]]
+id = "ian"
+roles = ["isolation-authority"]
+
+# Pack 0.3.0 requires gas-line work to name a system it needs isolated, and
+# the permit to join a verified certificate covering it before work starts.
+[[step]]
+action = "define_system"
+actor = "ian"
+system = "gas-supply"
+serves = ["L2-plant-room"]
+points = [{ id = "v1", name = "Gas valve", space = "L2-plant-room", method = "Close valve, lock and tag" }]
+
+[[step]]
+action = "plan_isolation"
+actor = "ian"
+certificate = "C-GAS"
+systems = ["gas-supply"]
+
+[[step]]
+action = "lock_point"
+actor = "ian"
+certificate = "C-GAS"
+system = "gas-supply"
+point = "v1"
+
+[[step]]
+action = "verify_isolation"
+actor = "ian"
+certificate = "C-GAS"
+
 [[step]]
 action = "create_permit"
 permit = "HOT"
@@ -39,6 +70,13 @@ holder = "alice"
 space = "L2-office"
 from = "2026-11-23T10:00:00Z"
 to = "2026-11-23T12:00:00Z"
+needs = [{ system = "gas-supply", need = "isolated" }]
+
+[[step]]
+action = "join_isolation"
+actor = "alice"
+certificate = "C-GAS"
+permit = "GAS"
 
 [[step]]
 action = "transition"
@@ -60,6 +98,7 @@ transition = "request"
 actor = "alice"
 
 # The windows are back to back, so both can be approved.
+
 [[step]]
 action = "transition"
 permit = "GAS"
@@ -91,6 +130,7 @@ actor = "alice"
 expect = "awaiting_close"
 
 # No tick has run since 09:00: the completion itself triggered the re-check.
+
 [[step]]
 action = "expect_state"
 permit = "GAS"
@@ -114,6 +154,7 @@ actor = "bob"
 expect = "closed"
 
 # Positive control: once the hot work is closed the gas work can resume.
+
 [[step]]
 action = "transition"
 permit = "GAS"

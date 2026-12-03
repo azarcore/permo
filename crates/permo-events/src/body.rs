@@ -1,17 +1,18 @@
 //! The event body: one variant per command kind, field order is part of the
 //! canonical encoding.
 
-use permo_core::Timestamp;
+use permo_core::{SystemNeed, Timestamp};
 use permo_spatial::Shape;
 use serde::{Deserialize, Serialize};
 
 use crate::dto::{
-    DecisionDto, OutcomeDto, PackPin, RecheckDto, SignatureDto, TransitionDto, WindowDto,
+    DecisionDto, OutcomeDto, PackPin, RecheckDto, SignatureDto, SystemDto, TransitionDto, WindowDto,
 };
 use crate::effects::{Effects, Snapshot};
 
 /// `signature` (on `PacksActivated`, `PermitTransitioned`,
-/// `ControlConfirmed` and `PermitOverridden`) is the signature presented with the command, recorded
+/// `ControlConfirmed`, `PermitOverridden` and the isolation events) is the
+/// signature presented with the command, recorded
 /// as given (also when the command failed because of it); `None` when none
 /// was presented (outcome `SignatureRequired`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -94,6 +95,10 @@ pub enum EventBody {
         holder: String,
         volume: Shape,
         window: WindowDto,
+        /// The systems the work needs isolated or live (engine 0.4.0 on;
+        /// omitted when none).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        systems: Vec<SystemNeed>,
         now: Timestamp,
         outcome: OutcomeDto,
         /// The state this event produced (from engine 0.3.0 on; `None` in
@@ -113,6 +118,11 @@ pub enum EventBody {
         decision: Option<DecisionDto>,
         rechecks: Vec<RecheckDto>,
         signature: Option<SignatureDto>,
+        /// The isolation certificates the permit left in this command (it
+        /// reached Closed, Cancelled or Rejected), in id order; omitted when
+        /// none (engine 0.4.0 on).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        left: Vec<String>,
         /// The state this event produced (from engine 0.3.0 on; `None` in
         /// older segments). See [`Effects`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -165,6 +175,116 @@ pub enum EventBody {
         now: Timestamp,
         decision: DecisionDto,
     },
+    /// A system defined or replaced (isolations design §5.1).
+    SystemDefined {
+        by: String,
+        system: SystemDto,
+        now: Timestamp,
+        outcome: OutcomeDto,
+        rechecks: Vec<RecheckDto>,
+        signature: Option<SignatureDto>,
+        /// The state this event produced. See [`Effects`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effects: Option<Effects>,
+    },
+    SystemRetired {
+        by: String,
+        system: String,
+        now: Timestamp,
+        outcome: OutcomeDto,
+        rechecks: Vec<RecheckDto>,
+        signature: Option<SignatureDto>,
+        /// The state this event produced. See [`Effects`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effects: Option<Effects>,
+    },
+    /// A Draft isolation certificate planned over `systems` (design §5.2).
+    IsolationPlanned {
+        by: String,
+        certificate: String,
+        systems: Vec<String>,
+        now: Timestamp,
+        outcome: OutcomeDto,
+        rechecks: Vec<RecheckDto>,
+        signature: Option<SignatureDto>,
+        /// The state this event produced. See [`Effects`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effects: Option<Effects>,
+    },
+    /// One signed lock of a point of a certificate.
+    PointLocked {
+        by: String,
+        certificate: String,
+        system: String,
+        point: String,
+        now: Timestamp,
+        outcome: OutcomeDto,
+        rechecks: Vec<RecheckDto>,
+        signature: Option<SignatureDto>,
+        /// The state this event produced. See [`Effects`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effects: Option<Effects>,
+    },
+    IsolationVerified {
+        by: String,
+        certificate: String,
+        now: Timestamp,
+        outcome: OutcomeDto,
+        rechecks: Vec<RecheckDto>,
+        signature: Option<SignatureDto>,
+        /// The state this event produced. See [`Effects`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effects: Option<Effects>,
+    },
+    IsolationJoined {
+        by: String,
+        certificate: String,
+        permit: String,
+        now: Timestamp,
+        outcome: OutcomeDto,
+        rechecks: Vec<RecheckDto>,
+        signature: Option<SignatureDto>,
+        /// The state this event produced. See [`Effects`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effects: Option<Effects>,
+    },
+    IsolationLeft {
+        by: String,
+        certificate: String,
+        permit: String,
+        now: Timestamp,
+        outcome: OutcomeDto,
+        rechecks: Vec<RecheckDto>,
+        signature: Option<SignatureDto>,
+        /// The state this event produced. See [`Effects`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effects: Option<Effects>,
+    },
+    IsolationRemoved {
+        by: String,
+        certificate: String,
+        now: Timestamp,
+        outcome: OutcomeDto,
+        rechecks: Vec<RecheckDto>,
+        signature: Option<SignatureDto>,
+        /// The state this event produced. See [`Effects`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effects: Option<Effects>,
+    },
+    /// A certificate reported lost (never refused for a known certificate);
+    /// `reason` is free text.
+    IsolationLost {
+        by: String,
+        certificate: String,
+        reason: String,
+        now: Timestamp,
+        outcome: OutcomeDto,
+        rechecks: Vec<RecheckDto>,
+        signature: Option<SignatureDto>,
+        /// The state this event produced. See [`Effects`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effects: Option<Effects>,
+    },
     /// The site moved from engine `from` to the newer engine `to`. System
     /// event (no actor, no signature) like `Ticked`: `rechecks` are the
     /// re-check results of every live permit under the new engine.
@@ -195,7 +315,16 @@ macro_rules! with_effects_slot {
             | EventBody::PermitTransitioned { effects: $slot, .. }
             | EventBody::ControlConfirmed { effects: $slot, .. }
             | EventBody::PermitOverridden { effects: $slot, .. }
-            | EventBody::Ticked { effects: $slot, .. } => $some,
+            | EventBody::Ticked { effects: $slot, .. }
+            | EventBody::SystemDefined { effects: $slot, .. }
+            | EventBody::SystemRetired { effects: $slot, .. }
+            | EventBody::IsolationPlanned { effects: $slot, .. }
+            | EventBody::PointLocked { effects: $slot, .. }
+            | EventBody::IsolationVerified { effects: $slot, .. }
+            | EventBody::IsolationJoined { effects: $slot, .. }
+            | EventBody::IsolationLeft { effects: $slot, .. }
+            | EventBody::IsolationRemoved { effects: $slot, .. }
+            | EventBody::IsolationLost { effects: $slot, .. } => $some,
             EventBody::SiteCreated { .. }
             | EventBody::CheckRecorded { .. }
             | EventBody::EngineUpgraded { .. } => None,
@@ -220,6 +349,15 @@ impl EventBody {
             EventBody::Ticked { .. } => "ticked",
             EventBody::CheckRecorded { .. } => "check_recorded",
             EventBody::EngineUpgraded { .. } => "engine_upgraded",
+            EventBody::SystemDefined { .. } => "system_defined",
+            EventBody::SystemRetired { .. } => "system_retired",
+            EventBody::IsolationPlanned { .. } => "isolation_planned",
+            EventBody::PointLocked { .. } => "point_locked",
+            EventBody::IsolationVerified { .. } => "isolation_verified",
+            EventBody::IsolationJoined { .. } => "isolation_joined",
+            EventBody::IsolationLeft { .. } => "isolation_left",
+            EventBody::IsolationRemoved { .. } => "isolation_removed",
+            EventBody::IsolationLost { .. } => "isolation_lost",
         }
     }
 
@@ -252,7 +390,16 @@ impl EventBody {
             | EventBody::PermitTransitioned { by, .. }
             | EventBody::ControlConfirmed { by, .. }
             | EventBody::PermitOverridden { by, .. }
-            | EventBody::CheckRecorded { by, .. } => Some(by),
+            | EventBody::CheckRecorded { by, .. }
+            | EventBody::SystemDefined { by, .. }
+            | EventBody::SystemRetired { by, .. }
+            | EventBody::IsolationPlanned { by, .. }
+            | EventBody::PointLocked { by, .. }
+            | EventBody::IsolationVerified { by, .. }
+            | EventBody::IsolationJoined { by, .. }
+            | EventBody::IsolationLeft { by, .. }
+            | EventBody::IsolationRemoved { by, .. }
+            | EventBody::IsolationLost { by, .. } => Some(by),
             EventBody::SiteCreated { .. }
             | EventBody::Ticked { .. }
             | EventBody::EngineUpgraded { .. } => None,
@@ -274,7 +421,16 @@ impl EventBody {
             | EventBody::PermitOverridden { now, .. }
             | EventBody::Ticked { now, .. }
             | EventBody::CheckRecorded { now, .. }
-            | EventBody::EngineUpgraded { now, .. } => Some(*now),
+            | EventBody::EngineUpgraded { now, .. }
+            | EventBody::SystemDefined { now, .. }
+            | EventBody::SystemRetired { now, .. }
+            | EventBody::IsolationPlanned { now, .. }
+            | EventBody::PointLocked { now, .. }
+            | EventBody::IsolationVerified { now, .. }
+            | EventBody::IsolationJoined { now, .. }
+            | EventBody::IsolationLeft { now, .. }
+            | EventBody::IsolationRemoved { now, .. }
+            | EventBody::IsolationLost { now, .. } => Some(*now),
         }
     }
 }

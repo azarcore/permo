@@ -18,13 +18,16 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use permo_core::{
-    ActivityId, ActorId, Clock, ControlKindId, Decision, ManualClock, PermitId, RoleId, SiteId,
-    SpaceId, TimeWindow, Timestamp, Verdict, WorkTypeId,
+    ActivityId, ActorId, CertificateId, Clock, ControlKindId, Decision, ManualClock, Need,
+    PermitId, PointId, RoleId, SiteId, SpaceId, SystemId, SystemNeed, TimeWindow, Timestamp,
+    Verdict, WorkTypeId,
 };
 use permo_events::dto::{error_name, reason_code_short, state_name};
 use permo_events::{
     Command, CommandEnvelope, DecisionDto, EventBody, OutcomeDto, ReplayError, SignatureInput,
+    SystemDto,
 };
+use permo_mod_isolations::{IsolationPoint, System};
 use permo_mod_permits::{ActorContext, PermitError, PermitState, Transition};
 use permo_mod_zones::load_site_model;
 use permo_pack::{
@@ -121,6 +124,42 @@ enum Action {
     CloseArea,
     ReopenArea,
     ExpectState,
+    DefineSystem,
+    RetireSystem,
+    PlanIsolation,
+    LockPoint,
+    VerifyIsolation,
+    JoinIsolation,
+    LeaveIsolation,
+    RemoveIsolation,
+    ReportIsolationLost,
+    /// Emergency override of a permit (spec §15.9): `reason`, `category`,
+    /// `minutes`.
+    Override,
+}
+
+/// One isolation point of a `define_system` step.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PointStep {
+    id: String,
+    space: String,
+    /// Defaults to the id.
+    name: Option<String>,
+    #[serde(default = "default_method")]
+    method: String,
+}
+
+fn default_method() -> String {
+    "Lock and tag".into()
+}
+
+/// One system a `create_permit` step's work needs isolated or live.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NeedStep {
+    system: String,
+    need: Need,
 }
 
 #[derive(Debug, Deserialize)]
@@ -145,16 +184,35 @@ struct Step {
     reason: Option<String>,
     /// Offered holder for a `handover` transition (accepted by `accept_handover`).
     handover_to: Option<String>,
+    /// System of `define_system`, `retire_system` and `lock_point`.
+    system: Option<String>,
+    /// Systems of `plan_isolation`.
+    systems: Option<Vec<String>>,
+    /// Point of `lock_point`.
+    point: Option<String>,
+    /// Certificate of the isolation actions.
+    certificate: Option<String>,
+    /// Spaces a `define_system` system serves.
+    serves: Option<Vec<String>>,
+    /// Points of a `define_system` system.
+    points: Option<Vec<PointStep>>,
+    /// Systems a `create_permit` permit needs isolated or live.
+    needs: Option<Vec<NeedStep>>,
+    /// Category of an `override`.
+    category: Option<String>,
+    /// Duration of an `override`, in minutes.
+    minutes: Option<u32>,
     expect: Option<String>,
     expect_reason: Option<String>,
 }
 
-const STATE_NAMES: [&str; 12] = [
+const STATE_NAMES: [&str; 13] = [
     "draft",
     "requested",
     "approved",
     "approved_blocked",
     "active",
+    "active_overridden",
     "suspended",
     "suspended_system",
     "awaiting_close",
@@ -225,6 +283,12 @@ enum Op {
         holder: ActorId,
         volume: Shape,
         window: TimeWindow,
+        systems: Vec<SystemNeed>,
+    },
+    /// An isolation command by `actor` (signed by the recorded executor).
+    Isolation {
+        actor: ActorContext,
+        command: IsolationOp,
     },
     Transition {
         actor: ActorContext,
@@ -236,6 +300,13 @@ enum Op {
         permit: PermitId,
         control: ControlKindId,
     },
+    Override {
+        actor: ActorContext,
+        permit: PermitId,
+        reason: String,
+        category: String,
+        minutes: u32,
+    },
     CloseArea {
         area: ActivityId,
         volume: Shape,
@@ -244,6 +315,89 @@ enum Op {
     ReopenArea {
         area: ActivityId,
     },
+}
+
+/// The isolation commands a scenario can run.
+enum IsolationOp {
+    DefineSystem(System),
+    RetireSystem(SystemId),
+    Plan(CertificateId, Vec<SystemId>),
+    Lock(CertificateId, SystemId, PointId),
+    Verify(CertificateId),
+    Join(CertificateId, PermitId),
+    Leave(CertificateId, PermitId),
+    Remove(CertificateId),
+    ReportLost(CertificateId, String),
+}
+
+impl IsolationOp {
+    /// The command recording it (unsigned; the executor signs it).
+    fn command(self) -> Command {
+        match self {
+            IsolationOp::DefineSystem(system) => Command::DefineSystem {
+                system: SystemDto::from(&system),
+                signature: None,
+            },
+            IsolationOp::RetireSystem(system) => Command::RetireSystem {
+                system,
+                signature: None,
+            },
+            IsolationOp::Plan(certificate, systems) => Command::PlanIsolation {
+                certificate,
+                systems,
+                signature: None,
+            },
+            IsolationOp::Lock(certificate, system, point) => Command::LockPoint {
+                certificate,
+                system,
+                point,
+                signature: None,
+            },
+            IsolationOp::Verify(certificate) => Command::VerifyIsolation {
+                certificate,
+                signature: None,
+            },
+            IsolationOp::Join(certificate, permit) => Command::JoinIsolation {
+                certificate,
+                permit,
+                signature: None,
+            },
+            IsolationOp::Leave(certificate, permit) => Command::LeaveIsolation {
+                certificate,
+                permit,
+                signature: None,
+            },
+            IsolationOp::Remove(certificate) => Command::RemoveIsolation {
+                certificate,
+                signature: None,
+            },
+            IsolationOp::ReportLost(certificate, reason) => Command::ReportIsolationLost {
+                certificate,
+                reason,
+                signature: None,
+            },
+        }
+    }
+
+    /// Runs it on the in-memory runtime.
+    fn run(self, rt: &mut SiteRuntime, actor: &ActorContext, now: Timestamp) -> Observed {
+        let unit = |_| None;
+        match self {
+            IsolationOp::DefineSystem(system) => done(rt.define_system(actor, system), unit),
+            IsolationOp::RetireSystem(system) => done(rt.retire_system(actor, &system), unit),
+            IsolationOp::Plan(c, systems) => done(rt.plan_isolation(actor, c, systems), unit),
+            IsolationOp::Lock(c, system, point) => {
+                done(rt.lock_point(actor, &c, &system, &point, now), |_| None)
+            }
+            IsolationOp::Verify(c) => done(rt.verify_isolation(actor, &c, now), unit),
+            IsolationOp::Join(c, permit) => done(rt.join_isolation(actor, &c, &permit), unit),
+            IsolationOp::Leave(c, permit) => done(rt.leave_isolation(actor, &c, &permit), unit),
+            IsolationOp::Remove(c) => done(rt.remove_isolation(actor, &c, now), |_| None),
+            IsolationOp::ReportLost(c, reason) => {
+                done(rt.report_isolation_lost(actor, &c, reason, now), |_| None)
+            }
+        }
+    }
 }
 
 /// A failed mutating operation: `name` is the `error:<Variant>` name.
@@ -339,9 +493,21 @@ impl Executor for Memory {
                 holder,
                 volume,
                 window,
+                systems,
             } => done(
-                rt.permit_create(permit, &permit_type, holder, volume, window, Vec::new()),
+                rt.permit_create(permit, &permit_type, holder, volume, window, systems),
                 |()| None,
+            ),
+            Op::Isolation { actor, command } => command.run(rt, &actor, now),
+            Op::Override {
+                actor,
+                permit,
+                reason,
+                category,
+                minutes,
+            } => done(
+                rt.override_permit(&actor, &permit, reason, category, minutes, now),
+                |s: PermitState| Some(state_name(&s).to_string()),
             ),
             Op::Transition {
                 actor,
@@ -420,11 +586,8 @@ impl Recorded {
             .signable_action()
             .and_then(|a| self.svc.state().runtime.site.packs().statement(a))
             .map(|(_, s)| SignatureInput::of(s, now));
-        match &mut command {
-            Command::Transition { signature, .. }
-            | Command::ConfirmControl { signature, .. }
-            | Command::ActivatePacks { signature, .. } => *signature = sig,
-            _ => {}
+        if let Some(slot) = command.signature_mut() {
+            *slot = sig;
         }
         command
     }
@@ -476,6 +639,7 @@ impl Executor for Recorded {
                 holder,
                 volume,
                 window,
+                systems,
             } => (
                 admin,
                 Command::CreatePermit {
@@ -484,6 +648,24 @@ impl Executor for Recorded {
                     holder: self.id(&holder)?,
                     volume,
                     window,
+                    systems,
+                },
+            ),
+            Op::Isolation { actor, command } => (Some(self.id(&actor.id)?), command.command()),
+            Op::Override {
+                actor,
+                permit,
+                reason,
+                category,
+                minutes,
+            } => (
+                Some(self.id(&actor.id)?),
+                Command::Override {
+                    permit,
+                    reason,
+                    category,
+                    duration_minutes: minutes,
+                    signature: None,
                 },
             ),
             Op::Transition {
@@ -544,7 +726,17 @@ impl Executor for Recorded {
             | EventBody::PermitCreated { outcome, .. }
             | EventBody::ControlConfirmed { outcome, .. }
             | EventBody::AreaClosed { outcome, .. }
-            | EventBody::AreaReopened { outcome, .. } => recorded_outcome(outcome, None),
+            | EventBody::AreaReopened { outcome, .. }
+            | EventBody::SystemDefined { outcome, .. }
+            | EventBody::SystemRetired { outcome, .. }
+            | EventBody::IsolationPlanned { outcome, .. }
+            | EventBody::PointLocked { outcome, .. }
+            | EventBody::IsolationVerified { outcome, .. }
+            | EventBody::IsolationJoined { outcome, .. }
+            | EventBody::IsolationLeft { outcome, .. }
+            | EventBody::IsolationRemoved { outcome, .. }
+            | EventBody::IsolationLost { outcome, .. }
+            | EventBody::PermitOverridden { outcome, .. } => recorded_outcome(outcome, None),
             other => {
                 return Err(ScenarioError::Execution(format!(
                     "unexpected event {}",
@@ -659,12 +851,22 @@ impl<E: Executor> Runner<'_, E> {
                         let permit = need(index, "permit", step.permit.as_ref())?;
                         let permit_type = need(index, "permit_type", step.permit_type.as_ref())?;
                         let holder = need(index, "holder", step.holder.as_ref())?;
+                        let systems = step
+                            .needs
+                            .iter()
+                            .flatten()
+                            .map(|n| SystemNeed {
+                                system: SystemId::new(n.system.as_str()),
+                                need: n.need,
+                            })
+                            .collect();
                         Op::CreatePermit {
                             permit: PermitId::new(permit.as_str()),
                             permit_type: permit_type.clone(),
                             holder: ActorId::new(holder.as_str()),
                             volume: self.volume(index, step)?,
                             window: self.window(index, step, false)?,
+                            systems,
                         }
                     }
                     Action::Transition => {
@@ -699,6 +901,27 @@ impl<E: Executor> Runner<'_, E> {
                             area: ActivityId::new(area.as_str()),
                         }
                     }
+                    Action::DefineSystem
+                    | Action::RetireSystem
+                    | Action::PlanIsolation
+                    | Action::LockPoint
+                    | Action::VerifyIsolation
+                    | Action::JoinIsolation
+                    | Action::LeaveIsolation
+                    | Action::RemoveIsolation
+                    | Action::ReportIsolationLost => Op::Isolation {
+                        actor: self.actor(index, step)?,
+                        command: isolation_op(index, step)?,
+                    },
+                    Action::Override => Op::Override {
+                        actor: self.actor(index, step)?,
+                        permit: PermitId::new(
+                            need(index, "permit", step.permit.as_ref())?.as_str(),
+                        ),
+                        reason: need(index, "reason", step.reason.as_ref())?.clone(),
+                        category: need(index, "category", step.category.as_ref())?.clone(),
+                        minutes: *need(index, "minutes", step.minutes.as_ref())?,
+                    },
                     Action::Check | Action::ExpectState => {
                         return Err(invalid(index, "unreachable action"));
                     }
@@ -817,6 +1040,73 @@ fn evaluate(
         }
         (_, Observed::Done(r)) => Ok(result_outcome(expect, expect_reason, r)),
     }
+}
+
+/// The isolation operation of an isolation step (its fields checked).
+fn isolation_op(index: usize, step: &Step) -> Result<IsolationOp, ScenarioError> {
+    let certificate = || -> Result<CertificateId, ScenarioError> {
+        Ok(CertificateId::new(
+            need(index, "certificate", step.certificate.as_ref())?.as_str(),
+        ))
+    };
+    let system = || -> Result<SystemId, ScenarioError> {
+        Ok(SystemId::new(
+            need(index, "system", step.system.as_ref())?.as_str(),
+        ))
+    };
+    let permit = || -> Result<PermitId, ScenarioError> {
+        Ok(PermitId::new(
+            need(index, "permit", step.permit.as_ref())?.as_str(),
+        ))
+    };
+    Ok(match step.action {
+        Action::DefineSystem => {
+            let id = system()?;
+            IsolationOp::DefineSystem(System {
+                name: id.as_str().to_string(),
+                kind: "plant".into(),
+                serves: need(index, "serves", step.serves.as_ref())?
+                    .iter()
+                    .map(|s| SpaceId::new(s.as_str()))
+                    .collect(),
+                points: need(index, "points", step.points.as_ref())?
+                    .iter()
+                    .map(|p| IsolationPoint {
+                        id: PointId::new(p.id.as_str()),
+                        name: p.name.clone().unwrap_or_else(|| p.id.clone()),
+                        space: SpaceId::new(p.space.as_str()),
+                        method: p.method.clone(),
+                    })
+                    .collect(),
+                id,
+                retired: false,
+            })
+        }
+        Action::RetireSystem => IsolationOp::RetireSystem(system()?),
+        Action::PlanIsolation => IsolationOp::Plan(
+            certificate()?,
+            need(index, "systems", step.systems.as_ref())?
+                .iter()
+                .map(|s| SystemId::new(s.as_str()))
+                .collect(),
+        ),
+        Action::LockPoint => IsolationOp::Lock(
+            certificate()?,
+            system()?,
+            PointId::new(need(index, "point", step.point.as_ref())?.as_str()),
+        ),
+        Action::VerifyIsolation => IsolationOp::Verify(certificate()?),
+        Action::JoinIsolation => IsolationOp::Join(certificate()?, permit()?),
+        Action::LeaveIsolation => IsolationOp::Leave(certificate()?, permit()?),
+        Action::RemoveIsolation => IsolationOp::Remove(certificate()?),
+        Action::ReportIsolationLost => IsolationOp::ReportLost(
+            certificate()?,
+            step.reason
+                .clone()
+                .unwrap_or_else(|| "reported lost".into()),
+        ),
+        _ => return Err(invalid(index, "not an isolation action")),
+    })
 }
 
 fn invalid(index: usize, message: impl Into<String>) -> ScenarioError {

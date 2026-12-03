@@ -28,10 +28,6 @@ const MAX_REASON_CHARS: usize = 500;
 #[derive(Clone, Debug, Default)]
 pub struct PermitBook {
     permits: BTreeMap<PermitId, Permit>,
-    /// Whether `Request` enforces `isolation = "required"`
-    /// (`IsolationRequired`). Off by default until the recorded commands can
-    /// name systems (isolations Task 4): see [`PermitBook::enforce_isolation_required`].
-    isolation_required: bool,
 }
 
 /// Is `t` allowed from `state` (spec §9 diagram; handover keeps the state)?
@@ -271,14 +267,6 @@ impl PermitBook {
         PermitBook::default()
     }
 
-    /// Turns the `IsolationRequired` check of `Request` on or off (isolations
-    /// design §5.3). INTERIM: off by default because `CreatePermit` cannot
-    /// name systems yet, so every recorded electrical or gas permit under
-    /// pack 0.3.0 would be refused; it must be on by default once it can.
-    pub fn enforce_isolation_required(&mut self, on: bool) {
-        self.isolation_required = on;
-    }
-
     pub fn get(&self, id: &PermitId) -> Option<&Permit> {
         self.permits.get(id)
     }
@@ -450,8 +438,7 @@ impl PermitBook {
         let mut decision = None;
         let next = match t {
             Transition::Request => {
-                if self.isolation_required
-                    && isolation_required(site.packs(), permit)
+                if isolation_required(site.packs(), permit)
                     && permit.systems_needing(Need::Isolated).is_empty()
                 {
                     return Err(PermitError::IsolationRequired);

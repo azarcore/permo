@@ -8,13 +8,15 @@
     clippy::indexing_slicing
 )]
 
-use std::collections::BTreeMap;
+mod support;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use chrono::{TimeZone, Utc};
 use permo_core::{
-    ActivityId, ActorId, ControlKindId, PermitId, RoleId, SpaceId, TimeWindow, Timestamp,
-    WorkTypeId,
+    ActivityId, ActorId, CertificateId, ControlKindId, Need, PermitId, PointId, RoleId, SpaceId,
+    SystemId, SystemNeed, TimeWindow, Timestamp, WorkTypeId,
 };
 use permo_events::*;
 use permo_mod_permits::Transition;
@@ -168,18 +170,34 @@ impl Log {
         )
     }
 
+    /// Creates a permit held by alice. Under a pack requiring isolation for
+    /// its type, it names `supply` and joins `c-supply` (set up first by the
+    /// admin; see `support`); the `PermitCreated` body is returned.
     fn create(&mut self, now: Timestamp, id: &str, ty: &str, volume: Shape) -> EventBody {
-        self.run(
+        let permit_type = format!("facility-maintenance/{ty}");
+        let systems = support::needs_for(&self.state, &permit_type);
+        let isolated = !systems.is_empty();
+        if isolated {
+            for command in support::supply_setup(&self.state) {
+                self.run(Some("root"), now, command);
+            }
+        }
+        let created = self.run(
             Some("alice"),
             now,
             Command::CreatePermit {
                 permit: PermitId::new(id),
-                permit_type: format!("facility-maintenance/{ty}"),
+                permit_type,
                 holder: ActorId::new("alice"),
                 volume,
                 window: win(8, 12),
+                systems,
             },
-        )
+        );
+        if isolated {
+            self.run(Some("alice"), now, support::join_supply(id));
+        }
+        created
     }
 
     fn transition(&mut self, now: Timestamp, actor: &str, id: &str, t: Transition) -> EventBody {
@@ -210,19 +228,8 @@ impl Log {
 
 /// `command` with its signature set to the active packs' statement for its
 /// action, re-authenticated at `at` (unchanged if not signable).
-fn signed(state: &SiteState, mut command: Command, at: Timestamp) -> Command {
-    let sig = command
-        .signable_action()
-        .and_then(|a| state.runtime.site.packs().statement(a))
-        .map(|(_, s)| SignatureInput::of(s, at));
-    match &mut command {
-        Command::Transition { signature, .. }
-        | Command::ConfirmControl { signature, .. }
-        | Command::ActivatePacks { signature, .. }
-        | Command::Override { signature, .. } => *signature = sig,
-        _ => {}
-    }
-    command
+fn signed(state: &SiteState, command: Command, at: Timestamp) -> Command {
+    support::signed(state, command, at)
 }
 
 fn activation_signature(state: &SiteState, at: Timestamp) -> Option<SignatureInput> {
@@ -832,6 +839,7 @@ fn sr_aud_007_non_finite_volume_rejected_without_event() {
                 holder: ActorId::new("alice"),
                 volume: volume.clone(),
                 window: win(9, 10),
+                systems: Vec::new(),
             },
         );
         assert_invalid(
@@ -895,10 +903,14 @@ fn sr_aud_007_out_of_range_year_rejected_without_event() {
 
 #[test]
 fn engine_history_is_ordered_and_ends_with_current() {
-    assert_eq!(ENGINE_VERSION, "0.3.0");
+    assert_eq!(ENGINE_VERSION, "0.4.0");
     assert_eq!(
         ENGINE_HISTORY,
-        &[("0.2.0", Replay::Exact), ("0.3.0", Replay::Current)]
+        &[
+            ("0.2.0", Replay::Exact),
+            ("0.3.0", Replay::Exact),
+            ("0.4.0", Replay::Current)
+        ]
     );
     let (last, how) = ENGINE_HISTORY.last().unwrap();
     assert_eq!((*last, *how), (ENGINE_VERSION, Replay::Current));
@@ -936,7 +948,7 @@ fn engine_history_is_ordered_and_ends_with_current() {
 fn only_a_newer_unknown_engine_is_an_inability() {
     let unknown = |v: &str| ReplayError::UnknownEngine { recorded: v.into() };
     assert!(unknown("9.9.9").is_inability());
-    assert!(unknown("0.4.0").is_inability());
+    assert!(unknown("0.5.0").is_inability());
     for v in ["0.1.0", "0.0.0-other", "not-a-version", ""] {
         assert!(!unknown(v).is_inability(), "{v}");
     }
@@ -945,7 +957,7 @@ fn only_a_newer_unknown_engine_is_an_inability() {
 #[test]
 fn sr_eng_013_unknown_or_newer_engine_refused() {
     // Unknown at the start of a log, and newer than the running engine.
-    for version in ["0.0.0-other", "0.1.0", "0.4.0", "9.9.9"] {
+    for version in ["0.0.0-other", "0.1.0", "0.5.0", "9.9.9"] {
         match SiteState::create(&site_created_by(version), &resolver()) {
             Err(ReplayError::UnknownEngine { recorded }) => assert_eq!(recorded, version),
             Err(e) => panic!("expected UnknownEngine, got {e}"),
@@ -961,7 +973,7 @@ fn sr_eng_013_unknown_or_newer_engine_refused() {
     // upgrade that goes backwards.
     let mut log = Log::on("0.2.0");
     let up = log.state.upgrade(at(7, 0), &log.resolver).unwrap();
-    for to in ["0.4.0", "0.1.0"] {
+    for to in ["0.5.0", "0.1.0"] {
         let mut bad = up.clone();
         if let EventBody::EngineUpgraded { to: t, .. } = &mut bad {
             *t = to.into();
@@ -1267,6 +1279,7 @@ fn encoding_of_existing_events_unchanged() {
             signing: vec![],
             permits: vec![],
             activities: vec![],
+            isolations: IsolationsRecord::default(),
         },
     };
     assert_eq!(
@@ -1813,99 +1826,34 @@ fn carries_effects(body: &EventBody) -> bool {
     )
 }
 
-/// A 0.3.0 site pinned to the vendored golden pack.
-fn golden_log(engine: &str) -> Log {
-    let resolver = golden_resolver();
-    let (pin, _) = resolver.0.iter().next().unwrap();
-    let model = SiteModel::from_toml_str("site_model.toml", &model_text()).unwrap();
-    let created = EventBody::SiteCreated {
-        site: model.site.as_str().to_string(),
-        engine_version: engine.into(),
-        site_model_toml: model_text(),
-        vocabulary_toml: std::fs::read_to_string(VOCAB).unwrap(),
-        packs: vec![pin.clone()],
-        admins: vec!["root".into()],
-    };
-    let state = SiteState::create(&created, &resolver).unwrap();
-    Log {
-        state,
-        bodies: vec![created],
-        resolver,
-    }
+/// The 0.3.0 day of `golden/zero_three_log.jsonl` (recorded by engine
+/// 0.3.0, which this build replays exactly): every kind of effect, ending
+/// with the gas-line permit Active (the 0.4.1-test engine refuses gas-line
+/// work, see `tests/breaking.rs`).
+fn zero_three_day() -> Log {
+    golden_day(GOLDEN_ZERO_THREE, ZERO_THREE_SHA, golden_resolver())
 }
 
-/// The 0.3.0 day behind `golden/zero_three_log.jsonl`: every kind of
-/// effect, ending with the gas-line permit Active (the 0.3.1-test engine
-/// refuses gas-line work, see `tests/breaking.rs`).
-fn zero_three_day() -> Log {
-    let mut log = golden_log("0.3.0");
-    log.grant(at(7, 0), "alice", "requester");
-    log.grant(at(7, 0), "bob", "area-authority");
-    log.grant(at(7, 0), "ivan", "issuer");
-    log.grant(at(7, 0), "fran", "fire-watch");
-    log.grant(at(7, 0), "zed", "requester");
-    log.run(
-        Some("root"),
-        at(7, 1),
-        Command::RevokeRole {
-            actor: ActorId::new("zed"),
-            role: RoleId::new("requester"),
-        },
-    );
-    log.create(at(7, 5), "gas", "gas-line-work", plant_room());
-    log.transition(at(7, 10), "alice", "gas", Transition::Request);
-    log.transition(at(7, 20), "bob", "gas", Transition::Approve);
-    log.transition(at(8, 0), "ivan", "gas", Transition::Issue);
-    log.create(at(8, 5), "hot", "hot-work", near_plant_room());
-    log.transition(at(8, 10), "alice", "hot", Transition::Request);
-    log.transition(at(8, 15), "bob", "hot", Transition::Approve);
-    log.run(
-        Some("fran"),
-        at(8, 20),
-        Command::ConfirmControl {
-            permit: PermitId::new("hot"),
-            control: ControlKindId::new("fire-watch"),
-            signature: None,
-        },
-    );
-    log.run(
-        Some("alice"),
-        at(8, 25),
-        Command::Check {
-            work_type: WorkTypeId::new("facility-maintenance/hot-work"),
-            volume: near_plant_room(),
-            window: win(9, 10),
-        },
-    );
-    let pin = log.resolver.0.keys().next().unwrap().clone();
-    log.run(
-        Some("root"),
-        at(8, 30),
-        Command::ActivatePacks {
-            packs: vec![pin],
-            signature: None,
-        },
-    );
-    log.run(
-        Some("bob"),
-        at(9, 0),
-        Command::CloseArea {
-            area: ActivityId::new("closure"),
-            label: "Gas leak".into(),
-            volume: plant_room(),
-            window: win(9, 11),
-        },
-    );
-    log.run(
-        Some("bob"),
-        at(11, 0),
-        Command::ReopenArea {
-            area: ActivityId::new("closure"),
-        },
-    );
-    log.transition(at(11, 5), "ivan", "gas", Transition::Resume);
-    log.run(None, at(11, 10), Command::Tick);
-    log
+/// Captured from engine 0.3.0; must never change.
+const ZERO_THREE_SHA: &str = "300a57f57018dab152fa084cdb4488ffb9b393ad361167c042926817ef718a49";
+const UPGRADED_SHA: &str = "b6bafdb347cf5922699e1cd8eafad9d9834c8d2d1e972e63186a351486599e4b";
+const PACK_CHANGE_SHA: &str = "1fc08a6313fd79ed6a9d33d2ec65d9aa4a63ddef3a85a3d0292a83fbbdef00ea";
+
+/// A recorded golden log (pinned by `sha`), replayed: its bodies and the
+/// state they rebuild. Replay re-executes every event and requires it to
+/// reproduce its recorded bytes.
+fn golden_day(text: &str, sha: &str, resolver: MemoryResolver) -> Log {
+    assert_eq!(hex::encode(sha2::Sha256::digest(text.as_bytes())), sha);
+    let bodies: Vec<EventBody> = text.lines().map(|l| decode(l).unwrap()).collect();
+    for (line, body) in text.lines().zip(&bodies) {
+        assert_eq!(encode(body).unwrap(), line);
+    }
+    let state = replay(&bodies, &resolver).unwrap();
+    Log {
+        state,
+        bodies,
+        resolver,
+    }
 }
 
 /// Rebuilds a log from `effects` alone (`apply_recorded`), whatever its
@@ -2013,15 +1961,6 @@ fn effects_recorded_from_zero_three_and_replay_exactly() {
     let reopened = effects_at(&day, |b| matches!(b, EventBody::AreaReopened { .. }));
     assert_eq!(reopened.areas_reopened, vec!["closure".to_string()]);
     assert_eq!(reopened.activities_removed, vec!["closure".to_string()]);
-
-    // The golden 0.3.0 log (read by the engine-variant tests) is exactly
-    // this day as recorded by engine 0.3.0.
-    let text: String = day
-        .bodies
-        .iter()
-        .map(|b| encode(b).unwrap() + "\n")
-        .collect();
-    assert_eq!(text, GOLDEN_ZERO_THREE);
 }
 
 #[test]
@@ -2069,7 +2008,8 @@ const GOLDEN_UPGRADED: &str = include_str!("golden/zero_two_upgraded_log.jsonl")
 
 /// A site created on 0.2.0 (the golden log's first nine events, the gas
 /// permit Active), upgraded to 0.3.0 at 08:05, then a little 0.3.0 work.
-/// Behind `golden/zero_two_upgraded_log.jsonl`, read by `tests/breaking.rs`.
+/// (`golden/zero_two_upgraded_log.jsonl`, read by `tests/breaking.rs`, is
+/// this day as recorded by engine 0.3.0, upgrading to 0.3.0.)
 fn zero_two_upgraded_day() -> Log {
     let mut log = old_site(9);
     let up = log.state.upgrade(at(8, 5), &log.resolver).unwrap();
@@ -2092,11 +2032,11 @@ fn checkpoint_recorded_and_compared_on_reexecution() {
         panic!("engine_upgraded");
     };
     assert_eq!(checkpoint.seq, up_at as i64 + 1);
-    assert_eq!(checkpoint.engine, "0.3.0");
+    assert_eq!(checkpoint.engine, ENGINE_VERSION);
     assert!(checkpoint.permits.iter().all(|p| p.created.is_some()));
     assert!(checkpoint.activities.iter().any(|a| a.id == "permit:gas"));
 
-    // All segments are re-executed under 0.3.0 (0.2.0 is exact).
+    // All segments are re-executed under 0.4.0 (0.2.0 is exact).
     let plan = replay_plan(&log.bodies).unwrap();
     assert_eq!(plan.start_seq, 1);
     assert!(
@@ -2132,13 +2072,12 @@ fn checkpoint_recorded_and_compared_on_reexecution() {
     let at_upgrade = replay(&log.bodies[..=up_at], &log.resolver).unwrap();
     assert!(loaded.same_state(&at_upgrade));
 
-    // The golden copy read by the engine-variant tests.
-    let text: String = log
-        .bodies
-        .iter()
-        .map(|b| encode(b).unwrap() + "\n")
-        .collect();
-    assert_eq!(text, GOLDEN_UPGRADED);
+    // The golden copy read by the engine-variant tests (the same day as
+    // recorded by engine 0.3.0) still replays exactly, its checkpoint
+    // re-computed byte for byte.
+    let golden = golden_day(GOLDEN_UPGRADED, UPGRADED_SHA, golden_resolver());
+    assert_eq!(golden.state.effective_engine(), "0.3.0");
+    assert_eq!(golden.state.seq, log.state.seq);
 }
 
 // ---- the live guard never refuses a legal command (proptest) ----
@@ -2311,6 +2250,7 @@ mod guard {
                     holder: ActorId::new("alice"),
                     volume: place(*pl),
                     window: win(8, 12),
+                    systems: Vec::new(),
                 },
             ),
             Op::Transition { permit, t, actor } => {
@@ -2471,36 +2411,12 @@ fn two_pack_resolver() -> (MemoryResolver, PackPin) {
     (resolver, pin)
 }
 
-/// A 0.3.0 day behind `golden/pack_change_log.jsonl`: a general-maintenance
+/// The 0.3.0 day of `golden/pack_change_log.jsonl`: a general-maintenance
 /// permit is closed and a hot-work permit approved (by `area-authority`)
 /// under 0.2.0; then 0.2.1 is activated.
 fn pack_change_day() -> Log {
-    let mut log = golden_log("0.3.0");
-    let (resolver, v2) = two_pack_resolver();
-    log.resolver = resolver;
-    log.grant(at(7, 0), "alice", "requester");
-    log.grant(at(7, 0), "bob", "area-authority");
-    log.grant(at(7, 0), "ivan", "issuer");
-    log.create(at(7, 5), "gm", "general-maintenance", far_box(50.0));
-    log.transition(at(7, 10), "alice", "gm", Transition::Request);
-    log.transition(at(7, 15), "bob", "gm", Transition::Approve);
-    log.transition(at(8, 0), "ivan", "gm", Transition::Issue);
-    log.transition(at(8, 30), "alice", "gm", Transition::Complete);
-    log.transition(at(8, 35), "bob", "gm", Transition::Close);
-    log.create(at(8, 40), "hot", "hot-work", far_box(30.0));
-    log.transition(at(8, 45), "alice", "hot", Transition::Request);
-    log.transition(at(8, 50), "bob", "hot", Transition::Approve);
-    let activated = log.run(
-        Some("root"),
-        at(9, 0),
-        Command::ActivatePacks {
-            packs: vec![v2],
-            signature: None,
-        },
-    );
-    assert_eq!(outcome(&activated), OutcomeDto::Ok);
-    log.run(None, at(9, 5), Command::Tick);
-    log
+    let (resolver, _) = two_pack_resolver();
+    golden_day(GOLDEN_PACK_CHANGE, PACK_CHANGE_SHA, resolver)
 }
 
 #[test]
@@ -2530,7 +2446,7 @@ fn checkpoint_survives_pack_changes() {
     );
     let up = EventBody::EngineUpgraded {
         from: "0.2.0".into(),
-        to: ENGINE_VERSION.into(),
+        to: cp.engine.clone(),
         now: log.state.last_now.unwrap(),
         rechecks: vec![],
         checkpoint: cp,
@@ -2548,10 +2464,607 @@ fn checkpoint_survives_pack_changes() {
             .unwrap()
             .same_state(&log.state)
     );
-    let text: String = log
+    // The day moves on to the running engine; the checkpoint of the
+    // upgrade loads back, and the whole log replays.
+    let mut log = log;
+    let up = log.state.upgrade(at(9, 10), &log.resolver).unwrap();
+    log.bodies.push(up);
+    assert!(
+        replay(&log.bodies, &log.resolver)
+            .unwrap()
+            .same_state(&log.state)
+    );
+}
+
+// ---- isolations (engine 0.4.0) ----
+
+const GOLDEN_ZERO_FOUR: &str = include_str!("golden/zero_four_log.jsonl");
+/// Recorded by engine 0.4.0 (`zero_four_day`); must never change.
+const ZERO_FOUR_SHA: &str = "4fc01c7e96981e27a65dc42552109f301b793316f68822a463973c177434e89a";
+
+fn lv_board() -> SystemDto {
+    SystemDto {
+        id: "lv-board".into(),
+        name: "LV board 2".into(),
+        kind: "electrical".into(),
+        serves: vec!["L2-office".into(), "L2-plant-room".into()],
+        points: vec![
+            PointDto {
+                id: "b1".into(),
+                name: "Breaker 2.4".into(),
+                space: "L2-plant-room".into(),
+                method: "Open breaker 2.4, lock and tag".into(),
+            },
+            PointDto {
+                id: "b2".into(),
+                name: "Isolator 2.1".into(),
+                space: "L2-office".into(),
+                method: "Open isolator, lock and tag".into(),
+            },
+        ],
+    }
+}
+
+fn cid(s: &str) -> CertificateId {
+    CertificateId::new(s)
+}
+
+fn sid(s: &str) -> SystemId {
+    SystemId::new(s)
+}
+
+impl Log {
+    /// Creates a permit held by alice naming `systems` exactly.
+    fn create_with(
+        &mut self,
+        now: Timestamp,
+        id: &str,
+        ty: &str,
+        volume: Shape,
+        systems: Vec<SystemNeed>,
+    ) -> EventBody {
+        self.run(
+            Some("alice"),
+            now,
+            Command::CreatePermit {
+                permit: PermitId::new(id),
+                permit_type: format!("facility-maintenance/{ty}"),
+                holder: ActorId::new("alice"),
+                volume,
+                window: win(8, 12),
+                systems,
+            },
+        )
+    }
+
+    /// Plans `c` over `lv-board`, locks both points and verifies it (ian).
+    fn verified_lv(&mut self, h: u32, c: &str) {
+        let c = cid(c);
+        self.run(
+            Some("ian"),
+            at(h, 0),
+            Command::PlanIsolation {
+                certificate: c.clone(),
+                systems: vec![sid("lv-board")],
+                signature: None,
+            },
+        );
+        for (m, point) in [(1, "b1"), (2, "b2")] {
+            self.run(
+                Some("ian"),
+                at(h, m),
+                Command::LockPoint {
+                    certificate: c.clone(),
+                    system: sid("lv-board"),
+                    point: PointId::new(point),
+                    signature: None,
+                },
+            );
+        }
+        self.run(
+            Some("ian"),
+            at(h, 3),
+            Command::VerifyIsolation {
+                certificate: c,
+                signature: None,
+            },
+        );
+    }
+
+    fn join(&mut self, now: Timestamp, c: &str, permit: &str) -> EventBody {
+        self.run(
+            Some("alice"),
+            now,
+            Command::JoinIsolation {
+                certificate: cid(c),
+                permit: PermitId::new(permit),
+                signature: None,
+            },
+        )
+    }
+}
+
+fn office() -> Shape {
+    let model = SiteModel::from_toml_str("site_model.toml", &model_text()).unwrap();
+    model
+        .space_shape(&SpaceId::new("L2-office"))
+        .unwrap()
+        .clone()
+}
+
+/// The 0.4.0 day behind `golden/zero_four_log.jsonl`: every isolation event
+/// kind. An electrical permit `E1` (lv-board isolated) and a live-work
+/// permit `T1` (lv-board live): the first lock suspends T1; E1 is issued
+/// under certificate C1, suspended when C1 is reported lost, leaves it,
+/// resumes under C2 and is closed (leaving C2 in the same event); both
+/// certificates are removed and T1 resumes. No gas-line work, so the
+/// 0.4.1-test variant replays it exactly too.
+fn zero_four_day() -> Log {
+    let mut log = vendored_v3_log();
+    for (actor, role) in [
+        ("alice", "requester"),
+        ("bob", "area-authority"),
+        ("ivan", "issuer"),
+        ("fran", "fire-watch"),
+    ] {
+        log.grant(at(7, 0), actor, role);
+    }
+    log.grant(at(7, 0), "ian", "isolation-authority");
+    let define = |system: SystemDto| Command::DefineSystem {
+        system,
+        signature: None,
+    };
+    log.run(Some("ian"), at(7, 1), define(lv_board()));
+    let mut pump = lv_board();
+    pump.id = "old-pump".into();
+    pump.name = "Old pump".into();
+    pump.kind = "mechanical".into();
+    log.run(Some("ian"), at(7, 2), define(pump));
+    log.run(
+        Some("ian"),
+        at(7, 3),
+        Command::RetireSystem {
+            system: sid("old-pump"),
+            signature: None,
+        },
+    );
+    let need = |n: Need| {
+        vec![SystemNeed {
+            system: sid("lv-board"),
+            need: n,
+        }]
+    };
+    log.create_with(
+        at(7, 5),
+        "E1",
+        "electrical-work",
+        office(),
+        need(Need::Isolated),
+    );
+    log.transition(at(7, 6), "alice", "E1", Transition::Request);
+    log.transition(at(7, 7), "bob", "E1", Transition::Approve);
+    log.create_with(
+        at(7, 10),
+        "T1",
+        "general-maintenance",
+        office(),
+        need(Need::Live),
+    );
+    log.transition(at(7, 11), "alice", "T1", Transition::Request);
+    log.transition(at(7, 12), "bob", "T1", Transition::Approve);
+    log.transition(at(8, 0), "ivan", "T1", Transition::Issue);
+    assert_eq!(log.state_of("T1"), "active");
+
+    log.verified_lv(8, "C1");
+    assert_eq!(log.state_of("T1"), "suspended_system");
+    log.join(at(8, 5), "C1", "E1");
+    log.transition(at(8, 10), "ivan", "E1", Transition::Issue);
+    assert_eq!(log.state_of("E1"), "active");
+
+    let lost = log.run(
+        Some("alice"),
+        at(9, 0),
+        Command::ReportIsolationLost {
+            certificate: cid("C1"),
+            reason: "Breaker 2.4 found closed".into(),
+            signature: None,
+        },
+    );
+    assert_eq!(outcome_any(&lost), OutcomeDto::Ok);
+    assert_eq!(log.state_of("E1"), "suspended_system");
+    log.run(
+        Some("alice"),
+        at(9, 5),
+        Command::LeaveIsolation {
+            certificate: cid("C1"),
+            permit: PermitId::new("E1"),
+            signature: None,
+        },
+    );
+    log.verified_lv(10, "C2");
+    log.join(at(10, 5), "C2", "E1");
+    log.transition(at(10, 10), "ivan", "E1", Transition::Resume);
+    assert_eq!(log.state_of("E1"), "active");
+    log.transition(at(11, 0), "alice", "E1", Transition::Complete);
+    let closed = log.transition(at(11, 5), "bob", "E1", Transition::Close);
+    let EventBody::PermitTransitioned { left, .. } = &closed else {
+        panic!("{closed:?}");
+    };
+    assert_eq!(left, &vec!["C2".to_string()]);
+    for (m, c) in [(10, "C2"), (11, "C1")] {
+        let removed = log.run(
+            Some("ian"),
+            at(11, m),
+            Command::RemoveIsolation {
+                certificate: cid(c),
+                signature: None,
+            },
+        );
+        assert_eq!(outcome_any(&removed), OutcomeDto::Ok);
+    }
+    log.transition(at(11, 15), "ivan", "T1", Transition::Resume);
+    assert_eq!(log.state_of("T1"), "active");
+    log.run(None, at(11, 20), Command::Tick);
+    log
+}
+
+/// Pack facility-maintenance 0.3.0 (isolations), vendored so the golden
+/// 0.4.0 log keeps resolving whatever later versions of the pack change.
+const GOLDEN_PACK_V3: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/golden/facility-maintenance-v3"
+);
+
+/// A site on the running engine pinned to the vendored pack 0.3.0.
+fn vendored_v3_log() -> Log {
+    let sources = read_pack_sources(Path::new(GOLDEN_PACK_V3)).unwrap();
+    let pin = pin_of(&sources);
+    assert_eq!(pin.version, "0.3.0");
+    let resolver = MemoryResolver(BTreeMap::from([(pin.clone(), sources)]));
+    let model = SiteModel::from_toml_str("site_model.toml", &model_text()).unwrap();
+    let created = EventBody::SiteCreated {
+        site: model.site.as_str().to_string(),
+        engine_version: ENGINE_VERSION.into(),
+        site_model_toml: model_text(),
+        vocabulary_toml: std::fs::read_to_string(VOCAB).unwrap(),
+        packs: vec![pin],
+        admins: vec!["root".into()],
+    };
+    let state = SiteState::create(&created, &resolver).unwrap();
+    Log {
+        state,
+        bodies: vec![created],
+        resolver,
+    }
+}
+
+const ISOLATION_KINDS: [&str; 9] = [
+    "system_defined",
+    "system_retired",
+    "isolation_planned",
+    "point_locked",
+    "isolation_verified",
+    "isolation_joined",
+    "isolation_left",
+    "isolation_removed",
+    "isolation_lost",
+];
+
+#[test]
+fn zero_three_log_replays_exactly_under_0_4_0() {
+    let mut day = zero_three_day();
+    assert_eq!(day.state.effective_engine(), "0.3.0");
+    // Every event is re-executed and reproduces its recorded bytes.
+    let plan = replay_plan(&day.bodies).unwrap();
+    assert_eq!(plan.start_seq, 1);
+    assert!(
+        plan.segments
+            .iter()
+            .all(|s| s.mode == SegmentMode::Reexecuted)
+    );
+    // The checkpoint round trip holds (and records no isolations).
+    let cp = day.state.checkpoint();
+    assert!(cp.isolations.is_empty());
+    let up = EventBody::EngineUpgraded {
+        from: "0.2.0".into(),
+        to: cp.engine.clone(),
+        now: day.state.last_now.unwrap(),
+        rechecks: vec![],
+        checkpoint: cp,
+    };
+    assert!(!encode(&up).unwrap().contains("isolations"));
+    let loaded =
+        SiteState::from_checkpoint(&day.bodies[0], &up, day.state.seq, &day.resolver).unwrap();
+    assert!(loaded.same_state(&day.state));
+    // Upgrading to 0.4.0 is recorded and replays; the 0.3.0 gas permit
+    // carries on (named no systems, in flight under the old pack).
+    let up = day.state.upgrade(at(11, 30), &day.resolver).unwrap();
+    day.bodies.push(up);
+    assert_eq!(day.state.effective_engine(), "0.4.0");
+    assert_eq!(day.state_of("gas"), "active");
+    let replayed = replay(&day.bodies, &day.resolver).unwrap();
+    assert!(replayed.same_state(&day.state));
+}
+
+#[test]
+fn isolation_events_replay_exactly() {
+    let day = zero_four_day();
+    let kinds: BTreeSet<&str> = day.bodies.iter().map(EventBody::kind).collect();
+    for kind in ISOLATION_KINDS {
+        assert!(kinds.contains(kind), "{kind} missing");
+    }
+    for body in &day.bodies {
+        assert_eq!(decode(&encode(body).unwrap()).unwrap(), *body);
+        if ISOLATION_KINDS.contains(&body.kind()) {
+            assert!(body.effects().is_some(), "{body:?}");
+            assert!(
+                !matches!(outcome_any(body), OutcomeDto::Error { .. }),
+                "{body:?}"
+            );
+        }
+    }
+    let replayed = replay(&day.bodies, &day.resolver).unwrap();
+    assert!(replayed.same_state(&day.state));
+    // The golden 0.4.0 log (read by the engine-variant tests too).
+    let text: String = day
         .bodies
         .iter()
         .map(|b| encode(b).unwrap() + "\n")
         .collect();
-    assert_eq!(text, GOLDEN_PACK_CHANGE);
+    assert_eq!(text, GOLDEN_ZERO_FOUR);
+    assert_eq!(
+        hex::encode(sha2::Sha256::digest(GOLDEN_ZERO_FOUR.as_bytes())),
+        ZERO_FOUR_SHA
+    );
+}
+
+/// The outcome of any event kind with one.
+fn outcome_any(body: &EventBody) -> OutcomeDto {
+    let v = serde_json::to_value(body).unwrap();
+    serde_json::from_value(v["outcome"].clone()).unwrap()
+}
+
+fn effects_of<'a>(log: &'a Log, kind: &str, nth: usize) -> &'a Effects {
+    log.bodies
+        .iter()
+        .filter(|b| b.kind() == kind)
+        .nth(nth)
+        .and_then(EventBody::effects)
+        .unwrap()
+}
+
+#[test]
+fn isolation_effects_rebuild_state() {
+    let day = zero_four_day();
+    // Applied as recorded, the log rebuilds exactly the re-executed state:
+    // the isolation book, the held systems, permits' systems and the live
+    // systems of their activities.
+    let rebuilt = recorded(&day.bodies, &day.resolver).unwrap();
+    assert!(rebuilt.same_state(&day.state));
+    assert_eq!(rebuilt.runtime.isolations, day.state.runtime.isolations);
+    // Prefixes too (certificates held and joined mid-day).
+    for n in 2..day.bodies.len() {
+        let prefix = &day.bodies[..n];
+        let a = recorded(prefix, &day.resolver).unwrap();
+        let b = replay(prefix, &day.resolver).unwrap();
+        assert!(a.same_state(&b), "prefix {n}");
+    }
+    // What the effects carry.
+    let defined = effects_of(&day, "system_defined", 0);
+    assert_eq!(defined.systems.len(), 1);
+    assert_eq!(defined.systems[0].id, "lv-board");
+    assert!(!defined.systems[0].retired);
+    assert_eq!(defined.signer_role.as_deref(), Some(ISOLATION_AUTHORITY));
+    let retired = effects_of(&day, "system_retired", 0);
+    assert!(retired.systems[0].retired);
+    let created = day
+        .bodies
+        .iter()
+        .find(|b| matches!(b, EventBody::PermitCreated { permit, .. } if permit == "E1"))
+        .and_then(EventBody::effects)
+        .unwrap();
+    let origin = created.permits[0].created.as_ref().unwrap();
+    assert_eq!(origin.systems[0].system, sid("lv-board"));
+    let first_lock = effects_of(&day, "point_locked", 0);
+    let c1 = &first_lock.certificates[0];
+    assert_eq!(c1.points[0].locked_by.as_deref(), Some("ian"));
+    assert!(matches!(c1.state, CertificateStateRecord::Draft));
+    // The first lock re-checked T1 (live work) and suspended it.
+    assert!(first_lock.permits.iter().any(|p| p.id == "T1"
+        && matches!(
+            p.state,
+            PermitStateRecord::Suspended {
+                by_system: true,
+                ..
+            }
+        )));
+    // T1's activity (added on approval) carries its live systems.
+    let approved_t1 = day
+        .bodies
+        .iter()
+        .find(|b| matches!(b, EventBody::PermitTransitioned { permit, transition: TransitionDto::Approve, .. } if permit == "T1"))
+        .and_then(EventBody::effects)
+        .unwrap();
+    let activity = &approved_t1.activities_added[0];
+    assert_eq!(activity.live_systems, vec!["lv-board".to_string()]);
+    let joined = effects_of(&day, "isolation_joined", 0);
+    assert_eq!(joined.certificates[0].joined, vec!["E1".to_string()]);
+    assert_eq!(joined.signer_role, None);
+    let lost = effects_of(&day, "isolation_lost", 0);
+    assert!(matches!(
+        lost.certificates[0].state,
+        CertificateStateRecord::Lost { .. }
+    ));
+    assert!(lost.permits.iter().any(|p| p.id == "E1"));
+    let closed = day
+        .bodies
+        .iter()
+        .find(|b| matches!(b, EventBody::PermitTransitioned { permit, transition: TransitionDto::Close, .. } if permit == "E1"))
+        .and_then(EventBody::effects)
+        .unwrap();
+    assert_eq!(closed.certificates[0].id, "C2");
+    assert!(closed.certificates[0].joined.is_empty());
+    assert!(day.state.runtime.site.held_systems().is_empty());
+}
+
+#[test]
+fn checkpoint_carries_isolations() {
+    let day = zero_four_day();
+    // A checkpoint taken mid-day (C1 lost and joined, C2 verified) and at
+    // the end both load back into exactly the state they were taken from.
+    let mid = day
+        .bodies
+        .iter()
+        .position(|b| b.kind() == "isolation_joined" && matches!(b, EventBody::IsolationJoined { certificate, .. } if certificate == "C2"))
+        .unwrap();
+    for n in [mid + 1, day.bodies.len()] {
+        let state = replay(&day.bodies[..n], &day.resolver).unwrap();
+        let cp = state.checkpoint();
+        assert_eq!(
+            cp.isolations
+                .systems
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["lv-board", "old-pump"]
+        );
+        assert_eq!(cp.isolations.certificates.len(), 2);
+        let up = EventBody::EngineUpgraded {
+            from: "0.3.0".into(),
+            to: cp.engine.clone(),
+            now: state.last_now.unwrap(),
+            rechecks: vec![],
+            checkpoint: cp,
+        };
+        assert!(encode(&up).unwrap().contains("\"isolations\""));
+        let loaded =
+            SiteState::from_checkpoint(&day.bodies[0], &up, state.seq, &day.resolver).unwrap();
+        assert!(loaded.same_state(&state), "checkpoint at {n}");
+        assert_eq!(
+            loaded.runtime.site.held_systems(),
+            state.runtime.site.held_systems()
+        );
+    }
+    // A checkpoint whose certificate names a permit that does not exist is
+    // refused.
+    let state = replay(&day.bodies[..=mid], &day.resolver).unwrap();
+    let mut cp = state.checkpoint();
+    cp.isolations.certificates[1].joined = vec!["nobody".into()];
+    let up = EventBody::EngineUpgraded {
+        from: "0.3.0".into(),
+        to: cp.engine.clone(),
+        now: state.last_now.unwrap(),
+        rechecks: vec![],
+        checkpoint: cp,
+    };
+    assert!(matches!(
+        SiteState::from_checkpoint(&day.bodies[0], &up, state.seq, &day.resolver),
+        Err(ReplayError::Inconsistent { .. })
+    ));
+}
+
+#[test]
+fn tampered_certificate_effects_rejected() {
+    let day = zero_four_day();
+    let nth = |kind: &str, n: usize| {
+        day.bodies
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.kind() == kind)
+            .nth(n)
+            .map(|(i, _)| i)
+            .unwrap()
+    };
+    type Tamper = Box<dyn Fn(&mut Effects)>;
+    let cases: Vec<(usize, Tamper)> = vec![
+        // A lock recorded by someone else.
+        (
+            nth("point_locked", 0),
+            Box::new(|fx: &mut Effects| {
+                fx.certificates[0].points[0].locked_by = Some("bob".into());
+            }),
+        ),
+        // A planned certificate already Verified (an impossible jump).
+        (
+            nth("isolation_planned", 0),
+            Box::new(|fx: &mut Effects| {
+                fx.certificates[0].state = CertificateStateRecord::Verified;
+            }),
+        ),
+        // A join recorded on another (unknown) certificate.
+        (
+            nth("isolation_joined", 0),
+            Box::new(|fx: &mut Effects| {
+                fx.certificates[0].id = "C9".into();
+            }),
+        ),
+        // A certificate changed by an event that does not concern it.
+        (
+            nth("isolation_verified", 0),
+            Box::new(|fx: &mut Effects| {
+                let mut other = fx.certificates[0].clone();
+                other.id = "C0".into();
+                fx.certificates.insert(0, other);
+            }),
+        ),
+        // A retired system revived by an unrelated event.
+        (
+            nth("isolation_planned", 0),
+            Box::new(|fx: &mut Effects| {
+                fx.systems.push(SystemRecord {
+                    id: "old-pump".into(),
+                    name: "Old pump".into(),
+                    kind: "mechanical".into(),
+                    serves: vec!["L2-office".into()],
+                    points: vec![],
+                    retired: false,
+                });
+            }),
+        ),
+        // A loss that keeps the certificate Verified.
+        (
+            nth("isolation_lost", 0),
+            Box::new(|fx: &mut Effects| {
+                fx.certificates[0].state = CertificateStateRecord::Verified;
+            }),
+        ),
+        // A close that leaves the permit joined.
+        (
+            nth("permit_transitioned", 0)
+                .max(
+                    day.bodies
+                        .iter()
+                        .position(|b| matches!(b, EventBody::PermitTransitioned { left, .. } if !left.is_empty()))
+                        .unwrap(),
+                ),
+            Box::new(|fx: &mut Effects| {
+                fx.certificates[0].joined = vec!["E1".into()];
+            }),
+        ),
+        // A removal recorded by a role that may not remove.
+        (
+            nth("isolation_removed", 0),
+            Box::new(|fx: &mut Effects| {
+                fx.signer_role = Some("issuer".into());
+            }),
+        ),
+    ];
+    for (i, tamper) in cases {
+        let mut bodies = day.bodies.clone();
+        tamper(bodies[i].effects_mut().unwrap());
+        let kind = bodies[i].kind();
+        match recorded(&bodies, &day.resolver) {
+            Err(ReplayError::Inconsistent { seq, .. }) => {
+                assert_eq!(seq, i as i64 + 1, "{kind}")
+            }
+            other => panic!("{kind}: expected Inconsistent, got {:?}", other.err()),
+        }
+        assert!(
+            matches!(
+                replay(&bodies, &day.resolver),
+                Err(ReplayError::Divergence { .. })
+            ),
+            "{kind}"
+        );
+    }
 }

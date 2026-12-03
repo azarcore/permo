@@ -278,10 +278,11 @@ impl IsolationBook {
     }
 
     /// → Lost, from any holding state. Joined permits stay joined and are
-    /// returned (the runtime suspends them). Reporting an already Lost
-    /// certificate is a no-op that keeps the first report and returns the
-    /// joined permits again. Refused for a Removed certificate and for a
-    /// Draft with no lock (it holds nothing).
+    /// returned (the runtime suspends them). Never refused for a known
+    /// certificate (design §5.2): reporting an already Lost certificate is a
+    /// no-op that keeps the first report and returns the joined permits
+    /// again, and reporting one that holds nothing (a Draft with no lock, or
+    /// Removed) is an accepted no-op that returns no permits.
     pub fn report_lost(
         &mut self,
         c: &CertificateId,
@@ -294,7 +295,7 @@ impl IsolationBook {
             return Ok(cert.joined.clone());
         }
         if !cert.holds() {
-            return Err(state_error(cert, "report lost"));
+            return Ok(BTreeSet::new());
         }
         cert.state = CertificateState::Lost {
             reason,
@@ -365,6 +366,21 @@ impl IsolationBook {
             });
         }
         Ok(())
+    }
+
+    /// Inserts or replaces a system as recorded, without any check: only for
+    /// rebuilding a site from recorded effects (the caller checks the
+    /// recorded change first).
+    pub fn put_recorded_system(&mut self, system: System) {
+        self.systems.insert(system.id.clone(), system);
+    }
+
+    /// Inserts or replaces a certificate as recorded, without any check:
+    /// only for rebuilding a site from recorded effects (the caller checks
+    /// the recorded change first).
+    pub fn put_recorded_certificate(&mut self, certificate: Certificate) {
+        self.certificates
+            .insert(certificate.id.clone(), certificate);
     }
 
     /// System `id` (retired included).

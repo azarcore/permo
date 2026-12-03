@@ -1,4 +1,4 @@
-//! Breaking upgrades, run against the test-only engine `0.3.1-test`
+//! Breaking upgrades, run against the test-only engine `0.4.1-test`
 //! (`--features test-engine-variant`), which declares 0.2.0 and 0.3.0 breaking and
 //! refuses all gas-line work (see `permo_runtime::test_variant`).
 #![cfg(feature = "test-engine-variant")]
@@ -118,10 +118,10 @@ fn site_of(bodies: &[EventBody]) -> String {
 
 #[test]
 fn variant_history_declares_older_engines_breaking() {
-    assert_eq!(ENGINE_VERSION, "0.3.1-test");
+    assert_eq!(ENGINE_VERSION, "0.4.1-test");
     assert_eq!(engine_replay("0.3.0"), Some(Replay::Breaking));
     assert_eq!(engine_replay("0.2.0"), Some(Replay::Breaking));
-    assert_eq!(engine_replay("0.3.1-test"), Some(Replay::Current));
+    assert_eq!(engine_replay("0.4.1-test"), Some(Replay::Current));
     let digest = hex::encode(sha2::Sha256::digest(ZERO_THREE.as_bytes()));
     // Captured from engine 0.3.0 (`zero_three_day`); must never change.
     assert_eq!(
@@ -139,7 +139,7 @@ fn breaking_upgrade_applies_recorded_segment() {
     assert_eq!(state.seq, bodies.len() as i64);
     assert_eq!(state.last_now, Some(at(11, 10)));
     // The state the 0.3.0 engine produced, rebuilt from effects only: the
-    // gas permit 0.3.0 approved is still Active (no 0.3.1-test rule ran).
+    // gas permit 0.3.0 approved is still Active (no 0.4.1-test rule ran).
     assert_eq!(state_of(&state, "gas"), "active");
     assert_eq!(state_of(&state, "hot"), "requested");
     assert!(state.roles.has(&ActorId::new("ivan"), "issuer"));
@@ -190,7 +190,7 @@ fn breaking_upgrade_suspends_refused_permit() {
     else {
         panic!("{up:?}");
     };
-    assert_eq!((from.as_str(), to.as_str()), ("0.3.0", "0.3.1-test"));
+    assert_eq!((from.as_str(), to.as_str()), ("0.3.0", "0.4.1-test"));
     let gas = rechecks
         .iter()
         .find(|r| r.activity == "permit:gas")
@@ -207,7 +207,7 @@ fn breaking_upgrade_suspends_refused_permit() {
     assert!(!state.needs_upgrade());
     bodies.push(up);
 
-    // The site carries on under 0.3.1-test, recording effects.
+    // The site carries on under 0.4.1-test, recording effects.
     let env = CommandEnvelope {
         actor: Some(ActorId::new("alice")),
         now: at(11, 20),
@@ -248,7 +248,7 @@ fn breaking_upgrade_suspends_refused_permit() {
     bodies.push(tick);
 
     // The whole log opens: 0.3.0 segment as recorded, the upgrade and the
-    // 0.3.1-test segment re-executed.
+    // 0.4.1-test segment re-executed.
     let reopened = replay(&bodies, &resolver).unwrap();
     assert!(reopened.same_state(&state));
     assert_eq!(state_of(&reopened, "gas"), "suspended_system");
@@ -476,7 +476,7 @@ fn zero_two_site_opens_from_zero_three_checkpoint() {
     assert_eq!(state_of(&state, "gas"), "active");
     assert_eq!(state_of(&state, "hot"), "requested");
 
-    // The upgrade into 0.3.1-test suspends the gas-line permit, and the
+    // The upgrade into 0.4.1-test suspends the gas-line permit, and the
     // whole log reopens: checkpoint, recorded segment, re-executed upgrade.
     let up = state.upgrade(at(8, 30), &resolver).unwrap();
     bodies.push(up);
@@ -519,7 +519,7 @@ fn exact_hop_opens_under_breaking_engine() {
     assert!(replay(&bodies, &resolver).unwrap().same_state(&state));
 
     // Without effects in the 0.3.0 segment, the site opens from the exact
-    // hop's checkpoint (the latest upgrade before the one into 0.3.1-test).
+    // hop's checkpoint (the latest upgrade before the one into 0.4.1-test).
     let mut stripped = bodies.clone();
     if let Some(e) = stripped[3].effects_slot() {
         *e = None;
@@ -680,7 +680,7 @@ fn checkpoint_after_pack_change_loads_under_variant() {
 
 // ---- an earlier start checks no less than loading the checkpoint ----
 
-/// The zero-three log, an exact hop and the upgrade into 0.3.1-test.
+/// The zero-three log, an exact hop and the upgrade into 0.4.1-test.
 fn with_hop() -> (Vec<EventBody>, usize) {
     let resolver = resolver();
     let mut bodies = zero_three();
@@ -789,4 +789,56 @@ fn earlier_start_checks_no_less_than_checkpoint_load() {
         };
     assert_eq!(seq, hop_at as i64 + 1);
     assert!(reason.contains("no site admin"), "{reason}");
+}
+
+// ---- the 0.4.0 log (isolations) under the variant ----
+
+const ZERO_FOUR: &str = include_str!("golden/zero_four_log.jsonl");
+const GOLDEN_PACK_V3: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/golden/facility-maintenance-v3"
+);
+
+/// The variant replays 0.4.0 segments exactly: the isolation day (no
+/// gas-line work, which the variant refuses) re-executes byte for byte, and
+/// its upgrade into 0.4.1-test records a checkpoint carrying the isolation
+/// book that loads back.
+#[test]
+fn zero_four_log_replays_exactly_under_variant() {
+    // Recorded by engine 0.4.0 (`zero_four_day` in `tests/replay.rs`);
+    // must never change.
+    let digest = hex::encode(sha2::Sha256::digest(ZERO_FOUR.as_bytes()));
+    assert_eq!(
+        digest,
+        "4fc01c7e96981e27a65dc42552109f301b793316f68822a463973c177434e89a"
+    );
+    assert_eq!(engine_replay("0.4.0"), Some(Replay::Exact));
+    let s = read_pack_sources(Path::new(GOLDEN_PACK_V3)).unwrap();
+    let pack = load_pack_from_sources(&s).unwrap();
+    let pin = PackPin {
+        id: pack.manifest.id.clone(),
+        version: pack.manifest.version.to_string(),
+        content_hash: content_hash(&s),
+    };
+    let resolver = MemoryResolver(BTreeMap::from([(pin, s)]));
+    let mut bodies: Vec<EventBody> = ZERO_FOUR.lines().map(|l| decode(l).unwrap()).collect();
+    let plan = replay_plan(&bodies).unwrap();
+    assert_eq!(plan.start_seq, 1);
+    assert!(
+        plan.segments
+            .iter()
+            .all(|s| s.mode == SegmentMode::Reexecuted)
+    );
+    let mut state = replay(&bodies, &resolver).unwrap();
+    assert_eq!(state.effective_engine(), "0.4.0");
+    assert_eq!(state.runtime.isolations.certificates().count(), 2);
+    let up = state.upgrade(at(11, 30), &resolver).unwrap();
+    let EventBody::EngineUpgraded { checkpoint, .. } = &up else {
+        panic!("{up:?}");
+    };
+    assert_eq!(checkpoint.isolations.systems.len(), 2);
+    assert_eq!(checkpoint.isolations.certificates.len(), 2);
+    bodies.push(up);
+    let replayed = replay(&bodies, &resolver).unwrap();
+    assert!(replayed.same_state(&state));
 }

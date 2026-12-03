@@ -50,10 +50,7 @@ fn packs(dir: &str) -> PackSet {
 
 fn runtime_with(dir: &str) -> SiteRuntime {
     let model = load_site_model(Path::new(BUILDING)).unwrap();
-    let mut rt = SiteRuntime::new(model, packs(dir)).unwrap();
-    // Interim: off by default until recorded commands can name systems.
-    rt.permits.enforce_isolation_required(true);
-    rt
+    SiteRuntime::new(model, packs(dir)).unwrap()
 }
 
 /// The 0.3.0 pack, with systems `lv-board` (two points) and `gas-supply`.
@@ -284,6 +281,39 @@ fn sr_iso_001_issue_refused_without_verified_isolation() {
     assert_eq!(state(&rt, "elec"), PermitState::Active);
 }
 
+/// A permit that left a Lost certificate while Suspended is no longer
+/// covered: `Resume` is refused until it joins a fresh Verified one.
+#[test]
+fn sr_iso_001_resume_refused_without_verified_isolation() {
+    let mut rt = runtime();
+    elec_active(&mut rt, "elec");
+    rt.report_isolation_lost(&bob(), &cid("c1"), "breaker found closed".into(), at(9, 0))
+        .unwrap();
+    rt.leave_isolation(&alice(), &cid("c1"), &pid("elec"))
+        .unwrap();
+    let err = rt
+        .permit_transition(&ivan(), &pid("elec"), Transition::Resume, at(9, 30))
+        .unwrap_err();
+    assert_eq!(
+        err,
+        RuntimeError::Permit(PermitError::IsolationNotVerified {
+            systems: vec![sid("lv-board")],
+        })
+    );
+    assert!(matches!(
+        state(&rt, "elec"),
+        PermitState::Suspended {
+            by_system: true,
+            ..
+        }
+    ));
+    verified(&mut rt, "c2", &["lv-board"]);
+    rt.join_isolation(&alice(), &cid("c2"), &pid("elec"))
+        .unwrap();
+    go(&mut rt, &ivan(), "elec", Transition::Resume, at(9, 45));
+    assert_eq!(state(&rt, "elec"), PermitState::Active);
+}
+
 #[test]
 fn sr_iso_002_lost_isolation_suspends_joined() {
     let mut rt = runtime();
@@ -436,15 +466,20 @@ fn isolation_commands_need_isolation_authority() {
     // Only the permit holder joins.
     elec_approved(&mut rt, "elec");
     verified(&mut rt, "c2", &["lv-board"]);
-    forbidden(rt.join_isolation(&carol(), &cid("c2"), &pid("elec")));
+    assert_eq!(
+        rt.join_isolation(&carol(), &cid("c2"), &pid("elec")),
+        Err(RuntimeError::NotHolder {
+            permit: pid("elec")
+        })
+    );
     // Reporting a loss needs some role at the site.
     let nobody = ActorContext {
         id: ActorId::new("nobody"),
         roles: BTreeSet::new(),
     };
-    forbidden(
-        rt.report_isolation_lost(&nobody, &cid("c2"), "x".into(), at(9, 0))
-            .map(|_| ()),
+    assert_eq!(
+        rt.report_isolation_lost(&nobody, &cid("c2"), "x".into(), at(9, 0)),
+        Err(RuntimeError::NoSiteRole)
     );
 }
 
@@ -479,7 +514,7 @@ fn create_refuses_unknown_and_retired_systems() {
 }
 
 #[test]
-fn request_refused_without_isolated_system() {
+fn sr_iso_006_request_refused_without_isolated_system() {
     let mut rt = runtime();
     let office = space(&rt, "L2-office");
     // Only a live need: still no isolated system.
@@ -629,7 +664,13 @@ fn close_leaves_certificates() {
     rt.join_isolation(&alice(), &cid("c1"), &pid("other"))
         .unwrap();
     assert_eq!(joined(&rt, "c1"), vec![pid("elec"), pid("other")]);
-    go(&mut rt, &alice(), "other", Transition::Cancel, at(8, 30));
+    // The certificates left are reported with the transition, so the
+    // recording event can carry them (design §5.2: same event).
+    let done = rt
+        .permit_transition_leaving(&alice(), &pid("other"), Transition::Cancel, at(8, 30))
+        .unwrap();
+    assert_eq!(done.state, PermitState::Cancelled);
+    assert_eq!(done.left, vec![cid("c1")]);
     assert_eq!(joined(&rt, "c1"), vec![pid("elec")]);
 
     go(&mut rt, &alice(), "elec", Transition::Complete, at(10, 0));

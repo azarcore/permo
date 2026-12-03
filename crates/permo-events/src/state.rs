@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use chrono::Datelike;
 use permo_core::{
-    ActivityId, ActorId, ControlKindId, PermitId, RoleId, SiteId, TimeError, TimeWindow, Timestamp,
-    WorkTypeId,
+    ActivityId, ActorId, CertificateId, ControlKindId, PermitId, PointId, RoleId, SiteId, SystemId,
+    TimeError, TimeWindow, Timestamp, WorkTypeId,
 };
 use permo_mod_permits::{ActorContext, PermitError, Transition};
 use permo_mod_zones::{SiteModel, ZonesError};
@@ -25,8 +25,8 @@ use crate::command::{
     SignatureInput,
 };
 use crate::dto::{
-    DecisionDto, OutcomeDto, PackPin, RecheckDto, SignatureDto, TransitionDto, WindowDto,
-    error_name, state_name,
+    DecisionDto, OutcomeDto, PackPin, RecheckDto, SignatureDto, SystemDto, TransitionDto,
+    WindowDto, error_name, state_name,
 };
 use crate::effects::{self, Before, Snapshot};
 use crate::encode::{EncodeError, decode, encode};
@@ -164,13 +164,23 @@ fn reduces_risk(command: &Command) -> bool {
             | Transition::AcceptHandover
             | Transition::WithdrawHandover => false,
         },
+        // Recording a lost isolation suspends the work relying on it.
+        Command::ReportIsolationLost { .. } => true,
         Command::ActivatePacks { .. }
         | Command::GrantRole { .. }
         | Command::ReopenArea { .. }
         | Command::CreatePermit { .. }
         | Command::ConfirmControl { .. }
         | Command::Override { .. }
-        | Command::Check { .. } => false,
+        | Command::Check { .. }
+        | Command::DefineSystem { .. }
+        | Command::RetireSystem { .. }
+        | Command::PlanIsolation { .. }
+        | Command::LockPoint { .. }
+        | Command::VerifyIsolation { .. }
+        | Command::JoinIsolation { .. }
+        | Command::LeaveIsolation { .. }
+        | Command::RemoveIsolation { .. } => false,
     }
 }
 
@@ -446,22 +456,125 @@ fn check_window(window: &TimeWindow) -> Result<(), CommandRejected> {
 /// A `Check` volume only needs to be recordable: any other invalid geometry
 /// is answered Red `invalid-input` by the engine and recorded (spec §7.2,
 /// §15.8). `CreatePermit` and `CloseArea` volumes must fully validate.
+/// Longest free-text field of an isolation command, in characters.
+pub const MAX_ISOLATION_TEXT_CHARS: usize = 200;
+
+/// An id or name: non-empty (after trimming) and at most
+/// [`MAX_ISOLATION_TEXT_CHARS`] characters.
+fn check_name(what: &str, value: &str) -> Result<(), CommandRejected> {
+    if value.trim().is_empty() {
+        return Err(invalid(format!("{what} is empty")));
+    }
+    check_text(what, value)
+}
+
+/// Free text of at most [`MAX_ISOLATION_TEXT_CHARS`] characters.
+fn check_text(what: &str, value: &str) -> Result<(), CommandRejected> {
+    if value.chars().count() > MAX_ISOLATION_TEXT_CHARS {
+        return Err(invalid(format!(
+            "{what} is longer than {MAX_ISOLATION_TEXT_CHARS} characters"
+        )));
+    }
+    Ok(())
+}
+
+fn check_system_input(system: &SystemDto) -> Result<(), CommandRejected> {
+    check_name("system id", &system.id)?;
+    check_name("system name", &system.name)?;
+    check_text("system kind", &system.kind)?;
+    for space in &system.serves {
+        check_name("served space id", space)?;
+    }
+    for point in &system.points {
+        check_name("point id", &point.id)?;
+        check_name("point name", &point.name)?;
+        check_name("point space id", &point.space)?;
+        check_text("point method", &point.method)?;
+    }
+    Ok(())
+}
+
+/// Input validation: every value the event will record must be recordable.
+/// A `Check` volume only needs to be recordable: any other invalid geometry
+/// is answered Red `invalid-input` by the engine and recorded (spec §7.2,
+/// §15.8). `CreatePermit` and `CloseArea` volumes must fully validate.
+/// Isolation commands need non-empty ids and names and free text of at most
+/// [`MAX_ISOLATION_TEXT_CHARS`] characters (a loss report's reason is
+/// required); the domain rules (unknown ids, states) are recorded outcomes.
 fn validate_input(env: &CommandEnvelope) -> Result<(), CommandRejected> {
     check_time("command time", env.now)?;
     if let Some(sig) = env.command.signature() {
         check_time("re-authentication time", sig.reauthenticated_at)?;
     }
+    let certificate = |c: &CertificateId| check_name("certificate id", c.as_str());
     match &env.command {
         Command::Check { volume, window, .. } => {
             check_recordable_volume(volume)?;
             check_window(window)
         }
-        Command::CreatePermit { volume, window, .. }
-        | Command::CloseArea { volume, window, .. } => {
+        Command::CreatePermit {
+            volume,
+            window,
+            systems,
+            ..
+        } => {
+            for n in systems {
+                check_name("system id", n.system.as_str())?;
+            }
+            check_volume(volume)?;
+            check_window(window)
+        }
+        Command::CloseArea { volume, window, .. } => {
             check_volume(volume)?;
             check_window(window)
         }
         Command::ActivatePacks { packs, .. } if packs.is_empty() => Err(invalid("no packs")),
+        Command::DefineSystem { system, .. } => check_system_input(system),
+        Command::RetireSystem { system, .. } => check_name("system id", system.as_str()),
+        Command::PlanIsolation {
+            certificate: c,
+            systems,
+            ..
+        } => {
+            certificate(c)?;
+            for s in systems {
+                check_name("system id", s.as_str())?;
+            }
+            Ok(())
+        }
+        Command::LockPoint {
+            certificate: c,
+            system,
+            point,
+            ..
+        } => {
+            certificate(c)?;
+            check_name("system id", system.as_str())?;
+            check_name("point id", point.as_str())
+        }
+        Command::VerifyIsolation { certificate: c, .. }
+        | Command::RemoveIsolation { certificate: c, .. } => certificate(c),
+        Command::JoinIsolation {
+            certificate: c,
+            permit,
+            ..
+        }
+        | Command::LeaveIsolation {
+            certificate: c,
+            permit,
+            ..
+        } => {
+            certificate(c)?;
+            check_name("permit id", permit.as_str())
+        }
+        Command::ReportIsolationLost {
+            certificate: c,
+            reason,
+            ..
+        } => {
+            certificate(c)?;
+            check_name("reason", reason)
+        }
         _ => Ok(()),
     }
 }
@@ -567,6 +680,7 @@ fn envelope_of(body: &EventBody, seq: i64) -> Result<CommandEnvelope, ReplayErro
             holder,
             volume,
             window,
+            systems,
             now,
             ..
         } => (
@@ -578,6 +692,7 @@ fn envelope_of(body: &EventBody, seq: i64) -> Result<CommandEnvelope, ReplayErro
                 holder: ActorId::new(holder.clone()),
                 volume: volume.clone(),
                 window: window_of(seq, window)?,
+                systems: systems.clone(),
             },
         ),
         EventBody::PermitTransitioned {
@@ -633,6 +748,144 @@ fn envelope_of(body: &EventBody, seq: i64) -> Result<CommandEnvelope, ReplayErro
             },
         ),
         EventBody::Ticked { now, .. } => (None, *now, Command::Tick),
+        EventBody::SystemDefined {
+            by,
+            system,
+            now,
+            signature,
+            ..
+        } => (
+            actor(by),
+            *now,
+            Command::DefineSystem {
+                system: system.clone(),
+                signature: sig(signature),
+            },
+        ),
+        EventBody::SystemRetired {
+            by,
+            system,
+            now,
+            signature,
+            ..
+        } => (
+            actor(by),
+            *now,
+            Command::RetireSystem {
+                system: SystemId::new(system.clone()),
+                signature: sig(signature),
+            },
+        ),
+        EventBody::IsolationPlanned {
+            by,
+            certificate,
+            systems,
+            now,
+            signature,
+            ..
+        } => (
+            actor(by),
+            *now,
+            Command::PlanIsolation {
+                certificate: CertificateId::new(certificate.clone()),
+                systems: systems.iter().map(SystemId::new).collect(),
+                signature: sig(signature),
+            },
+        ),
+        EventBody::PointLocked {
+            by,
+            certificate,
+            system,
+            point,
+            now,
+            signature,
+            ..
+        } => (
+            actor(by),
+            *now,
+            Command::LockPoint {
+                certificate: CertificateId::new(certificate.clone()),
+                system: SystemId::new(system.clone()),
+                point: PointId::new(point.clone()),
+                signature: sig(signature),
+            },
+        ),
+        EventBody::IsolationVerified {
+            by,
+            certificate,
+            now,
+            signature,
+            ..
+        } => (
+            actor(by),
+            *now,
+            Command::VerifyIsolation {
+                certificate: CertificateId::new(certificate.clone()),
+                signature: sig(signature),
+            },
+        ),
+        EventBody::IsolationJoined {
+            by,
+            certificate,
+            permit,
+            now,
+            signature,
+            ..
+        } => (
+            actor(by),
+            *now,
+            Command::JoinIsolation {
+                certificate: CertificateId::new(certificate.clone()),
+                permit: PermitId::new(permit.clone()),
+                signature: sig(signature),
+            },
+        ),
+        EventBody::IsolationLeft {
+            by,
+            certificate,
+            permit,
+            now,
+            signature,
+            ..
+        } => (
+            actor(by),
+            *now,
+            Command::LeaveIsolation {
+                certificate: CertificateId::new(certificate.clone()),
+                permit: PermitId::new(permit.clone()),
+                signature: sig(signature),
+            },
+        ),
+        EventBody::IsolationRemoved {
+            by,
+            certificate,
+            now,
+            signature,
+            ..
+        } => (
+            actor(by),
+            *now,
+            Command::RemoveIsolation {
+                certificate: CertificateId::new(certificate.clone()),
+                signature: sig(signature),
+            },
+        ),
+        EventBody::IsolationLost {
+            by,
+            certificate,
+            reason,
+            now,
+            signature,
+            ..
+        } => (
+            actor(by),
+            *now,
+            Command::ReportIsolationLost {
+                certificate: CertificateId::new(certificate.clone()),
+                reason: reason.clone(),
+                signature: sig(signature),
+            },
+        ),
         EventBody::CheckRecorded {
             by,
             work_type,
@@ -1199,7 +1452,8 @@ impl SiteState {
     }
 
     /// Whether two states are the same site state: pins, roles, permits,
-    /// activities (with effects and reach), command time, `seq` and engine.
+    /// activities (with effects and reach), the isolation book and the
+    /// systems it holds, command time, `seq` and engine.
     /// The engine, pack set and spatial index are derived from these.
     pub fn same_state(&self, other: &SiteState) -> bool {
         self.site == other.site
@@ -1220,6 +1474,8 @@ impl SiteState {
                 .site
                 .activities()
                 .eq(other.runtime.site.activities())
+            && self.runtime.isolations == other.runtime.isolations
+            && self.runtime.site.held_systems() == other.runtime.site.held_systems()
     }
 
     fn rechecks(&mut self) -> Vec<RecheckDto> {
@@ -1438,6 +1694,7 @@ impl SiteState {
                 holder,
                 volume,
                 window,
+                systems,
             } => {
                 let r = self.runtime.permit_create(
                     permit.clone(),
@@ -1445,7 +1702,7 @@ impl SiteState {
                     holder.clone(),
                     volume.clone(),
                     window,
-                    Vec::new(),
+                    systems.clone(),
                 );
                 EventBody::PermitCreated {
                     by: by_name,
@@ -1454,6 +1711,7 @@ impl SiteState {
                     holder: holder.as_str().to_string(),
                     volume,
                     window: WindowDto::from(&window),
+                    systems,
                     now,
                     outcome: outcome(&r),
                     effects: None,
@@ -1473,6 +1731,7 @@ impl SiteState {
                         decision: None,
                         rechecks: self.rechecks(),
                         signature: recorded,
+                        left: Vec::new(),
                         effects: None,
                     };
                 }
@@ -1483,7 +1742,12 @@ impl SiteState {
                 );
                 let r = self
                     .runtime
-                    .permit_transition(&ctx, &permit, transition, now);
+                    .permit_transition_leaving(&ctx, &permit, transition, now);
+                let left = match &r {
+                    Ok(o) => o.left.iter().map(|c| c.as_str().to_string()).collect(),
+                    Err(_) => Vec::new(),
+                };
+                let r = r.map(|o| o.state);
                 let decision = if !gated {
                     None
                 } else if let Err(RuntimeError::Permit(PermitError::Blocked(d))) = &r {
@@ -1516,6 +1780,7 @@ impl SiteState {
                     decision,
                     rechecks: self.rechecks(),
                     signature: recorded,
+                    left,
                     effects: None,
                 }
             }
@@ -1594,6 +1859,169 @@ impl SiteState {
                 }
             }
             Command::Tick => self.tick(now),
+            command => self.run_isolation(&by, now, command, unsigned),
+        }
+    }
+
+    /// Executes an isolation command (signature already checked:
+    /// `unsigned` is why it is not valid, if it is not).
+    fn run_isolation(
+        &mut self,
+        by: &ActorId,
+        now: Timestamp,
+        command: Command,
+        unsigned: Option<&'static str>,
+    ) -> EventBody {
+        let ctx = self.ctx(by);
+        let recorded = command.signature().map(SignatureDto::from);
+        let by_name = by.as_str().to_string();
+        let perform =
+            |state: &mut SiteState, f: &dyn Fn(&mut SiteRuntime) -> Result<(), RuntimeError>| {
+                match unsigned {
+                    Some(e) => error(e),
+                    None => outcome(&f(&mut state.runtime)),
+                }
+            };
+        macro_rules! event {
+            ($kind:ident { $($field:ident : $value:expr),* $(,)? }, $outcome:expr) => {{
+                let outcome = $outcome;
+                EventBody::$kind {
+                    by: by_name,
+                    $($field: $value,)*
+                    now,
+                    outcome,
+                    rechecks: self.rechecks(),
+                    signature: recorded,
+                    effects: None,
+                }
+            }};
+        }
+        match command {
+            Command::DefineSystem { system, .. } => {
+                let s = system.to_system();
+                let o = perform(self, &|rt| rt.define_system(&ctx, s.clone()));
+                event!(SystemDefined { system: system }, o)
+            }
+            Command::RetireSystem { system, .. } => {
+                let o = perform(self, &|rt| rt.retire_system(&ctx, &system));
+                event!(
+                    SystemRetired {
+                        system: system.as_str().to_string()
+                    },
+                    o
+                )
+            }
+            Command::PlanIsolation {
+                certificate,
+                systems,
+                ..
+            } => {
+                let o = perform(self, &|rt| {
+                    rt.plan_isolation(&ctx, certificate.clone(), systems.clone())
+                });
+                event!(
+                    IsolationPlanned {
+                        certificate: certificate.as_str().to_string(),
+                        systems: systems.iter().map(|s| s.as_str().to_string()).collect(),
+                    },
+                    o
+                )
+            }
+            Command::LockPoint {
+                certificate,
+                system,
+                point,
+                ..
+            } => {
+                let o = perform(self, &|rt| {
+                    rt.lock_point(&ctx, &certificate, &system, &point, now)
+                        .map(|_| ())
+                });
+                event!(
+                    PointLocked {
+                        certificate: certificate.as_str().to_string(),
+                        system: system.as_str().to_string(),
+                        point: point.as_str().to_string(),
+                    },
+                    o
+                )
+            }
+            Command::VerifyIsolation { certificate, .. } => {
+                let o = perform(self, &|rt| rt.verify_isolation(&ctx, &certificate, now));
+                event!(
+                    IsolationVerified {
+                        certificate: certificate.as_str().to_string()
+                    },
+                    o
+                )
+            }
+            Command::JoinIsolation {
+                certificate,
+                permit,
+                ..
+            } => {
+                let o = perform(self, &|rt| rt.join_isolation(&ctx, &certificate, &permit));
+                event!(
+                    IsolationJoined {
+                        certificate: certificate.as_str().to_string(),
+                        permit: permit.as_str().to_string(),
+                    },
+                    o
+                )
+            }
+            Command::LeaveIsolation {
+                certificate,
+                permit,
+                ..
+            } => {
+                let o = perform(self, &|rt| rt.leave_isolation(&ctx, &certificate, &permit));
+                event!(
+                    IsolationLeft {
+                        certificate: certificate.as_str().to_string(),
+                        permit: permit.as_str().to_string(),
+                    },
+                    o
+                )
+            }
+            Command::RemoveIsolation { certificate, .. } => {
+                let o = perform(self, &|rt| {
+                    rt.remove_isolation(&ctx, &certificate, now).map(|_| ())
+                });
+                event!(
+                    IsolationRemoved {
+                        certificate: certificate.as_str().to_string()
+                    },
+                    o
+                )
+            }
+            Command::ReportIsolationLost {
+                certificate,
+                reason,
+                ..
+            } => {
+                let o = perform(self, &|rt| {
+                    rt.report_isolation_lost(&ctx, &certificate, reason.clone(), now)
+                        .map(|_| ())
+                });
+                event!(
+                    IsolationLost {
+                        certificate: certificate.as_str().to_string(),
+                        reason: reason,
+                    },
+                    o
+                )
+            }
+            Command::ActivatePacks { .. }
+            | Command::GrantRole { .. }
+            | Command::RevokeRole { .. }
+            | Command::CloseArea { .. }
+            | Command::ReopenArea { .. }
+            | Command::CreatePermit { .. }
+            | Command::Transition { .. }
+            | Command::ConfirmControl { .. }
+            | Command::Override { .. }
+            | Command::Tick
+            | Command::Check { .. } => unreachable!("not an isolation command"),
         }
     }
 }
@@ -2005,6 +2433,155 @@ mod tests {
             value_diffs(rec(json!(null), "green"), rec(json!({"a": 2}), "red")).len(),
             2
         );
+    }
+
+    /// Each isolation event kind encodes and decodes to itself, so
+    /// `ensure_recordable` accepts it.
+    #[test]
+    fn isolation_events_round_trip() {
+        use crate::dto::{PointDto, SystemDto};
+        let t = Utc.with_ymd_and_hms(2026, 11, 23, 9, 0, 0).unwrap();
+        let by = || "ian".to_string();
+        let c = || "C1".to_string();
+        let sig = || {
+            Some(SignatureDto {
+                statement_id: "lock-point".into(),
+                statement_version: 1,
+                statement_hash: "ab".into(),
+                reauthenticated_at: t,
+            })
+        };
+        let system = SystemDto {
+            id: "lv".into(),
+            name: "LV board".into(),
+            kind: "electrical".into(),
+            serves: vec!["L2".into()],
+            points: vec![PointDto {
+                id: "b1".into(),
+                name: "Breaker".into(),
+                space: "L2".into(),
+                method: "Open, lock and tag".into(),
+            }],
+        };
+        macro_rules! body {
+            ($kind:ident { $($f:ident : $v:expr),* }) => {
+                EventBody::$kind {
+                    by: by(),
+                    $($f: $v,)*
+                    now: t,
+                    outcome: OutcomeDto::Ok,
+                    rechecks: vec![],
+                    signature: sig(),
+                    effects: Some(crate::effects::Effects::default()),
+                }
+            };
+        }
+        let bodies = vec![
+            body!(SystemDefined {
+                system: system.clone()
+            }),
+            body!(SystemRetired {
+                system: "lv".into()
+            }),
+            body!(IsolationPlanned {
+                certificate: c(),
+                systems: vec!["lv".into()]
+            }),
+            body!(PointLocked {
+                certificate: c(),
+                system: "lv".into(),
+                point: "b1".into()
+            }),
+            body!(IsolationVerified { certificate: c() }),
+            body!(IsolationJoined {
+                certificate: c(),
+                permit: "p1".into()
+            }),
+            body!(IsolationLeft {
+                certificate: c(),
+                permit: "p1".into()
+            }),
+            body!(IsolationRemoved { certificate: c() }),
+            body!(IsolationLost {
+                certificate: c(),
+                reason: "pulled".into()
+            }),
+        ];
+        let kinds: Vec<&str> = bodies.iter().map(EventBody::kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                "system_defined",
+                "system_retired",
+                "isolation_planned",
+                "point_locked",
+                "isolation_verified",
+                "isolation_joined",
+                "isolation_left",
+                "isolation_removed",
+                "isolation_lost"
+            ]
+        );
+        for body in &bodies {
+            assert_eq!(ensure_recordable(body), Ok(()), "{body:?}");
+            let text = encode(body).unwrap();
+            assert!(text.contains(&format!("\"kind\":\"{}\"", body.kind())));
+            assert_eq!(decode(&text).unwrap(), *body);
+            assert_eq!(body.actor(), Some("ian"));
+            assert_eq!(body.now(), Some(t));
+            assert!(body.effects().is_some());
+        }
+    }
+
+    /// Isolation commands are refused without an event when an id or name
+    /// is empty or a text field is longer than 200 characters.
+    #[test]
+    fn isolation_input_validated() {
+        let t = Utc.with_ymd_and_hms(2026, 11, 23, 9, 0, 0).unwrap();
+        let env = |command: Command| CommandEnvelope {
+            actor: Some(ActorId::new("a")),
+            now: t,
+            command,
+        };
+        let lost = |certificate: &str, reason: String| Command::ReportIsolationLost {
+            certificate: CertificateId::new(certificate),
+            reason,
+            signature: None,
+        };
+        assert_eq!(validate_input(&env(lost("C1", "x".repeat(200)))), Ok(()));
+        for bad in [
+            lost("C1", "x".repeat(201)),
+            lost("C1", "  ".into()),
+            lost("", "pulled".into()),
+            Command::PlanIsolation {
+                certificate: CertificateId::new("C1"),
+                systems: vec![SystemId::new("")],
+                signature: None,
+            },
+            Command::JoinIsolation {
+                certificate: CertificateId::new("C1"),
+                permit: PermitId::new(""),
+                signature: None,
+            },
+            Command::DefineSystem {
+                system: crate::dto::SystemDto {
+                    id: "lv".into(),
+                    name: String::new(),
+                    kind: "electrical".into(),
+                    serves: vec!["L2".into()],
+                    points: vec![],
+                },
+                signature: None,
+            },
+        ] {
+            assert!(
+                matches!(
+                    validate_input(&env(bad.clone())),
+                    Err(CommandRejected::InvalidInput { .. })
+                ),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]

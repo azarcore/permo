@@ -19,6 +19,37 @@ roles = ["area-authority"]
 id = "ivan"
 roles = ["issuer"]
 
+[[actor]]
+id = "ian"
+roles = ["isolation-authority"]
+
+# Pack 0.3.0 requires gas-line work to name a system it needs isolated, and
+# the permit to join a verified certificate covering it before work starts.
+[[step]]
+action = "define_system"
+actor = "ian"
+system = "gas-supply"
+serves = ["L2-plant-room"]
+points = [{ id = "v1", name = "Gas valve", space = "L2-plant-room", method = "Close valve, lock and tag" }]
+
+[[step]]
+action = "plan_isolation"
+actor = "ian"
+certificate = "C-GAS"
+systems = ["gas-supply"]
+
+[[step]]
+action = "lock_point"
+actor = "ian"
+certificate = "C-GAS"
+system = "gas-supply"
+point = "v1"
+
+[[step]]
+action = "verify_isolation"
+actor = "ian"
+certificate = "C-GAS"
+
 [[step]]
 action = "create_permit"
 permit = "GAS"
@@ -28,6 +59,13 @@ space = "L2-plant-room"
 from = "2026-11-23T08:00:00Z"
 to = "2026-11-23T16:00:00Z"
 expect = "ok"
+needs = [{ system = "gas-supply", need = "isolated" }]
+
+[[step]]
+action = "join_isolation"
+actor = "alice"
+certificate = "C-GAS"
+permit = "GAS"
 
 [[step]]
 action = "transition"
@@ -52,6 +90,7 @@ actor = "ivan"
 expect = "active"
 
 # L2-office starts 10 m from the plant room: inside the 15 m flammable reach.
+
 [[step]]
 at = "2026-11-23T09:00:00Z"
 action = "check"
@@ -63,6 +102,7 @@ expect = "red"
 expect_reason = "hazard:flammable-atmosphere"
 
 # Positive control: 45 m from the plant room on the same level.
+
 [[step]]
 action = "check"
 work_type = "facility-maintenance/hot-work"

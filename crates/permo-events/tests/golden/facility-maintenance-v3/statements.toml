@@ -1,0 +1,143 @@
+[[statement]]
+id = "request"
+action = "request"
+version = 1
+text = "I request this permit for the work, place and time described, and I accept responsibility for carrying it out as described."
+
+[[statement]]
+id = "approve"
+action = "approve"
+version = 1
+text = "I have assessed the work area and approve this permit for the stated time and place."
+
+[[statement]]
+id = "reject"
+action = "reject"
+version = 1
+text = "I have reviewed this permit request and reject it; the work must not start on it."
+
+[[statement]]
+id = "issue"
+action = "issue"
+version = 1
+text = "I confirm the area, the controls and the people are ready, and I issue this permit so the work may start."
+
+[[statement]]
+id = "suspend"
+action = "suspend"
+version = 1
+text = "I suspend this permit; all work under it must stop safely until it is resumed."
+
+[[statement]]
+id = "resume"
+action = "resume"
+version = 1
+text = "I have re-checked the area and the controls and I resume this permit so the work may continue."
+
+[[statement]]
+id = "complete"
+action = "complete"
+version = 1
+text = "I confirm the work is finished and the area has been left safe."
+
+[[statement]]
+id = "close"
+action = "close"
+version = 1
+text = "I have inspected the area after the work and I close this permit."
+
+[[statement]]
+id = "cancel"
+action = "cancel"
+version = 1
+text = "I cancel this permit; no further work may be done under it."
+
+[[statement]]
+id = "handover"
+action = "handover"
+version = 1
+text = "I hand this permit over to another person, who must accept it before taking over the work."
+
+[[statement]]
+id = "accept-handover"
+action = "accept_handover"
+version = 1
+text = "I accept this permit as handed over to me and I take responsibility for the work under it."
+
+[[statement]]
+id = "withdraw-handover"
+action = "withdraw_handover"
+version = 1
+text = "I withdraw the handover of this permit and keep my responsibility for the work under it."
+
+[[statement]]
+id = "confirm-control"
+action = "confirm_control"
+version = 1
+text = "I have checked in person that this control is in place and working."
+
+[[statement]]
+id = "override"
+action = "override"
+version = 1
+text = "I override a blocking safety rule for the stated reason and category, I accept responsibility for the risk, and I will keep the override as short as possible."
+
+[[statement]]
+id = "activate-packs"
+action = "activate_packs"
+version = 1
+text = "I activate these rule packs on this site, knowing they change which work is allowed here."
+
+[[statement]]
+id = "define-system"
+action = "define_system"
+version = 1
+text = "I define this system and the points that isolate it, and I confirm the list is complete."
+
+[[statement]]
+id = "retire-system"
+action = "retire_system"
+version = 1
+text = "I retire this system; it is no longer in service and needs no isolation."
+
+[[statement]]
+id = "plan-isolation"
+action = "plan_isolation"
+version = 1
+text = "I plan this isolation: the points and the safe position of each are correct for the work."
+
+[[statement]]
+id = "lock-point"
+action = "lock_point"
+version = 1
+text = "I have locked and tagged this isolation point myself and it is in the safe position."
+
+[[statement]]
+id = "verify-isolation"
+action = "verify_isolation"
+version = 1
+text = "I have tested that the system is isolated and dead, and I verify this isolation."
+
+[[statement]]
+id = "join-isolation"
+action = "join_isolation"
+version = 1
+text = "I have read this isolation and I join it; my lock goes on before work under it starts."
+
+[[statement]]
+id = "leave-isolation"
+action = "leave_isolation"
+version = 1
+text = "I have finished and cleared my work under this isolation; I take my lock off and leave it."
+
+[[statement]]
+id = "remove-isolation"
+action = "remove_isolation"
+version = 1
+text = "I confirm everyone has left, all work is clear, and I remove this isolation so the system may return to service."
+
+[[statement]]
+id = "report-isolation-lost"
+action = "report_isolation_lost"
+version = 1
+text = "I report that this isolation can no longer be relied on; all work depending on it must stop."

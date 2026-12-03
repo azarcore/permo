@@ -5,6 +5,9 @@
     clippy::indexing_slicing
 )]
 
+#[path = "../../permo-events/tests/support/mod.rs"]
+mod support;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -12,9 +15,7 @@ use chrono::{TimeZone, Utc};
 use permo_core::{
     ActorId, Clock, ManualClock, PermitId, RoleId, SiteId, SpaceId, TimeWindow, Timestamp,
 };
-use permo_events::{
-    Command, CommandEnvelope, EventBody, OutcomeDto, PackPin, SignatureDto, SignatureInput, dto,
-};
+use permo_events::{Command, CommandEnvelope, EventBody, OutcomeDto, PackPin, SignatureDto, dto};
 use permo_mod_permits::Transition;
 use permo_mod_zones::SiteModel;
 use permo_pack::{PackSources, read_pack_sources};
@@ -134,13 +135,52 @@ async fn svc_execute(
     now: Timestamp,
     command: Command,
 ) -> Result<Executed, ServiceError> {
+    let (command, join) = isolated(svc, command, now).await;
     let command = signed(svc, command, now);
-    svc.execute(CommandEnvelope {
-        actor: actor.map(ActorId::new),
-        now,
-        command,
-    })
-    .await
+    let executed = svc
+        .execute(CommandEnvelope {
+            actor: actor.map(ActorId::new),
+            now,
+            command,
+        })
+        .await?;
+    if let Some(permit) = join {
+        run(svc, Some("alice"), now, support::join_supply(&permit))
+            .await
+            .unwrap();
+    }
+    Ok(executed)
+}
+
+/// A `CreatePermit` of a type the packs require isolation for names
+/// `supply`; `c-supply` is set up first (by root) and the permit (held by
+/// alice) is to join it after creation (the returned permit id). See
+/// `support`.
+async fn isolated(
+    svc: &mut SiteService,
+    mut command: Command,
+    now: Timestamp,
+) -> (Command, Option<String>) {
+    let Command::CreatePermit {
+        permit,
+        permit_type,
+        systems,
+        ..
+    } = &mut command
+    else {
+        return (command, None);
+    };
+    let needs = support::needs_for(svc.state(), permit_type);
+    if needs.is_empty() || !systems.is_empty() {
+        return (command, None);
+    }
+    *systems = needs;
+    let permit = permit.as_str().to_string();
+    for setup in support::supply_setup(svc.state()) {
+        let setup = signed(svc, setup, now);
+        run_unsigned(svc, Some("root"), now, setup).await.unwrap();
+    }
+    (command, Some(permit))
 }
 
 async fn run(
@@ -149,8 +189,14 @@ async fn run(
     now: Timestamp,
     command: Command,
 ) -> Result<EventBody, ServiceError> {
+    let (command, join) = isolated(svc, command, now).await;
     let command = signed(svc, command, now);
-    run_unsigned(svc, actor, now, command).await
+    let body = run_unsigned(svc, actor, now, command).await?;
+    if let Some(permit) = join {
+        let join = signed(svc, support::join_supply(&permit), now);
+        run_unsigned(svc, Some("alice"), now, join).await.unwrap();
+    }
+    Ok(body)
 }
 
 async fn run_unsigned(
@@ -170,18 +216,8 @@ async fn run_unsigned(
 
 /// `command` signed (if signable) with the active packs' statement,
 /// re-authenticated at `at`.
-fn signed(svc: &SiteService, mut command: Command, at: Timestamp) -> Command {
-    let sig = command
-        .signable_action()
-        .and_then(|a| svc.state().runtime.site.packs().statement(a))
-        .map(|(_, s)| SignatureInput::of(s, at));
-    match &mut command {
-        Command::Transition { signature, .. }
-        | Command::ConfirmControl { signature, .. }
-        | Command::ActivatePacks { signature, .. } => *signature = sig,
-        _ => {}
-    }
-    command
+fn signed(svc: &SiteService, command: Command, at: Timestamp) -> Command {
+    support::signed(svc.state(), command, at)
 }
 
 fn grant(actor: &str, role: &str) -> Command {
@@ -198,6 +234,7 @@ fn create_permit(id: &str, ty: &str, volume: Shape) -> Command {
         holder: ActorId::new("alice"),
         volume,
         window: win(8, 12),
+        systems: Vec::new(),
     }
 }
 

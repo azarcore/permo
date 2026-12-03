@@ -302,13 +302,7 @@ impl World {
             tokens.insert(name, token);
         }
         let pin = store
-            .publish_pack(
-                &permo_pack::read_pack_sources(std::path::Path::new(&format!(
-                    "{ROOT}/packs/facility-maintenance"
-                )))
-                .unwrap(),
-                at(6, 0),
-            )
+            .publish_pack(&facility_without_isolation(), at(6, 0))
             .await
             .unwrap();
         let cfg = ServerConfig::from_toml(
@@ -408,4 +402,20 @@ pub fn statement_hash_for(statements: &Value, path: &str, body: &Value) -> Strin
         .and_then(|a| a.iter().find(|s| s["action"] == action.as_str()))
         .and_then(|s| s["hash"].as_str())
         .map_or_else(|| "0".repeat(64), str::to_string)
+}
+
+/// The facility pack with no permit type requiring isolation, for HTTP
+/// tests that are not about isolation: until the server's isolation routes
+/// exist (isolations Task 5), a permit created over HTTP cannot name
+/// systems or join a certificate, so gas-line work under the shipped pack
+/// (`isolation = "required"`) could never be requested over HTTP. The rule
+/// itself is unchanged and proven by the isolation tests.
+pub fn facility_without_isolation() -> permo_pack::PackSources {
+    let mut sources = permo_pack::read_pack_sources(std::path::Path::new(&format!(
+        "{ROOT}/packs/facility-maintenance"
+    )))
+    .unwrap();
+    let types = sources.get_mut("permit_types.toml").unwrap();
+    *types = types.replace("isolation = \"required\"\n", "");
+    sources
 }

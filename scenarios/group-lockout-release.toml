@@ -1,0 +1,194 @@
+# Isolations §5.2: group lockout. Two permits share one certificate; it cannot
+# be removed while either is joined. Closing a permit leaves its certificates;
+# an area authority may leave for a completed permit.
+[scenario]
+name = "group lockout release"
+site = "sites/demo-building.toml"
+packs = ["../packs/facility-maintenance"]
+vocabulary = "../packs/_vocabulary/hazards.toml"
+start = "2026-11-23T07:00:00Z"
+
+[[actor]]
+id = "alice"
+roles = ["requester"]
+
+[[actor]]
+id = "bob"
+roles = ["area-authority"]
+
+[[actor]]
+id = "ivan"
+roles = ["issuer"]
+
+[[actor]]
+id = "ian"
+roles = ["isolation-authority"]
+
+[[step]]
+action = "define_system"
+actor = "ian"
+system = "lv-board"
+serves = ["L2-office", "L2-plant-room"]
+points = [
+  { id = "b1", name = "Breaker 2.4", space = "L2-plant-room", method = "Open breaker 2.4, lock and tag" },
+  { id = "b2", name = "Isolator 2.1", space = "L2-office", method = "Open isolator, lock and tag" },
+]
+
+[[step]]
+action = "create_permit"
+permit = "E1"
+permit_type = "facility-maintenance/electrical-work"
+holder = "alice"
+space = "L2-office"
+from = "2026-11-23T08:00:00Z"
+to = "2026-11-23T16:00:00Z"
+needs = [{ system = "lv-board", need = "isolated" }]
+
+[[step]]
+action = "create_permit"
+permit = "E2"
+permit_type = "facility-maintenance/electrical-work"
+holder = "alice"
+space = "L2-plant-room"
+from = "2026-11-23T08:00:00Z"
+to = "2026-11-23T16:00:00Z"
+needs = [{ system = "lv-board", need = "isolated" }]
+
+[[step]]
+action = "transition"
+permit = "E1"
+transition = "request"
+actor = "alice"
+expect = "requested"
+
+[[step]]
+action = "transition"
+permit = "E1"
+transition = "approve"
+actor = "bob"
+expect = "approved"
+
+[[step]]
+action = "transition"
+permit = "E2"
+transition = "request"
+actor = "alice"
+expect = "requested"
+
+[[step]]
+action = "transition"
+permit = "E2"
+transition = "approve"
+actor = "bob"
+expect = "approved"
+
+[[step]]
+action = "plan_isolation"
+actor = "ian"
+certificate = "C1"
+systems = ["lv-board"]
+
+[[step]]
+action = "lock_point"
+actor = "ian"
+certificate = "C1"
+system = "lv-board"
+point = "b1"
+
+[[step]]
+action = "lock_point"
+actor = "ian"
+certificate = "C1"
+system = "lv-board"
+point = "b2"
+
+[[step]]
+action = "verify_isolation"
+actor = "ian"
+certificate = "C1"
+
+[[step]]
+action = "join_isolation"
+actor = "alice"
+certificate = "C1"
+permit = "E1"
+
+[[step]]
+action = "join_isolation"
+actor = "alice"
+certificate = "C1"
+permit = "E2"
+
+[[step]]
+at = "2026-11-23T08:00:00Z"
+action = "transition"
+permit = "E1"
+transition = "issue"
+actor = "ivan"
+expect = "active"
+
+[[step]]
+action = "transition"
+permit = "E2"
+transition = "issue"
+actor = "ivan"
+expect = "active"
+
+[[step]]
+action = "remove_isolation"
+actor = "ian"
+certificate = "C1"
+expect = "error:PermitsJoined"
+
+[[step]]
+action = "leave_isolation"
+actor = "alice"
+certificate = "C1"
+permit = "E1"
+expect = "error:LeaveNotAllowed"
+
+[[step]]
+at = "2026-11-23T11:00:00Z"
+action = "transition"
+permit = "E1"
+transition = "complete"
+actor = "alice"
+expect = "awaiting_close"
+
+[[step]]
+action = "transition"
+permit = "E1"
+transition = "close"
+actor = "bob"
+expect = "closed"
+
+[[step]]
+action = "remove_isolation"
+actor = "ian"
+certificate = "C1"
+expect = "error:PermitsJoined"
+
+[[step]]
+action = "transition"
+permit = "E2"
+transition = "complete"
+actor = "alice"
+expect = "awaiting_close"
+
+[[step]]
+action = "leave_isolation"
+actor = "bob"
+certificate = "C1"
+permit = "E2"
+
+[[step]]
+action = "remove_isolation"
+actor = "ian"
+certificate = "C1"
+
+[[step]]
+action = "transition"
+permit = "E2"
+transition = "close"
+actor = "bob"
+expect = "closed"

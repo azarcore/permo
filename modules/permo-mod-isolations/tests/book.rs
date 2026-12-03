@@ -305,16 +305,18 @@ fn lost_returns_joined_and_still_holds() {
     b.leave_all(&permit("w1"));
     b.leave_all(&permit("w2"));
     b.remove(&cid("c1")).unwrap();
-    assert!(matches!(
+    assert_eq!(
         b.report_lost(&cid("c1"), "x".into(), &alice(), ts(6)),
-        Err(IsolationError::CertificateState { .. })
-    ));
-    // A Draft with no lock does not hold, so it cannot be lost.
+        Ok(BTreeSet::new())
+    );
+    assert_eq!(cert(&b, "c1").state, CertificateState::Removed);
+    // A Draft with no lock holds nothing: an accepted no-op, still Draft.
     b.plan(cid("c2"), vec![sid("hvac")]).unwrap();
-    assert!(matches!(
+    assert_eq!(
         b.report_lost(&cid("c2"), "x".into(), &alice(), ts(6)),
-        Err(IsolationError::CertificateState { .. })
-    ));
+        Ok(BTreeSet::new())
+    );
+    assert_eq!(cert(&b, "c2").state, CertificateState::Draft);
     // A partly locked Draft holds, so it can be lost.
     b.lock_point(&cid("c2"), &sid("hvac"), &pid("p1"), &alice(), ts(6))
         .unwrap();
@@ -536,14 +538,25 @@ fn redefining_retired_system_revives_it() {
     b.plan(cid("c1"), vec![sid("pump")]).unwrap();
 }
 
+/// Spec §5.2: a loss report is never refused for a known certificate. One
+/// that holds nothing (Removed, or an unlocked Draft) is an accepted no-op.
 #[test]
-fn report_lost_on_removed_refused() {
+fn sr_iso_005_report_lost_on_certificate_holding_nothing_is_a_no_op() {
     let mut b = book();
     verified(&mut b, "c1");
     b.remove(&cid("c1")).unwrap();
-    assert!(matches!(
+    let before = b.clone();
+    assert_eq!(
         b.report_lost(&cid("c1"), "x".into(), &alice(), ts(6)),
-        Err(IsolationError::CertificateState { .. })
-    ));
-    assert_eq!(cert(&b, "c1").state, CertificateState::Removed);
+        Ok(BTreeSet::new())
+    );
+    assert_eq!(b, before);
+    b.plan(cid("c2"), vec![sid("hvac")]).unwrap();
+    let before = b.clone();
+    assert_eq!(
+        b.report_lost(&cid("c2"), "x".into(), &alice(), ts(7)),
+        Ok(BTreeSet::new())
+    );
+    assert_eq!(b, before);
+    assert!(b.held().is_empty());
 }

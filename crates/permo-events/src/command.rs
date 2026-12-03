@@ -2,13 +2,14 @@
 //! recorded as exactly one [`crate::EventBody`].
 
 use permo_core::{
-    ActivityId, ActorId, ControlKindId, PermitId, RoleId, TimeWindow, Timestamp, WorkTypeId,
+    ActivityId, ActorId, CertificateId, ControlKindId, PermitId, PointId, RoleId, SystemId,
+    SystemNeed, TimeWindow, Timestamp, WorkTypeId,
 };
 use permo_mod_permits::Transition;
 use permo_pack::{SignableAction, StatementDef, statement_hash};
 use permo_spatial::Shape;
 
-use crate::dto::PackPin;
+use crate::dto::{PackPin, SystemDto};
 
 /// How long a re-authentication stays valid for signing: a signature's
 /// `reauthenticated_at` must lie in `[now - 120 s, now]`.
@@ -43,8 +44,8 @@ impl SignatureInput {
 }
 
 /// Signable commands (`Transition`, `ConfirmControl`, `ActivatePacks`,
-/// `Override`) carry `signature`; without a valid one they are recorded as
-/// errors.
+/// `Override` and every isolation command) carry `signature`; without a
+/// valid one they are recorded as errors.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     ActivatePacks {
@@ -74,6 +75,9 @@ pub enum Command {
         holder: ActorId,
         volume: Shape,
         window: TimeWindow,
+        /// The systems the work needs isolated or live (isolations design
+        /// §5.3); empty for none.
+        systems: Vec<SystemNeed>,
     },
     Transition {
         permit: PermitId,
@@ -100,6 +104,53 @@ pub enum Command {
         volume: Shape,
         window: TimeWindow,
     },
+    /// Creates or replaces a system (isolations design §5.1).
+    DefineSystem {
+        system: SystemDto,
+        signature: Option<SignatureInput>,
+    },
+    RetireSystem {
+        system: SystemId,
+        signature: Option<SignatureInput>,
+    },
+    /// Plans a Draft isolation certificate over `systems` (design §5.2).
+    PlanIsolation {
+        certificate: CertificateId,
+        systems: Vec<SystemId>,
+        signature: Option<SignatureInput>,
+    },
+    LockPoint {
+        certificate: CertificateId,
+        system: SystemId,
+        point: PointId,
+        signature: Option<SignatureInput>,
+    },
+    VerifyIsolation {
+        certificate: CertificateId,
+        signature: Option<SignatureInput>,
+    },
+    JoinIsolation {
+        certificate: CertificateId,
+        permit: PermitId,
+        signature: Option<SignatureInput>,
+    },
+    LeaveIsolation {
+        certificate: CertificateId,
+        permit: PermitId,
+        signature: Option<SignatureInput>,
+    },
+    RemoveIsolation {
+        certificate: CertificateId,
+        signature: Option<SignatureInput>,
+    },
+    /// Reports a certificate lost; never refused except for malformed input
+    /// or an unknown certificate. `reason` is free text and must not contain
+    /// personal data.
+    ReportIsolationLost {
+        certificate: CertificateId,
+        reason: String,
+        signature: Option<SignatureInput>,
+    },
 }
 
 impl Command {
@@ -112,6 +163,15 @@ impl Command {
             Command::ConfirmControl { .. } => Some(SignableAction::ConfirmControl),
             Command::ActivatePacks { .. } => Some(SignableAction::ActivatePacks),
             Command::Override { .. } => Some(SignableAction::Override),
+            Command::DefineSystem { .. } => Some(SignableAction::DefineSystem),
+            Command::RetireSystem { .. } => Some(SignableAction::RetireSystem),
+            Command::PlanIsolation { .. } => Some(SignableAction::PlanIsolation),
+            Command::LockPoint { .. } => Some(SignableAction::LockPoint),
+            Command::VerifyIsolation { .. } => Some(SignableAction::VerifyIsolation),
+            Command::JoinIsolation { .. } => Some(SignableAction::JoinIsolation),
+            Command::LeaveIsolation { .. } => Some(SignableAction::LeaveIsolation),
+            Command::RemoveIsolation { .. } => Some(SignableAction::RemoveIsolation),
+            Command::ReportIsolationLost { .. } => Some(SignableAction::ReportIsolationLost),
             Command::GrantRole { .. }
             | Command::RevokeRole { .. }
             | Command::CloseArea { .. }
@@ -128,7 +188,36 @@ impl Command {
             Command::Transition { signature, .. }
             | Command::ConfirmControl { signature, .. }
             | Command::ActivatePacks { signature, .. }
-            | Command::Override { signature, .. } => signature.as_ref(),
+            | Command::Override { signature, .. }
+            | Command::DefineSystem { signature, .. }
+            | Command::RetireSystem { signature, .. }
+            | Command::PlanIsolation { signature, .. }
+            | Command::LockPoint { signature, .. }
+            | Command::VerifyIsolation { signature, .. }
+            | Command::JoinIsolation { signature, .. }
+            | Command::LeaveIsolation { signature, .. }
+            | Command::RemoveIsolation { signature, .. }
+            | Command::ReportIsolationLost { signature, .. } => signature.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The signature slot of a signable command (`None` for the others).
+    pub fn signature_mut(&mut self) -> Option<&mut Option<SignatureInput>> {
+        match self {
+            Command::Transition { signature, .. }
+            | Command::ConfirmControl { signature, .. }
+            | Command::ActivatePacks { signature, .. }
+            | Command::Override { signature, .. }
+            | Command::DefineSystem { signature, .. }
+            | Command::RetireSystem { signature, .. }
+            | Command::PlanIsolation { signature, .. }
+            | Command::LockPoint { signature, .. }
+            | Command::VerifyIsolation { signature, .. }
+            | Command::JoinIsolation { signature, .. }
+            | Command::LeaveIsolation { signature, .. }
+            | Command::RemoveIsolation { signature, .. }
+            | Command::ReportIsolationLost { signature, .. } => Some(signature),
             _ => None,
         }
     }

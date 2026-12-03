@@ -1,0 +1,174 @@
+# Isolations §5.2: a lost isolation suspends every permit joined to it; Resume
+# is refused while the permit is joined to the lost certificate, and after it
+# leaves until it joins a fresh verified one.
+[scenario]
+name = "lost isolation suspends"
+site = "sites/demo-building.toml"
+packs = ["../packs/facility-maintenance"]
+vocabulary = "../packs/_vocabulary/hazards.toml"
+start = "2026-11-23T07:00:00Z"
+
+[[actor]]
+id = "alice"
+roles = ["requester"]
+
+[[actor]]
+id = "bob"
+roles = ["area-authority"]
+
+[[actor]]
+id = "ivan"
+roles = ["issuer"]
+
+[[actor]]
+id = "ian"
+roles = ["isolation-authority"]
+
+[[step]]
+action = "define_system"
+actor = "ian"
+system = "lv-board"
+serves = ["L2-office", "L2-plant-room"]
+points = [
+  { id = "b1", name = "Breaker 2.4", space = "L2-plant-room", method = "Open breaker 2.4, lock and tag" },
+  { id = "b2", name = "Isolator 2.1", space = "L2-office", method = "Open isolator, lock and tag" },
+]
+
+[[step]]
+action = "create_permit"
+permit = "E1"
+permit_type = "facility-maintenance/electrical-work"
+holder = "alice"
+space = "L2-office"
+from = "2026-11-23T08:00:00Z"
+to = "2026-11-23T16:00:00Z"
+needs = [{ system = "lv-board", need = "isolated" }]
+
+[[step]]
+action = "transition"
+permit = "E1"
+transition = "request"
+actor = "alice"
+expect = "requested"
+
+[[step]]
+action = "transition"
+permit = "E1"
+transition = "approve"
+actor = "bob"
+expect = "approved"
+
+[[step]]
+action = "plan_isolation"
+actor = "ian"
+certificate = "C1"
+systems = ["lv-board"]
+
+[[step]]
+action = "lock_point"
+actor = "ian"
+certificate = "C1"
+system = "lv-board"
+point = "b1"
+
+[[step]]
+action = "lock_point"
+actor = "ian"
+certificate = "C1"
+system = "lv-board"
+point = "b2"
+
+[[step]]
+action = "verify_isolation"
+actor = "ian"
+certificate = "C1"
+
+[[step]]
+action = "join_isolation"
+actor = "alice"
+certificate = "C1"
+permit = "E1"
+
+[[step]]
+at = "2026-11-23T08:00:00Z"
+action = "transition"
+permit = "E1"
+transition = "issue"
+actor = "ivan"
+expect = "active"
+
+[[step]]
+at = "2026-11-23T09:00:00Z"
+action = "report_isolation_lost"
+actor = "alice"
+certificate = "C1"
+reason = "Breaker 2.4 found closed"
+
+[[step]]
+action = "expect_state"
+permit = "E1"
+state = "suspended_system"
+
+[[step]]
+action = "transition"
+permit = "E1"
+transition = "resume"
+actor = "ivan"
+expect = "error:JoinedToLostIsolation"
+
+[[step]]
+action = "leave_isolation"
+actor = "alice"
+certificate = "C1"
+permit = "E1"
+
+[[step]]
+action = "transition"
+permit = "E1"
+transition = "resume"
+actor = "ivan"
+expect = "error:IsolationNotVerified"
+
+[[step]]
+at = "2026-11-23T09:30:00Z"
+action = "plan_isolation"
+actor = "ian"
+certificate = "C2"
+systems = ["lv-board"]
+
+[[step]]
+action = "lock_point"
+actor = "ian"
+certificate = "C2"
+system = "lv-board"
+point = "b1"
+
+[[step]]
+action = "lock_point"
+actor = "ian"
+certificate = "C2"
+system = "lv-board"
+point = "b2"
+
+[[step]]
+action = "verify_isolation"
+actor = "ian"
+certificate = "C2"
+
+[[step]]
+action = "join_isolation"
+actor = "alice"
+certificate = "C2"
+permit = "E1"
+
+[[step]]
+action = "transition"
+permit = "E1"
+transition = "resume"
+actor = "ivan"
+expect = "active"
+
+[[step]]
+action = "remove_isolation"
+actor = "ian"
+certificate = "C1"

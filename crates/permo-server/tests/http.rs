@@ -812,13 +812,7 @@ async fn world(pool: PgPool, mut cfg: ActorConfig) -> World {
         tokens.insert(name, token);
     }
     let pin = store
-        .publish_pack(
-            &permo_pack::read_pack_sources(std::path::Path::new(&format!(
-                "{ROOT}/packs/facility-maintenance"
-            )))
-            .unwrap(),
-            at(6, 0),
-        )
+        .publish_pack(&facility_without_isolation(), at(6, 0))
         .await
         .unwrap();
     let clock = Arc::new(ManualClock::new(at(7, 0)));
@@ -3404,4 +3398,20 @@ async fn concurrent_guesses_are_bounded(pool: PgPool) {
         }
     }
     assert_eq!((unauthorized, throttled), (5, 45));
+}
+
+/// The facility pack with no permit type requiring isolation, for HTTP
+/// tests that are not about isolation: until the server's isolation routes
+/// exist (isolations Task 5), a permit created over HTTP cannot name
+/// systems or join a certificate, so gas-line work under the shipped pack
+/// (`isolation = "required"`) could never be requested over HTTP. The rule
+/// itself is unchanged and proven by the isolation tests.
+pub fn facility_without_isolation() -> permo_pack::PackSources {
+    let mut sources = permo_pack::read_pack_sources(std::path::Path::new(&format!(
+        "{ROOT}/packs/facility-maintenance"
+    )))
+    .unwrap();
+    let types = sources.get_mut("permit_types.toml").unwrap();
+    *types = types.replace("isolation = \"required\"\n", "");
+    sources
 }

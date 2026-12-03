@@ -1,0 +1,134 @@
+# Isolations §5.3, owner decision 1: an emergency override never skips
+# isolation. Gas-line work blocked by nearby hot work may be overridden only
+# once its gas supply is isolated, verified and joined.
+[scenario]
+name = "override needs isolation"
+site = "sites/demo-building.toml"
+packs = ["../packs/facility-maintenance"]
+vocabulary = "../packs/_vocabulary/hazards.toml"
+start = "2026-11-23T07:00:00Z"
+
+[[actor]]
+id = "alice"
+roles = ["requester"]
+
+[[actor]]
+id = "bob"
+roles = ["area-authority"]
+
+[[actor]]
+id = "ivan"
+roles = ["issuer"]
+
+[[actor]]
+id = "ian"
+roles = ["isolation-authority"]
+
+[[actor]]
+id = "oscar"
+roles = ["override-authority"]
+
+[[step]]
+action = "define_system"
+actor = "ian"
+system = "gas-supply"
+serves = ["L2-plant-room"]
+points = [{ id = "v1", name = "Gas valve", space = "L2-plant-room", method = "Close valve, lock and tag" }]
+
+[[step]]
+action = "create_permit"
+permit = "HOT"
+permit_type = "facility-maintenance/hot-work"
+holder = "alice"
+shape = { type = "box", min = { x = 15, y = 0, z = 4 }, max = { x = 16, y = 10, z = 8 } }
+from = "2026-11-23T08:00:00Z"
+to = "2026-11-23T16:00:00Z"
+
+[[step]]
+action = "transition"
+permit = "HOT"
+transition = "request"
+actor = "alice"
+expect = "requested"
+
+[[step]]
+action = "transition"
+permit = "HOT"
+transition = "approve"
+actor = "bob"
+expect = "approved"
+
+[[step]]
+at = "2026-11-23T08:00:00Z"
+action = "transition"
+permit = "HOT"
+transition = "issue"
+actor = "ivan"
+expect = "active"
+
+[[step]]
+action = "create_permit"
+permit = "GAS"
+permit_type = "facility-maintenance/gas-line-work"
+holder = "alice"
+space = "L2-plant-room"
+from = "2026-11-23T08:00:00Z"
+to = "2026-11-23T16:00:00Z"
+needs = [{ system = "gas-supply", need = "isolated" }]
+
+[[step]]
+action = "transition"
+permit = "GAS"
+transition = "request"
+actor = "alice"
+expect = "requested"
+
+[[step]]
+action = "transition"
+permit = "GAS"
+transition = "approve"
+actor = "bob"
+expect = "error:Blocked"
+
+[[step]]
+at = "2026-11-23T09:00:00Z"
+action = "override"
+actor = "oscar"
+permit = "GAS"
+reason = "Gas leak must be stopped"
+category = "environmental-release"
+minutes = 60
+expect = "error:IsolationNotVerified"
+
+[[step]]
+action = "plan_isolation"
+actor = "ian"
+certificate = "C1"
+systems = ["gas-supply"]
+
+[[step]]
+action = "lock_point"
+actor = "ian"
+certificate = "C1"
+system = "gas-supply"
+point = "v1"
+
+[[step]]
+action = "verify_isolation"
+actor = "ian"
+certificate = "C1"
+
+[[step]]
+action = "join_isolation"
+actor = "alice"
+certificate = "C1"
+permit = "GAS"
+
+[[step]]
+action = "override"
+actor = "oscar"
+permit = "GAS"
+reason = "Gas leak must be stopped"
+category = "environmental-release"
+minutes = 60
+expect = "active_overridden"

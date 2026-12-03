@@ -4,11 +4,11 @@
 use std::collections::BTreeMap;
 
 use permo_core::{
-    ActorId, Control, ControlKindId, Decision, PackRef, Reason, ReasonCode, TimeError, TimeWindow,
-    Timestamp, Verdict,
+    ActorId, Control, ControlKindId, Decision, PackRef, PointId, Reason, ReasonCode, SpaceId,
+    SystemId, TimeError, TimeWindow, Timestamp, Verdict,
 };
 use permo_engine::RecheckOutcome;
-use permo_mod_isolations::IsolationError;
+use permo_mod_isolations::{IsolationError, IsolationPoint, System};
 use permo_mod_permits::{PermitError, PermitState, Transition};
 use permo_runtime::RuntimeError;
 use serde::{Deserialize, Serialize};
@@ -333,6 +333,8 @@ pub fn error_name(e: &RuntimeError) -> &'static str {
         RuntimeError::Geometry(_) => "Geometry",
         RuntimeError::UnknownArea(_) => "UnknownArea",
         RuntimeError::JoinNotAllowed { .. } => "JoinNotAllowed",
+        RuntimeError::NotHolder { .. } => "NotHolder",
+        RuntimeError::NoSiteRole => "NoSiteRole",
         RuntimeError::Isolation(i) => match i {
             IsolationError::InvalidId(_) => "InvalidId",
             IsolationError::InvalidSystem { .. } => "InvalidSystem",
@@ -350,5 +352,76 @@ pub fn error_name(e: &RuntimeError) -> &'static str {
             IsolationError::NotCovered { .. } => "NotCovered",
             IsolationError::NotJoined { .. } => "NotJoined",
         },
+    }
+}
+
+/// One isolation point of a system, as given to `DefineSystem` and
+/// recorded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PointDto {
+    pub id: String,
+    pub name: String,
+    pub space: String,
+    /// Free text, e.g. "Open breaker 2.4, lock and tag".
+    pub method: String,
+}
+
+/// A system as given to `DefineSystem` (isolations design §5.1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SystemDto {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub serves: Vec<String>,
+    pub points: Vec<PointDto>,
+}
+
+impl From<&IsolationPoint> for PointDto {
+    fn from(p: &IsolationPoint) -> PointDto {
+        PointDto {
+            id: p.id.as_str().to_string(),
+            name: p.name.clone(),
+            space: p.space.as_str().to_string(),
+            method: p.method.clone(),
+        }
+    }
+}
+
+impl From<&PointDto> for IsolationPoint {
+    fn from(p: &PointDto) -> IsolationPoint {
+        IsolationPoint {
+            id: PointId::new(p.id.clone()),
+            name: p.name.clone(),
+            space: SpaceId::new(p.space.clone()),
+            method: p.method.clone(),
+        }
+    }
+}
+
+impl From<&System> for SystemDto {
+    fn from(s: &System) -> SystemDto {
+        SystemDto {
+            id: s.id.as_str().to_string(),
+            name: s.name.clone(),
+            kind: s.kind.clone(),
+            serves: s.serves.iter().map(|x| x.as_str().to_string()).collect(),
+            points: s.points.iter().map(PointDto::from).collect(),
+        }
+    }
+}
+
+impl SystemDto {
+    /// The (active, not retired) system this describes.
+    pub fn to_system(&self) -> System {
+        System {
+            id: SystemId::new(self.id.clone()),
+            name: self.name.clone(),
+            kind: self.kind.clone(),
+            serves: self.serves.iter().map(SpaceId::new).collect(),
+            points: self.points.iter().map(IsolationPoint::from).collect(),
+            retired: false,
+        }
     }
 }

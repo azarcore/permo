@@ -9,8 +9,8 @@ use std::path::Path;
 
 use chrono::{TimeZone, Utc};
 use permo_core::{
-    ActivityId, ActorId, ControlKindId, ModuleId, PermitId, RoleId, SiteId, SpaceId, TimeWindow,
-    Timestamp, Verdict, WorkTypeId,
+    ActivityId, ActorId, ControlKindId, ModuleId, Need, PermitId, RoleId, SiteId, SpaceId,
+    SystemId, SystemNeed, TimeWindow, Timestamp, Verdict, WorkTypeId,
 };
 use permo_engine::{CheckRequest, Engine, Site};
 use permo_mod_conflicts::ConflictsModule;
@@ -128,7 +128,19 @@ fn near_plant_room() -> Shape {
     })
 }
 
+/// Creates a permit. Pack 0.3.0 requires gas-line and electrical work to
+/// name a system it needs isolated (`IsolationRequired` at Request): those
+/// permits name `supply` (the isolation gate itself is the caller's, passed
+/// to `transition`; these tests pass it open).
 fn create(w: &mut World, id: &str, ty: &str, volume: Shape, window: TimeWindow) {
+    let systems = if matches!(ty, "gas-line-work" | "electrical-work") {
+        vec![SystemNeed {
+            system: SystemId::new("supply"),
+            need: Need::Isolated,
+        }]
+    } else {
+        Vec::new()
+    };
     w.book
         .create(
             &w.site,
@@ -137,7 +149,7 @@ fn create(w: &mut World, id: &str, ty: &str, volume: Shape, window: TimeWindow) 
             ActorId::new("alice"),
             volume,
             window,
-            Vec::new(),
+            systems,
         )
         .unwrap();
 }

@@ -11,11 +11,15 @@
     clippy::indexing_slicing
 )]
 
+mod support;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use chrono::{TimeZone, Utc};
-use permo_core::{ActivityId, ActorId, PermitId, RoleId, SpaceId, TimeWindow, Timestamp};
+use permo_core::{
+    ActivityId, ActorId, CertificateId, PermitId, RoleId, SpaceId, SystemId, TimeWindow, Timestamp,
+};
 use permo_events::state::force_guard_objection;
 use permo_events::*;
 use permo_mod_permits::Transition;
@@ -111,17 +115,7 @@ impl Log {
         now: Timestamp,
         mut command: Command,
     ) -> Result<(EventBody, Option<String>), CommandRejected> {
-        let sig = command
-            .signable_action()
-            .and_then(|a| self.state.runtime.site.packs().statement(a))
-            .map(|(_, s)| SignatureInput::of(s, now));
-        match &mut command {
-            Command::Transition { signature, .. }
-            | Command::ConfirmControl { signature, .. }
-            | Command::ActivatePacks { signature, .. }
-            | Command::Override { signature, .. } => *signature = sig,
-            _ => {}
-        }
+        command = support::signed(&self.state, command, now);
         let env = CommandEnvelope {
             actor: actor.map(ActorId::new),
             now,
@@ -146,18 +140,32 @@ impl Log {
         );
     }
 
+    /// Creates a permit held by alice; one whose type requires isolation
+    /// names `supply` and joins `c-supply` (see `support`).
     fn create(&mut self, now: Timestamp, id: &str, ty: &str, volume: Shape) {
+        let permit_type = format!("facility-maintenance/{ty}");
+        let systems = support::needs_for(&self.state, &permit_type);
+        let isolated = !systems.is_empty();
+        if isolated {
+            for command in support::supply_setup(&self.state) {
+                self.run(Some("root"), now, command);
+            }
+        }
         self.run(
             Some("alice"),
             now,
             Command::CreatePermit {
                 permit: PermitId::new(id),
-                permit_type: format!("facility-maintenance/{ty}"),
+                permit_type,
                 holder: ActorId::new("alice"),
                 volume,
                 window: win(8, 12),
+                systems,
             },
         );
+        if isolated {
+            self.run(Some("alice"), now, support::join_supply(id));
+        }
     }
 
     fn state_of(&self, id: &str) -> String {
@@ -277,6 +285,76 @@ fn suspend_recorded_despite_guard() {
         },
     );
     assert_eq!(log.state_of("gas"), "suspended");
+}
+
+/// Spec §3/§5.2: reporting a lost isolation is risk-reducing. With the
+/// guard objecting it is still recorded (the objection logged, not a
+/// refusal), and the permit joined to the certificate is suspended.
+#[test]
+fn sr_iso_005_report_lost_is_risk_reducing() {
+    let log = recorded_despite_objection(
+        Some("alice"),
+        at(9, 0),
+        Command::ReportIsolationLost {
+            certificate: CertificateId::new(support::CERT),
+            reason: "valve found open".into(),
+            signature: None,
+        },
+    );
+    assert_eq!(log.state_of("gas"), "suspended_system");
+    let lost = log.bodies.last().unwrap();
+    assert_eq!(lost.kind(), "isolation_lost");
+}
+
+/// Every other isolation command increases risk (or holds it): refused
+/// when the guard objects, changing nothing.
+#[test]
+fn isolation_commands_refused_when_guard_objects() {
+    let cert = || CertificateId::new(support::CERT);
+    let cases: Vec<(&str, Command)> = vec![
+        (
+            "root",
+            Command::PlanIsolation {
+                certificate: CertificateId::new("c2"),
+                systems: vec![SystemId::new(support::SUPPLY)],
+                signature: None,
+            },
+        ),
+        (
+            "root",
+            Command::RemoveIsolation {
+                certificate: CertificateId::new("c-none"),
+                signature: None,
+            },
+        ),
+        (
+            "alice",
+            Command::JoinIsolation {
+                certificate: cert(),
+                permit: PermitId::new("hot"),
+                signature: None,
+            },
+        ),
+        (
+            "root",
+            Command::RetireSystem {
+                system: SystemId::new(support::SUPPLY),
+                signature: None,
+            },
+        ),
+    ];
+    for (actor, command) in cases {
+        let mut log = base();
+        let seq = log.state.seq;
+        force_guard_objection(true);
+        let result = log.try_run(Some(actor), at(9, 0), command.clone());
+        force_guard_objection(false);
+        assert!(
+            matches!(result, Err(CommandRejected::Unrecordable { .. })),
+            "{command:?}: {result:?}"
+        );
+        assert_eq!(log.state.seq, seq, "{command:?}");
+    }
 }
 
 #[test]
@@ -416,6 +494,7 @@ fn risk_increasing_commands_refused_when_guard_objects() {
                 holder: ActorId::new("alice"),
                 volume: near_plant_room(),
                 window: win(9, 10),
+                systems: Vec::new(),
             },
         ),
     ];

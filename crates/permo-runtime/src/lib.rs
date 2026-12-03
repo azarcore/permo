@@ -28,7 +28,7 @@ use permo_mod_permits::{
 };
 use permo_mod_zones::{SiteModel, ZonesModule, closure_activity};
 use permo_module::{Module, ModuleRegistry, RegistryError};
-use permo_pack::{ISOLATION_AUTHORITY, PackSet, TransitionName};
+use permo_pack::{AREA_AUTHORITY, ISOLATION_AUTHORITY, PackSet, SITE_ADMIN, TransitionName};
 use permo_spatial::{Aabb, GeometryError, Shape};
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -54,13 +54,23 @@ pub enum RuntimeError {
         permit: PermitId,
         state: &'static str,
     },
+    /// Joining an isolation certificate for a permit the actor does not
+    /// hold: only the permit holder puts on its "personal lock".
+    #[error("only the holder of permit {permit} may join it to an isolation certificate")]
+    NotHolder { permit: PermitId },
+    /// Reporting an isolation lost by an actor holding no role at the site.
+    #[error("reporting an isolation lost needs a role at the site")]
+    NoSiteRole,
 }
 
-/// Reserved core role, allowed every isolation command (as in
-/// `permo-events`).
-const SITE_ADMIN: &str = "site-admin";
-/// Pack role that may leave an isolation certificate for a permit.
-const AREA_AUTHORITY: &str = "area-authority";
+/// The result of a permit transition: the permit's new state and the
+/// isolation certificates it left in the same command (a permit reaching
+/// Closed, Cancelled or Rejected leaves them all, design §5.2), in id order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TransitionOutcome {
+    pub state: PermitState,
+    pub left: Vec<CertificateId>,
+}
 
 /// `Forbidden` unless `actor` holds one of `roles`.
 fn require_role(actor: &ActorContext, roles: &[&str]) -> Result<(), RuntimeError> {
@@ -291,6 +301,19 @@ impl SiteRuntime {
         t: Transition,
         now: Timestamp,
     ) -> Result<PermitState, RuntimeError> {
+        self.permit_transition_leaving(actor, id, t, now)
+            .map(|o| o.state)
+    }
+
+    /// [`Self::permit_transition`], also returning the isolation
+    /// certificates the permit left (for the recorded event).
+    pub fn permit_transition_leaving(
+        &mut self,
+        actor: &ActorContext,
+        id: &PermitId,
+        t: Transition,
+        now: Timestamp,
+    ) -> Result<TransitionOutcome, RuntimeError> {
         let activity = permit_activity_id(id);
         let before = self.site.activity(&activity).cloned();
         let gate = self.isolation_gate(id);
@@ -299,12 +322,14 @@ impl SiteRuntime {
                 .transition(&mut self.site, &self.engine, actor, id, t, now, gate)?;
         // A permit reaching Closed, Cancelled or Rejected leaves its
         // certificates in the same command; Expired does not (design §5.2).
-        if matches!(
+        let left = if matches!(
             state,
             PermitState::Closed | PermitState::Cancelled | PermitState::Rejected
         ) {
-            self.isolations.leave_all(id);
-        }
+            self.isolations.leave_all(id)
+        } else {
+            Vec::new()
+        };
         // Any transition that adds, removes or replaces the permit's activity
         // re-checks the neighbours over the old and new reach (spec §15.4).
         let after = self.site.activity(&activity);
@@ -320,7 +345,7 @@ impl SiteRuntime {
                 self.recheck_over(&bounds, now);
             }
         }
-        Ok(state)
+        Ok(TransitionOutcome { state, left })
     }
 
     /// The transitions of permit `id` that `actor` may apply at `now`
@@ -510,10 +535,9 @@ impl SiteRuntime {
     ) -> Result<(), RuntimeError> {
         let p = self.permits.get(permit).ok_or(PermitError::UnknownPermit)?;
         if p.holder != actor.id {
-            return Err(PermitError::Forbidden {
-                needed: BTreeSet::new(),
-            }
-            .into());
+            return Err(RuntimeError::NotHolder {
+                permit: permit.clone(),
+            });
         }
         if matches!(
             p.state,
@@ -578,8 +602,8 @@ impl SiteRuntime {
     }
 
     /// Reports a certificate lost, by any actor holding a role at the site.
-    /// Never refused otherwise, except for an unknown certificate or one that
-    /// holds nothing. Every joined Active or ActiveOverridden permit is
+    /// Never refused otherwise, except for an unknown certificate; one that
+    /// holds nothing (an unlocked Draft, Removed) is an accepted no-op. Every joined Active or ActiveOverridden permit is
     /// suspended by the system ("Isolation {id} reported lost: {reason}");
     /// the joins stay. Returns the permits suspended, in id order.
     pub fn report_isolation_lost(
@@ -590,10 +614,7 @@ impl SiteRuntime {
         now: Timestamp,
     ) -> Result<Vec<PermitId>, RuntimeError> {
         if actor.roles.is_empty() {
-            return Err(PermitError::Forbidden {
-                needed: BTreeSet::new(),
-            }
-            .into());
+            return Err(RuntimeError::NoSiteRole);
         }
         let joined = self
             .isolations
@@ -610,11 +631,11 @@ impl SiteRuntime {
 
 #[cfg(all(feature = "test-engine-variant", not(debug_assertions)))]
 compile_error!(
-    "the `test-engine-variant` feature (test-only engine variant 0.3.1-test) must never be in a release build"
+    "the `test-engine-variant` feature (test-only engine variant 0.4.1-test) must never be in a release build"
 );
 
 /// **Test-only** (feature `test-engine-variant`, enabled through
-/// `permo-events/test-engine-variant`): the extra rule of engine `0.3.1-test`. It
+/// `permo-events/test-engine-variant`): the extra rule of engine `0.4.1-test`. It
 /// refuses (Red) every check of work type
 /// `facility-maintenance/gas-line-work`, which engine 0.3.0 allows when
 /// nothing conflicts, so a permit 0.3.0 made Active is suspended by the
@@ -668,7 +689,7 @@ pub mod test_variant {
                         constraint: CONSTRAINT_ID.into(),
                     },
                     source: CONSTRAINT_ID.into(),
-                    message: "engine 0.3.1-test refuses gas-line work".into(),
+                    message: "engine 0.4.1-test refuses gas-line work".into(),
                     related: vec![],
                 }],
             })
@@ -709,7 +730,62 @@ mod tests {
         )
         .unwrap();
         let model = load_site_model(Path::new(BUILDING)).unwrap();
-        SiteRuntime::new(model, packs).unwrap()
+        let mut rt = SiteRuntime::new(model, packs).unwrap();
+        isolate_supply(&mut rt);
+        rt
+    }
+
+    /// Pack 0.3.0 requires gas-line work to name a system it needs
+    /// isolated: these tests (not about isolation) name `supply`, covered by
+    /// the Verified certificate `c-supply` every gas permit joins.
+    fn isolate_supply(rt: &mut SiteRuntime) {
+        let ian = actor("ian", "isolation-authority");
+        rt.define_system(
+            &ian,
+            System {
+                id: SystemId::new("supply"),
+                name: "Plant supply".into(),
+                kind: "process".into(),
+                serves: vec![permo_core::SpaceId::new("L2-plant-room")],
+                points: vec![permo_mod_isolations::IsolationPoint {
+                    id: PointId::new("v1"),
+                    name: "Valve 1".into(),
+                    space: permo_core::SpaceId::new("L2-plant-room"),
+                    method: "Close, lock and tag".into(),
+                }],
+                retired: false,
+            },
+        )
+        .unwrap();
+        let c = CertificateId::new("c-supply");
+        rt.plan_isolation(&ian, c.clone(), vec![SystemId::new("supply")])
+            .unwrap();
+        rt.lock_point(
+            &ian,
+            &c,
+            &SystemId::new("supply"),
+            &PointId::new("v1"),
+            at(6, 0),
+        )
+        .unwrap();
+        rt.verify_isolation(&ian, &c, at(6, 5)).unwrap();
+        rt.take_recheck_log();
+    }
+
+    fn supply_isolated() -> Vec<SystemNeed> {
+        vec![SystemNeed {
+            system: SystemId::new("supply"),
+            need: Need::Isolated,
+        }]
+    }
+
+    fn join_supply(rt: &mut SiteRuntime, id: &str) {
+        rt.join_isolation(
+            &actor("alice", "requester"),
+            &CertificateId::new("c-supply"),
+            &pid(id),
+        )
+        .unwrap();
     }
 
     fn at(h: u32, m: u32) -> Timestamp {
@@ -802,9 +878,10 @@ mod tests {
             ActorId::new("alice"),
             plant,
             win(8, 12),
-            vec![],
+            supply_isolated(),
         )
         .unwrap();
+        join_supply(&mut rt, "gas");
         rt.permit_transition(
             &actor("alice", "requester"),
             &pid("gas"),
@@ -989,9 +1066,10 @@ mod tests {
             ActorId::new("alice"),
             plant,
             win(14, 18),
-            vec![],
+            supply_isolated(),
         )
         .unwrap();
+        join_supply(&mut rt, "gas");
         rt.permit_create(
             pid("hot"),
             "facility-maintenance/hot-work",
@@ -1054,9 +1132,10 @@ mod tests {
             ActorId::new("alice"),
             room,
             win(10, 12),
-            vec![],
+            supply_isolated(),
         )
         .unwrap();
+        join_supply(&mut rt, "gas");
         for id in ["hot", "gas"] {
             rt.permit_transition(&alice, &pid(id), Transition::Request, at(7, 0))
                 .unwrap();
@@ -1091,9 +1170,10 @@ mod tests {
             ActorId::new("alice"),
             office(&rt),
             win(8, 10),
-            vec![],
+            supply_isolated(),
         )
         .unwrap();
+        join_supply(&mut rt, "gas");
         rt.permit_transition(&alice, &pid("gas"), Transition::Request, at(7, 0))
             .unwrap();
         rt.permit_transition(&bob, &pid("gas"), Transition::Approve, at(7, 30))
@@ -1352,9 +1432,10 @@ mod tests {
             ActorId::new("alice"),
             plant,
             win(8, 10),
-            vec![],
+            supply_isolated(),
         )
         .unwrap();
+        join_supply(rt, "gas");
         rt.permit_create(
             pid("hot"),
             "facility-maintenance/hot-work",
@@ -1470,9 +1551,10 @@ mod tests {
             ActorId::new("alice"),
             plant.clone(),
             win(8, 12),
-            vec![],
+            supply_isolated(),
         )
         .unwrap();
+        join_supply(&mut rt, "gas");
         rt.permit_transition(
             &actor("alice", "requester"),
             &pid("gas"),

@@ -7,7 +7,9 @@
 //! signatures, overrides, last decision; and on creation its fixed origin),
 //! every activity added or replaced (the activity and its reach bounds),
 //! every activity removed, the role grants and revocations, the areas closed
-//! and reopened, the active packs and the signer's resolved role.
+//! and reopened, every system and isolation certificate defined or changed
+//! (engine 0.4.0 on; whole values), the active packs and the signer's
+//! resolved role.
 //!
 //! **Rebuilt, not recorded:** an activity's hazard effect volumes, its reach
 //! bounds and the site's spatial index are derived deterministically from
@@ -30,16 +32,26 @@
 //! holder change only by `Approve` and `AcceptHandover`; role grants and
 //! revocations match the command and the roles held; every re-checked
 //! activity exists; a tick's changed permits and a successful transition's
-//! or override's permit are among the recorded permits.
+//! or override's permit are among the recorded permits; a system or
+//! certificate changes only as its own command does (define, retire, plan,
+//! lock one point, verify from Applied, join a covering Verified certificate
+//! by the holder, leave, remove with nobody joined, lost from a holding
+//! state) or, for a permit reaching Closed, Cancelled or Rejected, by
+//! leaving exactly the certificates its event lists; the isolation-authority
+//! changes come with that role (or site admin); a permit joined to a
+//! certificate reported lost may be suspended by the system.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use permo_core::{
     ActivityId, ActorId, CertificateId, Control, ControlKindId, Decision, HazardTag, ModuleId,
-    PackRef, PermitId, Reason, ReasonCode, RoleId, SystemId, TimeWindow, Timestamp, Verdict,
-    WorkTypeId,
+    Need, PackRef, PermitId, PointId, Reason, ReasonCode, RoleId, SpaceId, SystemId, SystemNeed,
+    TimeWindow, Timestamp, Verdict, WorkTypeId,
 };
 use permo_engine::{Activity, IndexedActivity};
+use permo_mod_isolations::{
+    Certificate, CertificateState, IsolationBook, IsolationPoint, PointLock, System,
+};
 use permo_mod_permits::{
     AttachedControl, Override, OverrideOrigin, PendingHandover, Permit, PermitState, Signature,
     Transition, transition_allowed,
@@ -50,12 +62,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::body::EventBody;
 use crate::dto::{
-    ControlDto, DecisionDto, OutcomeDto, PackPin, PinRef, RecheckDto, TransitionDto, WindowDto,
-    state_name,
+    ControlDto, DecisionDto, OutcomeDto, PackPin, PinRef, PointDto, RecheckDto, SystemDto,
+    TransitionDto, WindowDto, state_name,
 };
 use crate::roles::RoleBook;
 use crate::state::{ReplayError, SiteState, SourceResolver, load_pinned, pack_set};
-use crate::{AREA_AUTHORITY, SITE_ADMIN};
+use crate::{AREA_AUTHORITY, ISOLATION_AUTHORITY, SITE_ADMIN};
 
 /// Pack role that may override a Red verdict.
 const OVERRIDE_AUTHORITY: &str = "override-authority";
@@ -84,6 +96,14 @@ pub struct Effects {
     /// Area closures removed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub areas_reopened: Vec<String>,
+    /// Every system defined, replaced or retired, in id order, with its
+    /// whole value (engine 0.4.0 on).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub systems: Vec<SystemRecord>,
+    /// Every isolation certificate planned or changed, in id order, with
+    /// its whole value (engine 0.4.0 on).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub certificates: Vec<CertificateRecord>,
     /// The active pack pins after the event.
     pub packs: Vec<PackPin>,
     /// The role the acting actor was authorised by, when the command
@@ -134,6 +154,77 @@ pub struct PermitOrigin {
     pub pack: PinRef,
     pub volume: Shape,
     pub window: WindowDto,
+    /// The systems the permit needs isolated or live (fixed at creation;
+    /// engine 0.4.0 on, omitted when none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub systems: Vec<SystemNeed>,
+}
+
+/// A system after the event (isolations design §5.1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SystemRecord {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub serves: Vec<String>,
+    pub points: Vec<PointDto>,
+    pub retired: bool,
+}
+
+/// One point of a certificate and who locked it, when.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PointLockRecord {
+    pub system: String,
+    pub point: String,
+    pub locked_by: Option<String>,
+    pub locked_at: Option<Timestamp>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "name", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CertificateStateRecord {
+    Draft,
+    Applied,
+    Verified,
+    Removed,
+    Lost {
+        reason: String,
+        by: String,
+        at: Timestamp,
+    },
+}
+
+/// An isolation certificate after the event (isolations design §5.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CertificateRecord {
+    pub id: String,
+    pub systems: Vec<String>,
+    pub points: Vec<PointLockRecord>,
+    pub state: CertificateStateRecord,
+    /// Permits joined, in id order.
+    pub joined: Vec<String>,
+    pub verified_by: Option<String>,
+    pub verified_at: Option<Timestamp>,
+}
+
+/// Every system and certificate of a site (a checkpoint's isolation book),
+/// in id order; omitted from a checkpoint when both are empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IsolationsRecord {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub systems: Vec<SystemRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub certificates: Vec<CertificateRecord>,
+}
+
+impl IsolationsRecord {
+    pub fn is_empty(&self) -> bool {
+        self.systems.is_empty() && self.certificates.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,6 +311,10 @@ pub struct ActivityRecord {
     pub source: String,
     pub gated: bool,
     pub reach: Aabb,
+    /// The systems the activity needs live (a permit's `Live` systems;
+    /// engine 0.4.0 on, omitted when none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub live_systems: Vec<String>,
 }
 
 /// The whole site state after an `EngineUpgraded` (spec §9), in id order:
@@ -247,6 +342,10 @@ pub struct Snapshot {
     pub permits: Vec<PermitRecord>,
     /// Every activity with its reach, in id order.
     pub activities: Vec<ActivityRecord>,
+    /// Every system and isolation certificate (engine 0.4.0 on; omitted
+    /// when there are none).
+    #[serde(default, skip_serializing_if = "IsolationsRecord::is_empty")]
+    pub isolations: IsolationsRecord,
 }
 
 // ---- conversions ----
@@ -357,6 +456,105 @@ impl From<&ControlRecord> for AttachedControl {
     }
 }
 
+impl From<&System> for SystemRecord {
+    fn from(s: &System) -> SystemRecord {
+        let dto = SystemDto::from(s);
+        SystemRecord {
+            id: dto.id,
+            name: dto.name,
+            kind: dto.kind,
+            serves: dto.serves,
+            points: dto.points,
+            retired: s.retired,
+        }
+    }
+}
+
+impl SystemRecord {
+    fn to_system(&self) -> System {
+        System {
+            id: SystemId::new(self.id.clone()),
+            name: self.name.clone(),
+            kind: self.kind.clone(),
+            serves: self.serves.iter().map(SpaceId::new).collect(),
+            points: self.points.iter().map(IsolationPoint::from).collect(),
+            retired: self.retired,
+        }
+    }
+}
+
+impl From<&Certificate> for CertificateRecord {
+    fn from(c: &Certificate) -> CertificateRecord {
+        CertificateRecord {
+            id: c.id.as_str().to_string(),
+            systems: c.systems.iter().map(|s| s.as_str().to_string()).collect(),
+            points: c
+                .points
+                .iter()
+                .map(|l| PointLockRecord {
+                    system: l.system.as_str().to_string(),
+                    point: l.point.as_str().to_string(),
+                    locked_by: l.locked_by.as_ref().map(|a| a.as_str().to_string()),
+                    locked_at: l.locked_at,
+                })
+                .collect(),
+            state: match &c.state {
+                CertificateState::Draft => CertificateStateRecord::Draft,
+                CertificateState::Applied => CertificateStateRecord::Applied,
+                CertificateState::Verified => CertificateStateRecord::Verified,
+                CertificateState::Removed => CertificateStateRecord::Removed,
+                CertificateState::Lost { reason, by, at } => CertificateStateRecord::Lost {
+                    reason: reason.clone(),
+                    by: by.as_str().to_string(),
+                    at: *at,
+                },
+            },
+            joined: c.joined.iter().map(|p| p.as_str().to_string()).collect(),
+            verified_by: c.verified_by.as_ref().map(|a| a.as_str().to_string()),
+            verified_at: c.verified_at,
+        }
+    }
+}
+
+impl CertificateRecord {
+    fn to_certificate(&self) -> Result<Certificate, String> {
+        if !ordered(self.joined.iter().map(String::as_str)) {
+            return Err(format!(
+                "certificate {}: joined permits repeat or are out of order",
+                self.id
+            ));
+        }
+        Ok(Certificate {
+            id: CertificateId::new(self.id.clone()),
+            systems: self.systems.iter().map(SystemId::new).collect(),
+            points: self
+                .points
+                .iter()
+                .map(|l| PointLock {
+                    system: SystemId::new(l.system.clone()),
+                    point: PointId::new(l.point.clone()),
+                    locked_by: l.locked_by.clone().map(ActorId::new),
+                    locked_at: l.locked_at,
+                })
+                .collect(),
+            state: match &self.state {
+                CertificateStateRecord::Draft => CertificateState::Draft,
+                CertificateStateRecord::Applied => CertificateState::Applied,
+                CertificateStateRecord::Verified => CertificateState::Verified,
+                CertificateStateRecord::Removed => CertificateState::Removed,
+                CertificateStateRecord::Lost { reason, by, at } => CertificateState::Lost {
+                    reason: reason.clone(),
+                    by: ActorId::new(by.clone()),
+                    at: *at,
+                },
+            },
+            joined: self.joined.iter().map(PermitId::new).collect(),
+            verified_by: self.verified_by.clone().map(ActorId::new),
+            verified_at: self.verified_at,
+        })
+    }
+}
+
 fn pin_ref(p: &PinRef) -> Result<PackRef, String> {
     let version = semver::Version::parse(&p.version)
         .map_err(|e| format!("pack {}@{}: {e}", p.id, p.version))?;
@@ -460,6 +658,7 @@ impl PermitRecord {
                 pack: PinRef::from(&p.pack),
                 volume: p.volume.clone(),
                 window: WindowDto::from(&p.window),
+                systems: p.systems.clone(),
             }),
             state: PermitStateRecord::from(&p.state),
             approved: p.approved,
@@ -488,7 +687,7 @@ impl PermitRecord {
     /// The permit this record describes; fixed fields come from `prior`, or
     /// from `created` for a new permit.
     fn to_permit(&self, prior: Option<&Permit>) -> Result<Permit, String> {
-        let (permit_type, work_type, volume, window, pack) = match (prior, &self.created) {
+        let (permit_type, work_type, volume, window, pack, systems) = match (prior, &self.created) {
             (None, Some(o)) => (
                 o.permit_type.clone(),
                 WorkTypeId::new(o.work_type.clone()),
@@ -496,6 +695,7 @@ impl PermitRecord {
                 TimeWindow::try_from(o.window.clone())
                     .map_err(|e| format!("permit {}: {e}", self.id))?,
                 pin_ref(&o.pack)?,
+                o.systems.clone(),
             ),
             (Some(p), None) => (
                 p.permit_type.clone(),
@@ -503,6 +703,7 @@ impl PermitRecord {
                 p.volume.clone(),
                 p.window,
                 p.pack.clone(),
+                p.systems.clone(),
             ),
             (None, None) => return Err(format!("permit {} does not exist", self.id)),
             (Some(_), Some(_)) => return Err(format!("permit {} already exists", self.id)),
@@ -535,8 +736,7 @@ impl PermitRecord {
                 .collect(),
             overrides: self.overrides.iter().map(Override::from).collect(),
             last_decision: self.decision.as_ref().map(decision_of).transpose()?,
-            // Persisted from engine 0.4.0 (isolations Task 4).
-            systems: Vec::new(),
+            systems,
         })
     }
 }
@@ -559,6 +759,11 @@ impl ActivityRecord {
             source: a.source.as_str().to_string(),
             gated: a.gated,
             reach: ia.reach_bounds,
+            live_systems: a
+                .live_systems
+                .iter()
+                .map(|s| s.as_str().to_string())
+                .collect(),
         }
     }
 
@@ -574,7 +779,7 @@ impl ActivityRecord {
             sensitive_to: self.sensitive_to.iter().map(HazardTag::new).collect(),
             source: ModuleId::new(self.source.clone()),
             gated: self.gated,
-            live_systems: Vec::new(),
+            live_systems: self.live_systems.iter().map(SystemId::new).collect(),
         })
     }
 }
@@ -586,6 +791,7 @@ pub(crate) struct Before {
     permits: BTreeMap<PermitId, Permit>,
     activities: BTreeMap<ActivityId, IndexedActivity>,
     roles: RoleBook,
+    isolations: IsolationBook,
 }
 
 impl Before {
@@ -604,6 +810,7 @@ impl Before {
                 .map(|ia| (ia.activity.id.clone(), ia.clone()))
                 .collect(),
             roles: state.roles.clone(),
+            isolations: state.runtime.isolations.clone(),
         }
     }
 }
@@ -619,7 +826,16 @@ fn outcome_of(body: &EventBody) -> Option<&OutcomeDto> {
         | EventBody::PermitTransitioned { outcome, .. }
         | EventBody::ControlConfirmed { outcome, .. }
         | EventBody::PermitOverridden { outcome, .. }
-        | EventBody::Ticked { outcome, .. } => Some(outcome),
+        | EventBody::Ticked { outcome, .. }
+        | EventBody::SystemDefined { outcome, .. }
+        | EventBody::SystemRetired { outcome, .. }
+        | EventBody::IsolationPlanned { outcome, .. }
+        | EventBody::PointLocked { outcome, .. }
+        | EventBody::IsolationVerified { outcome, .. }
+        | EventBody::IsolationJoined { outcome, .. }
+        | EventBody::IsolationLeft { outcome, .. }
+        | EventBody::IsolationRemoved { outcome, .. }
+        | EventBody::IsolationLost { outcome, .. } => Some(outcome),
         EventBody::SiteCreated { .. }
         | EventBody::CheckRecorded { .. }
         | EventBody::EngineUpgraded { .. } => None,
@@ -642,12 +858,23 @@ fn rechecks_of(body: &EventBody) -> &[RecheckDto] {
         | EventBody::PermitTransitioned { rechecks, .. }
         | EventBody::PermitOverridden { rechecks, .. }
         | EventBody::Ticked { rechecks, .. }
-        | EventBody::EngineUpgraded { rechecks, .. } => rechecks,
+        | EventBody::EngineUpgraded { rechecks, .. }
+        | EventBody::SystemDefined { rechecks, .. }
+        | EventBody::SystemRetired { rechecks, .. }
+        | EventBody::IsolationPlanned { rechecks, .. }
+        | EventBody::PointLocked { rechecks, .. }
+        | EventBody::IsolationVerified { rechecks, .. }
+        | EventBody::IsolationJoined { rechecks, .. }
+        | EventBody::IsolationLeft { rechecks, .. }
+        | EventBody::IsolationRemoved { rechecks, .. }
+        | EventBody::IsolationLost { rechecks, .. } => rechecks,
         _ => &[],
     }
 }
 
-/// Events that re-check (and may so change permits other than their own).
+/// Events that re-check (and may so change permits other than their own):
+/// the isolation events that can change which systems are held (a first
+/// lock, a removal, a loss) re-check every gated activity.
 fn rechecking(body: &EventBody) -> bool {
     matches!(
         body,
@@ -657,7 +884,20 @@ fn rechecking(body: &EventBody) -> bool {
             | EventBody::PermitTransitioned { .. }
             | EventBody::PermitOverridden { .. }
             | EventBody::Ticked { .. }
+            | EventBody::PointLocked { .. }
+            | EventBody::IsolationRemoved { .. }
+            | EventBody::IsolationLost { .. }
     )
+}
+
+/// The role an isolation-authority command (define, retire, plan, lock,
+/// verify, remove) was authorised by.
+fn isolation_signer(roles: &RoleBook, by: &str) -> String {
+    if roles.has(&ActorId::new(by), SITE_ADMIN) {
+        SITE_ADMIN.to_string()
+    } else {
+        ISOLATION_AUTHORITY.to_string()
+    }
 }
 
 fn zone(source: &ModuleId) -> bool {
@@ -699,6 +939,20 @@ fn signer_role(before: &Before, after: &SiteState, body: &EventBody) -> Option<S
             .control(&ControlKindId::new(control.clone()))
             .map(|def| def.confirm_role.as_str().to_string()),
         EventBody::PermitOverridden { .. } => Some(OVERRIDE_AUTHORITY.to_string()),
+        EventBody::SystemDefined { by, .. }
+        | EventBody::SystemRetired { by, .. }
+        | EventBody::IsolationPlanned { by, .. }
+        | EventBody::PointLocked { by, .. }
+        | EventBody::IsolationVerified { by, .. }
+        | EventBody::IsolationRemoved { by, .. } => Some(isolation_signer(&before.roles, by)),
+        // The holder leaves without a role; anyone else needs one.
+        EventBody::IsolationLeft { by, permit, .. } => {
+            let holder = before
+                .permits
+                .get(&PermitId::new(permit.clone()))
+                .is_some_and(|p| p.holder.as_str() == by);
+            (!holder).then(|| AREA_AUTHORITY.to_string())
+        }
         _ => None,
     }
 }
@@ -754,6 +1008,17 @@ pub(crate) fn compute(before: &Before, after: &SiteState, body: &EventBody) -> E
         }
     }
     let (old, new) = (role_pairs(&before.roles), role_pairs(&after.roles));
+    let book = &after.runtime.isolations;
+    let systems = book
+        .systems()
+        .filter(|s| before.isolations.system(&s.id) != Some(*s))
+        .map(SystemRecord::from)
+        .collect();
+    let certificates = book
+        .certificates()
+        .filter(|c| before.isolations.certificate(&c.id) != Some(*c))
+        .map(CertificateRecord::from)
+        .collect();
     Effects {
         permits,
         activities_added,
@@ -762,6 +1027,8 @@ pub(crate) fn compute(before: &Before, after: &SiteState, body: &EventBody) -> E
         roles_revoked: role_records(old.difference(&new).cloned()),
         areas_closed,
         areas_reopened,
+        systems,
+        certificates,
         packs: after.packs.clone(),
         signer_role: signer_role(before, after, body),
     }
@@ -799,6 +1066,20 @@ pub(crate) fn snapshot(state: &SiteState) -> Snapshot {
             .activities()
             .map(ActivityRecord::of)
             .collect(),
+        isolations: IsolationsRecord {
+            systems: state
+                .runtime
+                .isolations
+                .systems()
+                .map(SystemRecord::from)
+                .collect(),
+            certificates: state
+                .runtime
+                .isolations
+                .certificates()
+                .map(CertificateRecord::from)
+                .collect(),
+        },
     }
 }
 
@@ -857,7 +1138,66 @@ pub(crate) fn check_state(state: &SiteState) -> Result<(), String> {
     if state.roles.holders_of(SITE_ADMIN).is_empty() {
         return Err("no site admin remains".into());
     }
+    check_isolations(state)?;
     check_permit_activities(state)
+}
+
+/// The isolation book is well formed: every certificate names defined
+/// systems and only their points; Applied and Verified certificates have
+/// every point locked and a Draft not all; only Verified or Lost
+/// certificates have permits joined, and every joined permit exists; the
+/// site holds exactly the systems the book says are held.
+fn check_isolations(state: &SiteState) -> Result<(), String> {
+    let book = &state.runtime.isolations;
+    for c in book.certificates() {
+        let id = &c.id;
+        if c.systems.is_empty() {
+            return Err(format!("certificate {id} names no systems"));
+        }
+        if let Some(s) = c.systems.iter().find(|s| book.system(s).is_none()) {
+            return Err(format!("certificate {id} names unknown system {s}"));
+        }
+        if c.points.is_empty() || c.points.iter().any(|l| !c.covers(&l.system)) {
+            return Err(format!(
+                "certificate {id}: its points do not match its systems"
+            ));
+        }
+        let all_locked = c.points.iter().all(PointLock::is_locked);
+        let state_ok = match c.state {
+            CertificateState::Draft => !all_locked,
+            CertificateState::Applied | CertificateState::Verified => all_locked,
+            CertificateState::Removed | CertificateState::Lost { .. } => true,
+        };
+        if !state_ok {
+            return Err(format!(
+                "certificate {id} is {} with the wrong points locked",
+                c.state.name()
+            ));
+        }
+        let may_join = matches!(
+            c.state,
+            CertificateState::Verified | CertificateState::Lost { .. }
+        );
+        if !c.joined.is_empty() && !may_join {
+            return Err(format!(
+                "certificate {id} is {} but has permits joined",
+                c.state.name()
+            ));
+        }
+        if let Some(p) = c
+            .joined
+            .iter()
+            .find(|p| state.runtime.permits.get(p).is_none())
+        {
+            return Err(format!(
+                "certificate {id}: joined permit {p} does not exist"
+            ));
+        }
+    }
+    if *state.runtime.site.held_systems() != book.held() {
+        return Err("the site's held systems differ from the isolation book's".into());
+    }
+    Ok(())
 }
 
 /// Fills `state` (the site's model and the checkpoint's pack set, no
@@ -913,10 +1253,26 @@ fn fill_state(state: &mut SiteState, cp: &Snapshot) -> Result<(), String> {
         .all(|w| matches!(w, [a, b] if (&a.actor, &a.role) < (&b.actor, &b.role)));
     if !ordered(cp.permits.iter().map(|p| p.id.as_str()))
         || !ordered(cp.activities.iter().map(|a| a.id.as_str()))
+        || !ordered(cp.isolations.systems.iter().map(|s| s.id.as_str()))
+        || !ordered(cp.isolations.certificates.iter().map(|c| c.id.as_str()))
         || !roles_ordered
     {
         return Err("checkpoint lists an id twice or out of order".into());
     }
+    for record in &cp.isolations.systems {
+        state
+            .runtime
+            .isolations
+            .put_recorded_system(record.to_system());
+    }
+    for record in &cp.isolations.certificates {
+        state
+            .runtime
+            .isolations
+            .put_recorded_certificate(record.to_certificate()?);
+    }
+    let held = state.runtime.isolations.held();
+    state.runtime.site.set_held_systems(held);
     for record in &cp.activities {
         let activity = record.to_activity()?;
         let id = activity.id.clone();
@@ -1027,12 +1383,15 @@ fn target<'a>(body: &'a EventBody, id: &str) -> Target<'a> {
     }
 }
 
-/// Checks a recorded permit change against the lifecycle.
+/// Checks a recorded permit change against the lifecycle. `lost_joined`:
+/// the event reports lost an isolation certificate this permit is joined
+/// to, which suspends it by the system from Active or ActiveOverridden.
 fn check_permit(
     prior: Option<&Permit>,
     after: &Permit,
     body: &EventBody,
     signer: Option<&str>,
+    lost_joined: bool,
 ) -> Result<(), String> {
     let id = after.id.as_str();
     let Some(prior) = prior else {
@@ -1042,6 +1401,7 @@ fn check_permit(
             holder,
             volume,
             window,
+            systems,
             outcome: OutcomeDto::Ok,
             ..
         } = body
@@ -1054,6 +1414,7 @@ fn check_permit(
             && after.holder.as_str() == holder
             && after.volume == *volume
             && WindowDto::from(&after.window) == *window
+            && after.systems == *systems
             && after.signatures.is_empty()
             && after.overrides.is_empty();
         return if origin_ok {
@@ -1102,7 +1463,12 @@ fn check_permit(
         Target::None => from,
     };
     let tick = matches!(body, EventBody::Ticked { .. });
-    if mid != to && !(rechecking(body) && system_change(mid, to, tick)) {
+    let lost = lost_joined
+        && matches!(
+            (mid, to),
+            ("active" | "active_overridden", "suspended_system")
+        );
+    if mid != to && !lost && !(rechecking(body) && system_change(mid, to, tick)) {
         return Err(format!(
             "permit {id}: {mid} -> {to} is not a lifecycle change"
         ));
@@ -1220,6 +1586,301 @@ fn ordered<'a>(ids: impl IntoIterator<Item = &'a str>) -> bool {
     ids.windows(2).all(|w| matches!(w, [a, b] if a < b))
 }
 
+/// The certificate `id`'s points as planned over `systems` of `book`: every
+/// point of every system, in order, unlocked.
+fn planned_points(book: &IsolationBook, systems: &[SystemId]) -> Option<Vec<PointLock>> {
+    let mut points = Vec::new();
+    for s in systems {
+        let system = book.system(s)?;
+        points.extend(system.points.iter().map(|p| PointLock {
+            system: s.clone(),
+            point: p.id.clone(),
+            locked_by: None,
+            locked_at: None,
+        }));
+    }
+    Some(points)
+}
+
+/// Checks a recorded system change against the command that made it.
+fn check_system(
+    prior: Option<&System>,
+    after: &System,
+    body: &EventBody,
+    ok: bool,
+) -> Result<(), String> {
+    let id = after.id.as_str();
+    let fine = match body {
+        EventBody::SystemDefined { system, .. } if ok && system.id == id => {
+            *after == system.to_system()
+        }
+        EventBody::SystemRetired { system, .. } if ok && system == id => prior.is_some_and(|p| {
+            !p.retired
+                && *after
+                    == System {
+                        retired: true,
+                        ..p.clone()
+                    }
+        }),
+        _ => false,
+    };
+    if fine {
+        Ok(())
+    } else {
+        Err(format!("system {id} changed, but not as its command does"))
+    }
+}
+
+/// Checks a recorded certificate change against the command that made it
+/// (or the auto-leave of a permit reaching Closed, Cancelled or Rejected).
+fn check_certificate(
+    state: &SiteState,
+    prior: Option<&Certificate>,
+    after: &Certificate,
+    body: &EventBody,
+    ok: bool,
+) -> Result<(), String> {
+    let id = after.id.as_str();
+    let book = &state.runtime.isolations;
+    let this = |c: &String| ok && c == id;
+    let actor = |by: &String| Some(ActorId::new(by.clone()));
+    let fine = match (body, prior) {
+        (
+            EventBody::IsolationPlanned {
+                certificate,
+                systems,
+                ..
+            },
+            None,
+        ) if this(certificate) => {
+            let systems: Vec<SystemId> = systems.iter().map(SystemId::new).collect();
+            let fresh = Certificate {
+                id: after.id.clone(),
+                points: planned_points(book, &systems).unwrap_or_default(),
+                systems,
+                state: CertificateState::Draft,
+                joined: BTreeSet::new(),
+                verified_by: None,
+                verified_at: None,
+            };
+            !fresh.points.is_empty() && *after == fresh
+        }
+        (
+            EventBody::PointLocked {
+                by,
+                certificate,
+                system,
+                point,
+                now,
+                ..
+            },
+            Some(p),
+        ) if this(certificate) && p.state == CertificateState::Draft => {
+            let mut expected = p.clone();
+            let lock = expected
+                .points
+                .iter_mut()
+                .find(|l| l.system.as_str() == system && l.point.as_str() == point);
+            match lock {
+                Some(l) if !l.is_locked() => {
+                    l.locked_by = actor(by);
+                    l.locked_at = Some(*now);
+                    if expected.points.iter().all(PointLock::is_locked) {
+                        expected.state = CertificateState::Applied;
+                    }
+                    *after == expected
+                }
+                _ => false,
+            }
+        }
+        (
+            EventBody::IsolationVerified {
+                by,
+                certificate,
+                now,
+                ..
+            },
+            Some(p),
+        ) if this(certificate) && p.state == CertificateState::Applied => {
+            *after
+                == Certificate {
+                    state: CertificateState::Verified,
+                    verified_by: actor(by),
+                    verified_at: Some(*now),
+                    ..p.clone()
+                }
+        }
+        (
+            EventBody::IsolationJoined {
+                by,
+                certificate,
+                permit,
+                ..
+            },
+            Some(p),
+        ) if this(certificate) && p.state == CertificateState::Verified => {
+            let pid = PermitId::new(permit.clone());
+            let joinable = state.runtime.permits.get(&pid).is_some_and(|permit| {
+                permit.holder.as_str() == by
+                    && !matches!(
+                        permit.state,
+                        PermitState::Closed
+                            | PermitState::Cancelled
+                            | PermitState::Rejected
+                            | PermitState::Expired
+                    )
+                    && permit
+                        .systems_needing(Need::Isolated)
+                        .iter()
+                        .any(|s| p.covers(s))
+            });
+            let mut expected = p.clone();
+            joinable && expected.joined.insert(pid) && *after == expected
+        }
+        (
+            EventBody::IsolationLeft {
+                certificate,
+                permit,
+                ..
+            },
+            Some(p),
+        ) if this(certificate) => {
+            let mut expected = p.clone();
+            expected.joined.remove(&PermitId::new(permit.clone())) && *after == expected
+        }
+        (EventBody::IsolationRemoved { certificate, .. }, Some(p))
+            if this(certificate) && p.state != CertificateState::Removed && p.joined.is_empty() =>
+        {
+            let mut expected = p.clone();
+            if expected.state == CertificateState::Draft {
+                for l in &mut expected.points {
+                    l.locked_by = None;
+                    l.locked_at = None;
+                }
+            }
+            expected.state = CertificateState::Removed;
+            *after == expected
+        }
+        (
+            EventBody::IsolationLost {
+                by,
+                certificate,
+                reason,
+                now,
+                ..
+            },
+            Some(p),
+        ) if this(certificate)
+            && p.holds()
+            && !matches!(p.state, CertificateState::Lost { .. }) =>
+        {
+            *after
+                == Certificate {
+                    state: CertificateState::Lost {
+                        reason: reason.clone(),
+                        by: ActorId::new(by.clone()),
+                        at: *now,
+                    },
+                    ..p.clone()
+                }
+        }
+        (
+            EventBody::PermitTransitioned {
+                permit,
+                outcome: OutcomeDto::State { state: to },
+                left,
+                ..
+            },
+            Some(p),
+        ) if matches!(to.as_str(), "closed" | "cancelled" | "rejected")
+            && left.iter().any(|c| c == id) =>
+        {
+            let mut expected = p.clone();
+            expected.joined.remove(&PermitId::new(permit.clone())) && *after == expected
+        }
+        _ => false,
+    };
+    if fine {
+        Ok(())
+    } else {
+        Err(format!(
+            "certificate {id} changed, but not as its command does"
+        ))
+    }
+}
+
+/// Applies the recorded system and certificate changes of `body`, checking
+/// each against its command: an isolation-authority change comes with that
+/// role (or site admin); a leave by anyone but the holder with the area
+/// authority role; a loss report from an actor holding a site role; the
+/// certificates a permit left are exactly those recorded. The site's held
+/// systems follow the book (nothing is re-checked).
+fn apply_isolations(
+    state: &mut SiteState,
+    body: &EventBody,
+    effects: &Effects,
+    ok: bool,
+    signer: Option<&str>,
+) -> Result<(), String> {
+    let authority = matches!(signer, Some(SITE_ADMIN | ISOLATION_AUTHORITY));
+    let needs_authority = matches!(
+        body,
+        EventBody::SystemDefined { .. }
+            | EventBody::SystemRetired { .. }
+            | EventBody::IsolationPlanned { .. }
+            | EventBody::PointLocked { .. }
+            | EventBody::IsolationVerified { .. }
+            | EventBody::IsolationRemoved { .. }
+    );
+    let changed = !effects.systems.is_empty() || !effects.certificates.is_empty();
+    if changed && needs_authority && !authority {
+        return Err("an isolation change without the isolation authority role".into());
+    }
+    match body {
+        EventBody::IsolationLeft { by, permit, .. } if ok => {
+            let holder = state
+                .runtime
+                .permits
+                .get(&PermitId::new(permit.clone()))
+                .is_some_and(|p| p.holder.as_str() == by);
+            if !holder && signer != Some(AREA_AUTHORITY) {
+                return Err(format!(
+                    "permit {permit} left by neither its holder nor an area authority"
+                ));
+            }
+        }
+        EventBody::IsolationLost { by, .. } if ok => {
+            if state.roles.roles_of(&ActorId::new(by.clone())).is_empty() {
+                return Err(format!("actor {by} holds no role at the site"));
+            }
+        }
+        EventBody::PermitTransitioned { left, .. } => {
+            let recorded: Vec<&str> = effects.certificates.iter().map(|c| c.id.as_str()).collect();
+            if !ordered(left.iter().map(String::as_str))
+                || left.iter().any(|c| !recorded.contains(&c.as_str()))
+            {
+                return Err("certificates left are not the ones recorded".into());
+            }
+        }
+        _ => {}
+    }
+    for record in &effects.systems {
+        let after = record.to_system();
+        let prior = state.runtime.isolations.system(&after.id);
+        check_system(prior, &after, body, ok)?;
+        state.runtime.isolations.put_recorded_system(after);
+    }
+    for record in &effects.certificates {
+        let after = record.to_certificate()?;
+        let prior = state.runtime.isolations.certificate(&after.id);
+        check_certificate(state, prior, &after, body, ok)?;
+        state.runtime.isolations.put_recorded_certificate(after);
+    }
+    let held = state.runtime.isolations.held();
+    state.runtime.site.set_held_systems(held);
+    Ok(())
+}
+
 /// Applies `effects` of `body` (event `seq`) to `state`, checking that the
 /// event is consistent with the state it applies to. Never runs the
 /// engine's decision logic, the permit lifecycle or the re-checks. On error
@@ -1239,6 +1900,8 @@ pub(crate) fn apply(
             .all(|w| matches!(w, [a, b] if (&a.actor, &a.role) < (&b.actor, &b.role)))
     };
     let unique = ordered(effects.permits.iter().map(|p| p.id.as_str()))
+        && ordered(effects.systems.iter().map(|s| s.id.as_str()))
+        && ordered(effects.certificates.iter().map(|c| c.id.as_str()))
         && ordered(effects.activities_added.iter().map(|a| a.id.as_str()))
         && ordered(effects.activities_removed.iter().map(String::as_str))
         && ordered(effects.areas_closed.iter().map(String::as_str))
@@ -1355,6 +2018,18 @@ pub(crate) fn apply(
         _ => {}
     }
 
+    // Systems and isolation certificates.
+    let lost_joined: BTreeSet<PermitId> = match body {
+        EventBody::IsolationLost { certificate, .. } if ok => state
+            .runtime
+            .isolations
+            .certificate(&CertificateId::new(certificate.clone()))
+            .map(|c| c.joined.clone())
+            .unwrap_or_default(),
+        _ => BTreeSet::new(),
+    };
+    apply_isolations(state, body, effects, ok, signer).map_err(fail)?;
+
     // Permits.
     for record in &effects.permits {
         let prior = state
@@ -1363,7 +2038,8 @@ pub(crate) fn apply(
             .get(&PermitId::new(record.id.clone()))
             .cloned();
         let permit = record.to_permit(prior.as_ref()).map_err(fail)?;
-        check_permit(prior.as_ref(), &permit, body, signer).map_err(fail)?;
+        let lost = lost_joined.contains(&permit.id);
+        check_permit(prior.as_ref(), &permit, body, signer, lost).map_err(fail)?;
         let signed_before = prior.as_ref().map_or(0, |p| p.signatures.len());
         if let Some(sig) = permit.signatures.get(signed_before) {
             // Signed under the packs active now: their approvals decide.

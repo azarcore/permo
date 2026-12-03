@@ -1,0 +1,13 @@
+[[control]]
+kind = "fire-watch"
+confirm_role = "fire-watch"
+valid_for_minutes = 240
+
+[[control]]
+kind = "gas-test"
+confirm_role = "gas-tester"
+valid_for_minutes = 120
+
+[[control]]
+kind = "barrier-erected"
+confirm_role = "area-authority"

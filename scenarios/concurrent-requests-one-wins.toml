@@ -19,6 +19,37 @@ roles = ["requester"]
 id = "bob"
 roles = ["area-authority"]
 
+[[actor]]
+id = "ian"
+roles = ["isolation-authority"]
+
+# Pack 0.3.0 requires gas-line work to name a system it needs isolated, and
+# the permit to join a verified certificate covering it before work starts.
+[[step]]
+action = "define_system"
+actor = "ian"
+system = "gas-supply"
+serves = ["L2-plant-room"]
+points = [{ id = "v1", name = "Gas valve", space = "L2-plant-room", method = "Close valve, lock and tag" }]
+
+[[step]]
+action = "plan_isolation"
+actor = "ian"
+certificate = "C-GAS"
+systems = ["gas-supply"]
+
+[[step]]
+action = "lock_point"
+actor = "ian"
+certificate = "C-GAS"
+system = "gas-supply"
+point = "v1"
+
+[[step]]
+action = "verify_isolation"
+actor = "ian"
+certificate = "C-GAS"
+
 [[step]]
 action = "create_permit"
 permit = "HOT"
@@ -36,6 +67,13 @@ holder = "carol"
 space = "L2-plant-room"
 from = "2026-11-23T08:00:00Z"
 to = "2026-11-23T12:00:00Z"
+needs = [{ system = "gas-supply", need = "isolated" }]
+
+[[step]]
+action = "join_isolation"
+actor = "carol"
+certificate = "C-GAS"
+permit = "GAS"
 
 [[step]]
 action = "transition"
@@ -52,6 +90,7 @@ actor = "carol"
 expect = "requested"
 
 # Positive control: the first approval goes through.
+
 [[step]]
 at = "2026-11-23T07:30:00Z"
 action = "transition"

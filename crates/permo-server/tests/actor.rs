@@ -5,6 +5,9 @@
     clippy::indexing_slicing
 )]
 
+#[path = "../../permo-events/tests/support/mod.rs"]
+mod support;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -223,13 +226,34 @@ async fn successful_commands_are_broadcast(pool: PgPool) {
 /// Executes `command`, signed (if signable) with the active packs' statement
 /// re-authenticated at `now` (a test path: the server signs from tickets).
 async fn run(svc: &mut SiteService, actor: &str, now: Timestamp, mut command: Command) {
-    let sig = command
-        .signable_action()
-        .and_then(|a| svc.state().runtime.site.packs().statement(a))
-        .map(|(_, s)| permo_events::SignatureInput::of(s, now));
-    if let Command::Transition { signature, .. } = &mut command {
-        *signature = sig;
+    // Pack 0.3.0 requires gas-line work to name a system it needs
+    // isolated: such a permit names `supply` and joins the verified
+    // `c-supply` (set up by root first). See `support`.
+    let mut join = None;
+    if let Command::CreatePermit {
+        permit,
+        permit_type,
+        systems,
+        ..
+    } = &mut command
+    {
+        let needs = support::needs_for(svc.state(), permit_type);
+        if !needs.is_empty() && systems.is_empty() {
+            *systems = needs;
+            join = Some(permit.as_str().to_string());
+            for setup in support::supply_setup(svc.state()) {
+                execute(svc, "root", now, setup).await;
+            }
+        }
     }
+    execute(svc, actor, now, command).await;
+    if let Some(permit) = join {
+        execute(svc, "alice", now, support::join_supply(&permit)).await;
+    }
+}
+
+async fn execute(svc: &mut SiteService, actor: &str, now: Timestamp, command: Command) {
+    let command = support::signed(svc.state(), command, now);
     svc.execute(permo_events::CommandEnvelope {
         actor: Some(ActorId::new(actor)),
         now,
@@ -294,6 +318,7 @@ async fn ticks_fire_on_interval(pool: PgPool) {
             holder: ActorId::new("alice"),
             volume: space("L2-plant-room"),
             window: TimeWindow::new(at(8, 0), Some(at(12, 0))).unwrap(),
+            systems: Vec::new(),
         },
     )
     .await;
@@ -369,6 +394,7 @@ async fn startup_tick_applies_due_expiries(pool: PgPool) {
             holder: ActorId::new("alice"),
             volume: space("L2-plant-room"),
             window: TimeWindow::new(at(8, 0), Some(at(12, 0))).unwrap(),
+            systems: Vec::new(),
         },
     )
     .await;

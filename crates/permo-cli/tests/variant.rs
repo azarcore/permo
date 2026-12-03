@@ -6,7 +6,7 @@
     clippy::indexing_slicing
 )]
 
-//! `events verify` on the test engine variant `0.3.1-test` (feature
+//! `events verify` on the test engine variant `0.4.1-test` (feature
 //! `engine-variant-tests`, run on its own by `scripts/check.sh`): the variant
 //! declares 0.2.0 and 0.3.0 breaking and refuses gas-line work, so older
 //! segments are applied as recorded (or chain only) and `--recheck` finds
@@ -64,7 +64,7 @@ async fn seed(store: &Store, log: &str) -> usize {
 
 #[sqlx::test]
 async fn recheck_reports_changed_decisions_without_failing(pool: PgPool) {
-    assert_eq!(ENGINE_VERSION, "0.3.1-test");
+    assert_eq!(ENGINE_VERSION, "0.4.1-test");
     let store = Store::from_pool(pool);
     let n = seed(&store, ZERO_THREE).await;
 

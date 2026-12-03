@@ -1322,6 +1322,7 @@ dependencies = [
  "clap",
  "permo-core",
  "permo-events",
+ "permo-mod-isolations",
  "permo-mod-permits",
  "permo-mod-zones",
  "permo-pack",

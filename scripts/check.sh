@@ -19,7 +19,7 @@ if [ -z "${DATABASE_URL:-}" ]; then
   export DATABASE_URL=postgres://postgres:permo@localhost:55432/postgres
 fi
 cargo test --workspace
-# The test-only engine variant 0.3.1-test (breaking upgrades). No
+# The test-only engine variant 0.4.1-test (breaking upgrades). No
 # dependency enables `permo-events/test-engine-variant`, so it is built separately.
 cargo clippy -p permo-events --all-targets --features test-engine-variant -- -D warnings
 cargo test -p permo-events --features test-engine-variant

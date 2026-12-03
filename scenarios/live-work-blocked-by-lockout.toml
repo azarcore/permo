@@ -1,0 +1,143 @@
+# Isolations §5.4: work that needs a system live is Red while any certificate
+# holds it, from the first locked point: an active permit is suspended by the
+# system, a new one is blocked; removing the certificate clears both.
+[scenario]
+name = "live work blocked by lockout"
+site = "sites/demo-building.toml"
+packs = ["../packs/facility-maintenance"]
+vocabulary = "../packs/_vocabulary/hazards.toml"
+start = "2026-11-23T07:00:00Z"
+
+[[actor]]
+id = "alice"
+roles = ["requester"]
+
+[[actor]]
+id = "bob"
+roles = ["area-authority"]
+
+[[actor]]
+id = "ivan"
+roles = ["issuer"]
+
+[[actor]]
+id = "ian"
+roles = ["isolation-authority"]
+
+[[step]]
+action = "define_system"
+actor = "ian"
+system = "lv-board"
+serves = ["L2-office", "L2-plant-room"]
+points = [
+  { id = "b1", name = "Breaker 2.4", space = "L2-plant-room", method = "Open breaker 2.4, lock and tag" },
+  { id = "b2", name = "Isolator 2.1", space = "L2-office", method = "Open isolator, lock and tag" },
+]
+
+[[step]]
+action = "create_permit"
+permit = "T1"
+permit_type = "facility-maintenance/general-maintenance"
+holder = "alice"
+space = "L2-office"
+from = "2026-11-23T08:00:00Z"
+to = "2026-11-23T16:00:00Z"
+needs = [{ system = "lv-board", need = "live" }]
+
+[[step]]
+action = "transition"
+permit = "T1"
+transition = "request"
+actor = "alice"
+expect = "requested"
+
+[[step]]
+action = "transition"
+permit = "T1"
+transition = "approve"
+actor = "bob"
+expect = "approved"
+
+[[step]]
+at = "2026-11-23T08:00:00Z"
+action = "transition"
+permit = "T1"
+transition = "issue"
+actor = "ivan"
+expect = "active"
+
+[[step]]
+action = "create_permit"
+permit = "T2"
+permit_type = "facility-maintenance/general-maintenance"
+holder = "alice"
+space = "L2-office"
+from = "2026-11-23T08:00:00Z"
+to = "2026-11-23T16:00:00Z"
+needs = [{ system = "lv-board", need = "live" }]
+
+[[step]]
+action = "transition"
+permit = "T2"
+transition = "request"
+actor = "alice"
+expect = "requested"
+
+[[step]]
+at = "2026-11-23T09:00:00Z"
+action = "plan_isolation"
+actor = "ian"
+certificate = "C1"
+systems = ["lv-board"]
+
+[[step]]
+action = "expect_state"
+permit = "T1"
+state = "active"
+
+[[step]]
+action = "lock_point"
+actor = "ian"
+certificate = "C1"
+system = "lv-board"
+point = "b1"
+
+[[step]]
+action = "expect_state"
+permit = "T1"
+state = "suspended_system"
+expect_reason = "system-locked-out:lv-board:C1"
+
+[[step]]
+action = "transition"
+permit = "T2"
+transition = "approve"
+actor = "bob"
+expect = "error:Blocked"
+expect_reason = "system-locked-out:lv-board:C1"
+
+[[step]]
+action = "transition"
+permit = "T1"
+transition = "resume"
+actor = "ivan"
+expect = "error:Blocked"
+
+[[step]]
+action = "remove_isolation"
+actor = "ian"
+certificate = "C1"
+
+[[step]]
+action = "transition"
+permit = "T1"
+transition = "resume"
+actor = "ivan"
+expect = "active"
+
+[[step]]
+action = "transition"
+permit = "T2"
+transition = "approve"
+actor = "bob"
+expect = "approved"

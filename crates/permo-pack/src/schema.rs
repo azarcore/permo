@@ -214,6 +214,13 @@ pub enum SignableAction {
 
 /// The pack role that plans, verifies and removes isolations.
 pub const ISOLATION_AUTHORITY: &str = "isolation-authority";
+/// Reserved core role required for pack activation and role grants/revokes,
+/// and allowed every isolation command.
+pub const SITE_ADMIN: &str = "site-admin";
+/// Pack role allowed to close and reopen areas (besides [`SITE_ADMIN`]), to
+/// read the overrides report and to leave an isolation certificate for a
+/// permit.
+pub const AREA_AUTHORITY: &str = "area-authority";
 
 /// Whether a permit type needs an isolation before work may start.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]

@@ -145,6 +145,7 @@ fn all_bodies() -> Vec<EventBody> {
                 start: ts("2026-11-23T08:00:00Z"),
                 end: None,
             },
+            systems: vec![],
             now,
             outcome: OutcomeDto::State {
                 state: "draft".into(),
@@ -160,6 +161,7 @@ fn all_bodies() -> Vec<EventBody> {
             decision: Some(decision_dto()),
             rechecks: vec![],
             signature: Some(signature()),
+            left: vec![],
             effects: None,
         },
         EventBody::PermitTransitioned {
@@ -171,6 +173,7 @@ fn all_bodies() -> Vec<EventBody> {
             decision: None,
             rechecks: vec![],
             signature: Some(signature()),
+            left: vec![],
             effects: None,
         },
         EventBody::PermitTransitioned {
@@ -182,6 +185,7 @@ fn all_bodies() -> Vec<EventBody> {
             decision: None,
             rechecks: vec![],
             signature: Some(signature()),
+            left: vec![],
             effects: None,
         },
         EventBody::PermitTransitioned {
@@ -195,6 +199,7 @@ fn all_bodies() -> Vec<EventBody> {
             decision: None,
             rechecks: vec![],
             signature: None,
+            left: vec![],
             effects: None,
         },
         EventBody::ControlConfirmed {

@@ -115,8 +115,8 @@ else
 fi
 cat <<EOF
 Sign in as alice (requester), bob (area authority), ivan (issuer),
-olga (override authority), fiona (fire watch), gary (gas tester) or root
-(site admin). Password: see DEMO_PASSWORD in scripts/demo-seed.mjs
+olga (override authority), fiona (fire watch), gary (gas tester),
+iris (isolation authority) or root (site admin). Password: see DEMO_PASSWORD in scripts/demo-seed.mjs
 (test-only). Ctrl-C stops the server(s).
 EOF
 # Stay until Ctrl-C, but notice any instance dying (not only the first).

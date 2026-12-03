@@ -1,6 +1,8 @@
 // The web UI against a real server and database (scripts/e2e.sh). The demo
-// seed has GAS-1 (gas-line work) active in the level 2 plant room. Tests run
-// in this order and share the site; each makes its own permits.
+// seed has GAS-1 (gas-line work) active in the level 2 plant room, joined to
+// isolation ISO-1 (the level 2 gas supply, locked out: the plant room is
+// marked locked out), and the system LV-2 defined but not locked out. Tests
+// run in this order and share the site; each makes its own permits.
 
 import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
@@ -9,6 +11,7 @@ import { EVENT_KINDS, isEventOf, type EventKind } from "../src/api/events";
 import {
   DEMO_PASSWORD,
   FAR_BOX,
+  PACK_ID,
   SITE,
   addSecondSite,
   apiAs,
@@ -88,7 +91,8 @@ test("sr_web_002_map_shows_red_with_reasons", async ({ page }) => {
 
   const plantRoom = room(page, "L2-plant-room");
   await expect(plantRoom).toHaveClass(/room--red/);
-  await expect(plantRoom).toHaveAttribute("aria-label", "Level 2 plant room, Not allowed");
+  // The seed's gas supply isolation locks the plant room out: said, not coloured.
+  await expect(plantRoom).toHaveAttribute("aria-label", "Level 2 plant room, Not allowed, locked out");
   // A space out of the gas-line work's reach stays green.
   await expect(room(page, "L3-roof-access")).toHaveClass(/room--green/);
 
@@ -437,6 +441,12 @@ test("event_bodies_match_types", async () => {
     "area_closed",
     "area_reopened",
     "check_recorded",
+    // The seed's isolation of the gas supply, joined by GAS-1.
+    "system_defined",
+    "isolation_planned",
+    "point_locked",
+    "isolation_verified",
+    "isolation_joined",
   ]) {
     expect(kinds, `the run produced ${k}`).toContain(k);
   }
@@ -595,4 +605,137 @@ test("map_on_b_updates_when_permit_requested_on_a", async ({ browser }) => {
   // B's open map changes by itself: the new permit is now a reason.
   await expect(panel).toContainText("HOT-MULTI", { timeout: 10_000 });
   await watcher.context.close();
+});
+
+// Isolations, end to end (isolations design §5, §7): an isolation authority
+// plans, locks point by point and verifies an isolation of LV board 2 on the
+// Isolations screen; electrical work needing LV-2 isolated cannot be issued
+// until its holder joins it; the map marks the spaces LV-2 serves locked out
+// (padlock and hatch, never a verdict colour); and a fire watch on a phone
+// reports the isolation lost from "check here", which suspends the work.
+// Last in the file: LV-2 stays locked out afterwards (a lost isolation holds).
+test("isolation_lockout_join_issue_and_report_lost", async ({ browser }) => {
+  test.setTimeout(150_000);
+  // Electrical work at the roof access, needing LV-2 isolated: requested and
+  // approved through the API (Request needs a system named isolated).
+  const aliceApi = await apiAs("alice");
+  const now = Date.now();
+  await aliceApi.createPermit(SITE, {
+    permit: "ELEC-1",
+    permitType: `${PACK_ID}/electrical-work`,
+    holder: aliceApi.actor,
+    volume: await spaceShape(aliceApi, "L3-roof-access"),
+    start: now,
+    end: now + 4 * 3_600_000,
+    systems: [{ system: "LV-2", need: "isolated" }],
+  });
+  await aliceApi.transitionOk(SITE, "ELEC-1", "request");
+  await aliceApi.signOut();
+  const bobApi = await apiAs("bob");
+  await bobApi.transitionOk(SITE, "ELEC-1", "approve");
+  await bobApi.signOut();
+
+  /** Clicks `button`, signs `statement` and closes the dialog on its outcome. */
+  async function signed(p: Page, button: ReturnType<Page["getByRole"]>, statement: string, outcome = "Done") {
+    await button.click();
+    const dialog = await signInDialog(p, statement);
+    await expect(dialog).toContainText(outcome);
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(p.getByRole("dialog")).toHaveCount(0);
+  }
+
+  // The Isolations screen: the seed's ISO-1 holds the gas supply for GAS-1.
+  const iris = await contextAs(browser, "iris");
+  const ip = iris.page;
+  await waitLive(ip);
+  await ip.getByRole("navigation", { name: "Site sections" }).getByRole("link", { name: "Isolations" }).click();
+  await expect(ip).toHaveURL(new RegExp(`/sites/${SITE}/isolations`));
+  const systems = ip.getByRole("region", { name: "Systems", exact: true });
+  await expect(systems.getByRole("listitem").filter({ hasText: "Gas supply L2" }).first()).toContainText("Locked out under ISO-1");
+  await expect(systems.getByRole("listitem").filter({ hasText: "LV board 2" }).first()).toContainText("Not locked out");
+  const iso1 = ip.getByRole("region", { name: "Certificate ISO-1" });
+  await expect(iso1).toContainText("Verified");
+  await expect(iso1.getByRole("link", { name: /GAS-1/ })).toBeVisible();
+  const axe = await new AxeBuilder({ page: ip }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+  expect(
+    axe.violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => `isolations: ${v.id}`),
+  ).toEqual([]);
+
+  // Plan ISO-2 over LV-2, lock each point (its own signature), verify.
+  const plan = ip.locator("form").filter({ has: ip.getByRole("heading", { name: "Plan an isolation" }) });
+  await plan.getByLabel("Isolation id").fill("ISO-2");
+  await plan.getByRole("checkbox", { name: "LV board 2" }).click();
+  await signed(ip, plan.getByRole("button", { name: "Continue to sign" }), "I plan this isolation");
+  const iso2 = ip.getByRole("region", { name: "Certificate ISO-2" });
+  await expect(iso2).toContainText("Draft");
+  await signed(ip, iso2.getByRole("button", { name: "Lock Breaker 2.4" }), "I have locked and tagged this isolation point");
+  await signed(ip, iso2.getByRole("button", { name: "Lock Breaker 2.5" }), "I have locked and tagged this isolation point");
+  await expect(iso2.getByText("Not locked", { exact: true })).toHaveCount(0);
+  await signed(ip, iso2.getByRole("button", { name: "Verify isolation ISO-2" }), "I have tested that the system is isolated");
+  await expect(iso2).toContainText("Verified");
+  await expect(systems.getByRole("listitem").filter({ hasText: "LV board 2" }).first()).toContainText("Locked out under ISO-2");
+  await iris.context.close();
+
+  // The issuer is told why Issue would be refused: ELEC-1 has not joined.
+  const ivan = await contextAs(browser, "ivan");
+  await ivan.page.goto(`/sites/${SITE}/permits/ELEC-1`);
+  await waitLive(ivan.page);
+  const gate = ivan.page.getByText(/Issue is refused until every system the work needs isolated .* Missing: LV board 2\./);
+  await expect(gate).toBeVisible();
+
+  // The holder joins ISO-2 from the permit (one signed step).
+  const alice = await contextAs(browser, "alice");
+  await alice.page.goto(`/sites/${SITE}/permits/ELEC-1`);
+  const card = alice.page.getByRole("region", { name: "Isolation", exact: true });
+  await expect(card).toContainText("Isolation missing");
+  await signed(alice.page, card.getByRole("button", { name: "Join isolation ISO-2" }), "I have read this isolation and I join it");
+  await expect(card).toContainText("Isolated under ISO-2");
+
+  // Now Issue goes through.
+  await expect(gate).toHaveCount(0);
+  await signed(
+    ivan.page,
+    ivan.page.getByRole("button", { name: "Issue", exact: true }),
+    "I confirm the area, the controls and the people are ready",
+    "Done. The permit is now active.",
+  );
+  await expect(currentStep(ivan.page)).toContainText("Active");
+  await ivan.context.close();
+
+  // The map marks every space LV-2 serves locked out: in words for assistive
+  // technology, a padlock and hatch (aria-hidden) on the sheet.
+  await alice.page.goto(`/sites/${SITE}/map`);
+  await waitLive(alice.page);
+  await expect(room(alice.page, "L2-office")).toHaveAttribute("aria-label", /, locked out$/);
+  await expect(alice.page.locator('g.plan__lockout[data-space="L2-office"]')).toHaveCount(1);
+  await expect(space(alice.page, "L2-office")).toContainText("Locked out");
+  await expect(room(alice.page, "L1-plant-room")).not.toHaveAttribute("aria-label", /locked out/);
+  await alice.context.close();
+
+  // A fire watch at the roof access finds a breaker closed: two steps from
+  // "check here" to the signature. The report suspends ELEC-1.
+  const fiona = await contextAs(browser, "fiona", {
+    viewport: { width: 375, height: 812 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  const fp = fiona.page;
+  await fp.goto(`/sites/${SITE}/check`);
+  await waitLive(fp);
+  await fp.getByRole("button", { name: "Level 3 roof access" }).click();
+  const here = fp.getByRole("region", { name: "Locked out here" });
+  await expect(here).toContainText("LV board 2");
+  await expect(here).toContainText("Locked out under ISO-2");
+  await assertPhoneLayout(fp);
+  await here.getByRole("button", { name: "Report lost isolation ISO-2" }).click();
+  await here.getByLabel("What did you find?").fill("Breaker 2.4 found closed, tag missing");
+  await signed(fp, here.getByRole("button", { name: "Continue to sign" }), "I report that this isolation can no longer be relied on");
+  await expect(here).toContainText("An isolation here was reported lost.");
+  await expect(here).toContainText("ISO-2 (reported lost)");
+  await assertPhoneLayout(fp);
+
+  await fp.goto(`/sites/${SITE}/permits/ELEC-1`);
+  await expect(currentStep(fp)).toContainText("suspended by the system");
+  await expect(fp.getByRole("region", { name: "Isolation", exact: true })).toContainText("reported lost");
+  await fiona.context.close();
 });

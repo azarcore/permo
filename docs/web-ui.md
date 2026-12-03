@@ -183,6 +183,51 @@ current step marked, with a side mark such as "suspended by the system"), and a
 **Areas** (closing and reopening an area) is its own screen, `/sites/<site>/areas`,
 linked from the map toolbar and from Me for safety managers.
 
+**Isolations** (lockout/tagout) is its own screen, `/sites/<site>/isolations`,
+in the sidebar for everyone with a role at the site. It lists the systems
+(name, id, kind, the spaces each serves, its isolation points with where and
+how each is isolated, and "Locked out under ISO-1" or "Not locked out") and
+the isolation certificates, one card each: state (Draft, Applied, Verified,
+Reported lost, Removed), every point with who locked it and when, who verified
+it, the permits joined (links), and, once reported lost, by whom, when and
+why. Isolation authorities (and site admins) also get "Plan an isolation"
+(an id and the systems to lock out), "Define a system" (id, name, kind, the
+spaces it serves, one or more points), a "Lock <point>" button per unlocked
+point of a Draft, "Verify isolation <id>" once every point is locked, "Remove
+isolation <id>" once no permit is joined, and "Retire <system>" for a system
+nothing holds. Everyone with a role sees "Report lost isolation" on a
+certificate that holds: what was found, then the signature. Every action goes
+through the signing dialog and its recorded outcome is shown on the card;
+who may do what is the server's call. States and "Locked out" are ink on grey,
+never a verdict colour.
+
+On a **permit** that names systems, an "Isolation" card lists each system with
+its need: needed isolated reads "Isolated under ISO-1" or "Isolation missing"
+and why (no verified isolation yet, a verified one not joined, or a joined one
+reported lost); needed live reads "Not locked out" or "Locked out under ...".
+"Join isolation <id>" and "Leave isolation <id>" follow the server's
+`can_join` / `can_leave`. While Issue or Resume is offered and a system is
+missing, the Waiting on panel says the step will be refused until every system
+needed isolated is under a verified isolation the permit has joined, naming
+the missing ones (SR-ISO-008).
+
+**Locked-out marking on the map.** A space served by a system that some
+certificate holds (from its first locked point, through Verified, and while
+reported lost) is marked locked out: on the plans a padlock and a grey diagonal
+hatch in `--ink-2` over the room, in 3D the same hatch over the room's volume
+with a padlock above it. The marking is never green or red and sits on top of
+the verdict fill, so a room can be "Allowed" and locked out at once (the
+verdict is about the asked work; the lockout says the system there is held).
+"Show isolations (N)" under the drawing turns the marking off and on, and the
+legend has "Locked out (padlock, grey hatch)". The overlays are `aria-hidden`:
+in words, the room's name becomes "<room>, <verdict>, locked out" and the list
+of spaces says "Locked out" under the verdict. A failed or pending read of the
+isolations draws no marking and says so. "Check here" shows a "Locked out
+here" card for the chosen space (each held system and its certificates) with
+"Report lost isolation" for each holding certificate, two steps from the
+signature; once one is reported lost the card says so and to stop work on
+those systems.
+
 **On a phone** (under 768 px) the sidebar is a sheet and a bottom tab bar
 offers Map, Check here, Permits (with the count of permits that are not closed,
 rejected or cancelled) and Me. "Check here" answers with one full-width word,
@@ -221,12 +266,19 @@ these people:
 | `olga`   | override authority |
 | `fiona`  | fire watch |
 | `gary`   | gas tester |
+| `iris`   | isolation authority |
 
 All demo and end-to-end accounts share **one test-only password**:
 `DEMO_PASSWORD` in `scripts/demo-seed.mjs`. It is not a secret; never use it
 for a real account or site.
 
-Starting scenario: permit `GAS-1` (gas-line work, alice) is active in the
+Starting scenario: two systems are defined, `LV-2` "LV board 2" (electrical,
+serving the level 2 office, the level 2 plant room and the level 3 roof access;
+breakers `CB-2.4` and `CB-2.5` in the plant room) and `GAS-L2` "Gas supply L2"
+(process, serving the level 2 plant room; valve `V-12`). Isolation `ISO-1` on
+`GAS-L2` is locked and verified by iris, so the plant room is marked locked
+out. Permit `GAS-1` (gas-line work, alice, needing `GAS-L2` isolated) joined
+`ISO-1` before it was issued, and is active in the
 level 2 plant room for 11 hours from seeding. Pick "Hot work" on the map:
 the plant room, the rest of level 2 and level 1 are red ("flammable-atmosphere
 from permit:GAS-1 reaches the requested work"); the level 3 roof access stays
@@ -238,6 +290,17 @@ password); as bob approve it; as ivan issue it. Open the same permit in a
 second window to watch it change live. As bob, close an area (Areas, "Close an area")
 to turn its spaces red. As olga, override a hot-work permit
 blocked by the gas-line work; the overrides report (bob, root) lists it.
+
+An isolation walk-through: as iris open Isolations, plan `ISO-2` over LV board
+2, lock Breaker 2.4 and Breaker 2.5 (one signature each) and verify it; the
+office, plant room and roof access are now marked locked out on the map. As
+alice create an electrical-work permit needing LV board 2 isolated (the form
+suggests the systems serving the chosen space) and request it; as bob approve
+it. As ivan the permit says Issue will be refused: nothing is joined. As alice
+join `ISO-2` from the permit's Isolation card; ivan can now issue it. As anyone
+(fiona on a phone, say) open Check here, pick the roof access, and "Report lost
+isolation" `ISO-2`: the electrical permit is suspended by the system and cannot
+be resumed until it leaves `ISO-2` and joins a fresh verified isolation.
 
 ## Development
 
@@ -309,7 +372,14 @@ emergency override with its countdown and report, every streamed event body
 matching its type, an axe scan (no serious or critical WCAG 2.1 AA violations)
 of sign-in, the Overview, the map (plans and 3D), the permits workspace, permit
 detail, check here and the site picker, the 3D view loading and keeping its selection when switching
-back to Plans, and the phone check showing "No.".
+back to Plans, the phone check showing "No.", and an isolation flow (last, as
+it leaves LV board 2 locked out): iris plans, locks point by point and
+verifies `ISO-2` over LV board 2 on the Isolations screen (axe-scanned too),
+the issuer sees the isolation gate line on an electrical permit until its
+holder joins `ISO-2`, Issue then goes through, the map names and marks the
+office locked out, and fiona on a phone reports `ISO-2` lost from check here,
+which suspends the permit by the system. The seed's isolation also shows in
+the first test (the plant room is "Not allowed, locked out").
 
 ## Screenshots
 
@@ -317,5 +387,8 @@ back to Plans, and the phone check showing "No.".
 screen for review, plus `map-3d-desktop.png` (the 3D view),
 `permits-workspace-desktop.png` (the three-column permits workspace),
 `overview-desktop.png` and `overview-phone.png` (the hero, mini-map and
-activity) and
-`me-phone.png` (`scripts/e2e.sh --screenshots` refreshes them).
+activity),
+`me-phone.png`, `isolations-desktop.png` (the Isolations screen as an
+isolation authority, with ISO-1 and a verified ISO-2 over LV board 2) and
+`map-3d-isolations.png` (the 3D cutaway with the spaces LV board 2 and the gas
+supply serve marked locked out) (`scripts/e2e.sh --screenshots` refreshes them).

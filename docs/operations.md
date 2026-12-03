@@ -3,6 +3,7 @@
 Notes for whoever runs `permo serve`. Design and rules:
 `docs/design/2026-11-24-permo-multi-instance-design.md`. Safety
 requirements: SR-SRV-013 to SR-SRV-017, SR-ENG-011 to SR-ENG-013 in `docs/safety/requirements.md`.
+Isolations (lockout/tagout) are at the end: [Isolations](#isolations).
 
 ## Running several instances
 
@@ -247,3 +248,102 @@ The test seams (`test-seams` in `permo-server`, `test-faults` in
 `permo-store`) refuse to compile without debug assertions, so a release build
 can never contain them. Build releases with `cargo build --release -p
 permo-cli`; `cargo test --release` is not supported.
+
+## Isolations
+
+Design: `docs/design/2026-12-02-permo-isolations-design.md`.
+Safety requirements SR-ISO-001 to SR-ISO-008, hazards H22 to H25 (with their
+residual risks) in `docs/safety/`. Every isolation command is signed (a fresh
+signing ticket and the statement shown, as for permit steps) and recorded,
+refusals included. The web app's Isolations screen does all of it; the HTTP
+routes are under `/api/sites/{site}/` (see `GET /api/openapi.json`).
+
+Grant the pack role `isolation-authority` ("Isolation authority") to the people
+who define systems and plan, lock, verify and remove isolations
+(`POST /roles`). Site admins may do the same. Reporting an isolation lost needs
+only a role at the site.
+
+### Defining systems
+
+A system is something that can be locked out: an LV board, a gas supply, a
+chilled-water loop. `POST /systems` defines one: an id and a name, a free-text
+kind (electrical, mechanical, process), the spaces it serves (space ids of the
+site model, at least one), and its isolation points (at least one: an id, a
+name, the space it is in, and how to isolate it, for example "Open breaker 2.4,
+lock and tag"). Ids must not contain `:` or `,`. List every point that has to
+be locked for the system to be dead: Permo has no partial isolation, so a
+certificate is verified only with every point locked.
+
+The served spaces are for display (the map's locked-out marking, "check here")
+and for suggesting systems on the permit form; they block nothing by
+themselves. A system that some isolation holds cannot be redefined or retired
+(`SystemHeld`); `POST /systems/{system}/retire` takes one out of service once
+nothing holds it, and defining the same id again brings it back.
+
+Permits name their systems by hand when created: `systems: [{ system, need }]`,
+need `isolated` (the work needs it dead) or `live` (the work needs it
+running, for example testing). A permit type the packs mark
+`isolation = "required"` (electrical work and gas-line work in the facility
+pack) cannot be requested without at least one system needed isolated
+(`IsolationRequired`). Nothing checks that the list is complete: the area
+authority's approval is that check.
+
+### The certificate lifecycle
+
+1. **Plan** (`POST /certificates`, isolation authority): an id and the systems
+   to lock out. The certificate is a Draft and snapshots the systems' points.
+2. **Lock** each point (`POST /certificates/{id}/locks`, one signed request
+   per point, so the record shows who locked what and when). The certificate
+   holds its systems from its first locked point: from then on, work needing
+   one of them live is Red, and an Active live-need permit is suspended. When
+   the last point is locked it is Applied.
+3. **Verify** (`POST /certificates/{id}/verify`): the authority has tested the
+   system dead. The same person who locked may verify.
+4. **Join** (`POST /permits/{permit}/isolations`, the permit holder, signed):
+   a permit joins a Verified certificate covering a system it needs isolated,
+   before Issue. Issue and Resume, and an emergency override, are refused
+   (`IsolationNotVerified`) until every system the permit needs isolated is
+   under a Verified certificate it has joined. Several permits may join one
+   certificate.
+5. **Leave** (`DELETE /permits/{permit}/isolations/{id}`, signing fields in
+   the JSON body; the holder or an area authority): allowed before the work
+   starts and once it is complete (Awaiting close), not while it is under way
+   (`LeaveNotAllowed`). A permit reaching Closed, Cancelled or Rejected leaves
+   its certificates by itself. An Expired permit keeps them until it is closed:
+   the crew may still be on the equipment.
+6. **Remove** (`POST /certificates/{id}/remove`, isolation authority): the
+   system may return to service. Refused while any permit is joined
+   (`PermitsJoined`).
+
+`GET /isolations` lists the systems (with the certificates holding each) and
+the certificates (state, points with who locked each, who verified, the
+permits joined, a loss report). The permit view gives, per system, which
+certificate covers it, which the permit joined, and whether the gate is
+satisfied.
+
+### A lost isolation
+
+When an isolation can no longer be relied on (a lock or tag missing, a breaker
+found closed, a valve found open), anyone with a role at the site reports it:
+"Report lost isolation" on the certificate, or from "Check here" on a phone in
+any space the system serves (`POST /certificates/{id}/lost` with a reason: what
+was found, no personal data; it stays in the log). The report is never refused
+for a known certificate, but it is signed: the reporter re-enters their
+password. Someone who cannot sign (forgotten password, throttled) stops the
+work by other means and tells an isolation authority.
+
+The report makes the certificate Lost and suspends, by the system, every
+joined permit that is Active or active under an override ("Isolation ISO-2
+reported lost: ..."). A Lost certificate still holds its systems: the plant
+state is unknown, so work needing them live stays Red. To restart work:
+
+1. make the plant safe on site, then plan, lock and verify a fresh certificate
+   over the same systems (several certificates may hold one system);
+2. each suspended permit leaves the lost certificate (allowed while
+   suspended) and joins the fresh one; Resume is refused while a permit is
+   still joined to a Lost certificate (`JoinedToLostIsolation`);
+3. once no permit is joined to it, remove the lost certificate.
+
+Reporting the same certificate again, or one that holds nothing, is accepted
+and changes nothing. Permo sees only what people sign: it cannot notice a lost
+isolation itself, and work that never named the system is not suspended.

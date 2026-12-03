@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Seeds the Permo demo: the demo building, its people and a starting
-// scenario (gas-line work active in the level 2 plant room). Used by
+// scenario (gas-line work active in the level 2 plant room, under a verified
+// isolation of the level 2 gas supply). Used by
 // scripts/demo.sh and scripts/e2e.sh; the e2e fixtures import the HTTP
 // helpers below. Node standard library only.
 //
@@ -8,8 +9,10 @@
 //       (no server needed) applies migrations, publishes the facility pack,
 //       and creates the people's actors and login accounts unless they exist.
 //   node scripts/demo-seed.mjs scenario --permo <bin> --db <url> --base <http://host:port>
-//       (server running) creates the demo site, grants roles and walks GAS-1
-//       (gas-line work, level 2 plant room) to Active. Skips what exists.
+//       (server running) creates the demo site, grants roles, defines the
+//       systems LV-2 and GAS-L2, locks and verifies isolation ISO-1 on
+//       GAS-L2 and walks GAS-1 (gas-line work, level 2 plant room, joined
+//       to ISO-1) to Active. Skips what exists.
 //
 // Every step is idempotent: re-running reuses what is already there.
 //
@@ -41,7 +44,33 @@ export const PEOPLE = {
   olga: { name: "Olga (override authority)", roles: ["override-authority"] },
   fiona: { name: "Fiona (fire watch)", roles: ["fire-watch"] },
   gary: { name: "Gary (gas tester)", roles: ["gas-tester"] },
+  iris: { name: "Iris (isolation authority)", roles: ["isolation-authority"] },
 };
+
+/** The demo's systems, as a define request names them. */
+export const SYSTEMS = [
+  {
+    id: "LV-2",
+    name: "LV board 2",
+    kind: "electrical",
+    serves: ["L2-office", "L2-plant-room", "L3-roof-access"],
+    points: [
+      { id: "CB-2.4", name: "Breaker 2.4", space: "L2-plant-room", method: "Open breaker 2.4, lock and tag" },
+      { id: "CB-2.5", name: "Breaker 2.5", space: "L2-plant-room", method: "Open breaker 2.5, lock and tag" },
+    ],
+  },
+  {
+    id: "GAS-L2",
+    name: "Gas supply L2",
+    kind: "process",
+    serves: ["L2-plant-room"],
+    points: [{ id: "V-12", name: "Gas valve 12", space: "L2-plant-room", method: "Close valve 12, lock and tag" }],
+  },
+];
+
+/** The starting scenario's isolation: GAS-L2, locked and verified by iris. */
+export const GAS_ISOLATION = "ISO-1";
+export const GAS_SYSTEM = "GAS-L2";
 
 /** The starting scenario's permit. */
 export const GAS_PERMIT = "GAS-1";
@@ -149,13 +178,23 @@ export class PermoApi {
     return recorded;
   }
 
-  async createPermit(site, { permit, permitType, holder, volume, start, end }) {
+  /**
+   * Creates a permit. `systems` ([{ system, need: "isolated" | "live" }])
+   * is required for a permit type that needs isolation (gas-line work,
+   * electrical work): Request is refused without one system isolated.
+   *
+   * @param {string} site
+   * @param {{ permit: string, permitType: string, holder: string, volume: unknown,
+   *   start: number, end: number, systems?: { system: string, need: string }[] }} permit
+   */
+  async createPermit(site, { permit, permitType, holder, volume, start, end, systems }) {
     const recorded = await this.post(`/api/sites/${site}/permits`, {
       permit,
       permit_type: permitType,
       holder,
       volume,
       window: { start: rfc3339(start), end: rfc3339(end) },
+      ...(systems === undefined ? {} : { systems }),
     });
     return PermoApi.expectOk(recorded, `create ${permit}`);
   }
@@ -173,6 +212,47 @@ export class PermoApi {
   async transitionOk(site, permit, transition) {
     const name = typeof transition === "string" ? transition : transition.name;
     return PermoApi.expectOk(await this.transition(site, permit, transition), `${name} ${permit}`);
+  }
+
+  /**
+   * A signed isolation request (`action` as the statements name it, e.g.
+   * "lock_point"; the statement shown has a hyphenated id, "lock-point")
+   * whose recorded outcome must be ok. `path` is under the site.
+   */
+  async signedOk(site, action, path, body = {}) {
+    const sig = await this.signature(site, action);
+    const recorded = await this.post(`/api/sites/${site}${path}`, { ...body, ...sig });
+    return PermoApi.expectOk(recorded, `${action} ${path}`);
+  }
+
+  /** The site's systems and isolation certificates. */
+  isolations(site) {
+    return this.get(`/api/sites/${site}/isolations`);
+  }
+
+  /**
+   * Plans `certificate` over `systems`, locks every point still unlocked and
+   * verifies it, skipping what is already done.
+   */
+  async verifiedIsolation(site, certificate, systems) {
+    const find = async () => (await this.isolations(site)).certificates.find((c) => c.id === certificate);
+    if ((await find()) === undefined) {
+      await this.signedOk(site, "plan_isolation", "/certificates", { certificate, systems });
+    }
+    const planned = await find();
+    if (planned.state === "draft") {
+      for (const p of planned.points) {
+        if (p.locked_by !== null && p.locked_by !== undefined) continue;
+        await this.signedOk(site, "lock_point", `/certificates/${encodeURIComponent(certificate)}/locks`, {
+          system: p.system,
+          point: p.point,
+        });
+      }
+    }
+    if ((await find()).state === "applied") {
+      await this.signedOk(site, "verify_isolation", `/certificates/${encodeURIComponent(certificate)}/verify`);
+    }
+    return find();
   }
 }
 
@@ -238,8 +318,24 @@ async function scenario(bin, db, base) {
       }
     }
 
+    // Systems (iris, isolation authority): each defined once.
+    const defined = new Set((await apis.iris.isolations(SITE)).systems.map((s) => s.id));
+    for (const system of SYSTEMS) {
+      if (defined.has(system.id)) {
+        console.log(`system ${system.id}: exists`);
+        continue;
+      }
+      await apis.iris.signedOk(SITE, "define_system", "/systems", { system });
+      console.log(`system ${system.id}: defined`);
+    }
+
     const permits = await root.get(`/api/sites/${SITE}/permits`);
     if (!permits.some((p) => p.id === GAS_PERMIT)) {
+      // Gas-line work needs the gas supply isolated: ISO-1 is locked and
+      // verified by iris, and GAS-1 joins it before it is issued.
+      const iso = await apis.iris.verifiedIsolation(SITE, GAS_ISOLATION, [GAS_SYSTEM]);
+      if (iso.state !== "verified") throw new Error(`${GAS_ISOLATION} is ${iso.state}, not verified`);
+      console.log(`isolation ${GAS_ISOLATION}: verified (${GAS_SYSTEM})`);
       const now = Date.now();
       await apis.alice.createPermit(SITE, {
         permit: GAS_PERMIT,
@@ -248,9 +344,13 @@ async function scenario(bin, db, base) {
         volume: await spaceShape(root, "L2-plant-room"),
         start: now,
         end: now + 11 * HOUR,
+        systems: [{ system: GAS_SYSTEM, need: "isolated" }],
       });
       await apis.alice.transitionOk(SITE, GAS_PERMIT, "request");
       await apis.bob.transitionOk(SITE, GAS_PERMIT, "approve");
+      await apis.alice.signedOk(SITE, "join_isolation", `/permits/${GAS_PERMIT}/isolations`, {
+        certificate: GAS_ISOLATION,
+      });
       await apis.ivan.transitionOk(SITE, GAS_PERMIT, "issue");
       console.log(`permit ${GAS_PERMIT}: active (gas-line work, level 2 plant room)`);
     } else {

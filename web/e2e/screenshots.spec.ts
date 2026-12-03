@@ -16,10 +16,10 @@ const SIZES = {
 
 type Size = keyof typeof SIZES;
 
-async function shot(page: Page, name: string, size: Size) {
+async function shot(page: Page, name: string, size: Size, file = `${name}-${size}.png`) {
   // Let the 3D view and fonts settle.
   await page.waitForTimeout(800);
-  await page.screenshot({ path: `${OUT}/${name}-${size}.png`, fullPage: true, animations: "disabled" });
+  await page.screenshot({ path: `${OUT}/${file}`, fullPage: true, animations: "disabled" });
 }
 
 async function screens(browser: Browser, size: Size) {
@@ -106,8 +106,35 @@ async function overrideScreens(browser: Browser, size: Size) {
   await olga.context.close();
 }
 
+/**
+ * The Isolations screen (an isolation authority's view, with the forms) and
+ * the 3D cutaway with locked-out spaces marked: the seed's ISO-1 (gas
+ * supply, plant room) and ISO-2 over LV board 2 (office, plant room, roof
+ * access), verified here.
+ */
+async function isolationScreens(browser: Browser) {
+  const iris = await apiAs("iris");
+  await iris.verifiedIsolation(SITE, "ISO-2", ["LV-2"]);
+  await iris.signOut();
+
+  const { context, page } = await contextAs(browser, "iris", SIZES.desktop);
+  await waitLive(page);
+  await page.goto(`/sites/${SITE}/isolations`);
+  await expect(page.getByRole("region", { name: "Certificate ISO-2" })).toContainText("Verified");
+  await shot(page, "isolations", "desktop");
+
+  await page.goto(`/sites/${SITE}/map`);
+  await page.locator(".ask__pick").first().click();
+  await page.locator(".ask__options").getByRole("button", { name: "General maintenance", exact: true }).click();
+  await expect(page.locator('g.plan__lockout[data-space="L2-office"]')).toHaveCount(1);
+  await page.getByRole("radiogroup", { name: "View" }).getByRole("radio", { name: "3D", exact: true }).click();
+  await expect(page.locator(".scene__canvas canvas")).toBeVisible({ timeout: 20_000 });
+  await shot(page, "map-3d-isolations", "desktop", "map-3d-isolations.png");
+  await context.close();
+}
+
 test("screenshots", async ({ browser }) => {
-  test.setTimeout(240_000);
+  test.setTimeout(330_000);
   const alice = await apiAs("alice");
   await hotWorkPermit(alice, "SHOT-1", FAR_BOX);
   await alice.transitionOk(SITE, "SHOT-1", "request");
@@ -131,4 +158,6 @@ test("screenshots", async ({ browser }) => {
 
   await overrideScreens(browser, "desktop");
   await overrideScreens(browser, "phone");
+
+  await isolationScreens(browser);
 });

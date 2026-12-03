@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::TimeDelta;
 use permo_core::{
-    ActorId, ControlKindId, Decision, ModuleId, Need, PermitId, RoleId, SystemNeed, TimeWindow,
-    Timestamp, Verdict,
+    ActorId, ControlKindId, Decision, ModuleId, Need, PermitId, ReasonCode, RoleId, SystemId,
+    SystemNeed, TimeWindow, Timestamp, Verdict,
 };
 use permo_engine::{Activity, CheckRequest, Engine, RecheckOutcome, Site};
 use permo_mod_isolations::IsolationGateError;
@@ -196,15 +196,19 @@ fn permit_activity(site: &Site, permit: &Permit) -> Result<Activity, PermitError
     })
 }
 
-/// Whether the permit's own pack version (`permit.pack`) marks its type
-/// `isolation = "required"` (isolations design §5.3). A permit created under
-/// another version of the pack than the active one (in flight when the
-/// active version was activated) carries on as it was: only the active
-/// version's definitions are known, so it is not required.
-fn isolation_required(packs: &PackSet, permit: &Permit) -> bool {
-    packs
-        .permit_type(&permit.permit_type)
-        .is_some_and(|(r, pt)| r == &permit.pack && pt.isolation == IsolationRule::Required)
+/// The systems a decision reports locked out (`SystemLockedOut` reasons:
+/// live work on a held system, isolations design §5.4), in id order.
+pub fn locked_out_systems(decision: &Decision) -> Vec<SystemId> {
+    decision
+        .reasons
+        .iter()
+        .filter_map(|r| match &r.code {
+            ReasonCode::SystemLockedOut { system, .. } => Some(system.clone()),
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 /// Replaces the permit's activity with the same activity, open-ended, so it
@@ -402,6 +406,7 @@ impl PermitBook {
             signatures: Vec::new(),
             last_decision: None,
             systems,
+            isolation_required: pt.isolation == IsolationRule::Required,
         };
         self.permits.insert(id, permit);
         Ok(())
@@ -411,8 +416,9 @@ impl PermitBook {
     /// engine gate (Approve/Issue/Resume), control confirmation, isolation
     /// gate (Issue/Resume: `iso_gate`, computed by the caller from the
     /// isolation book), effects. `Request` is refused (`IsolationRequired`)
-    /// when the permit's own pack requires isolation for its type and no
-    /// system is named with need Isolated.
+    /// when the pack version the permit was created under required isolation
+    /// for its type (`Permit::isolation_required`) and no system is named
+    /// with need Isolated.
     /// `Resume` of a permit never approved is an `InvalidTransition`; such a
     /// `Suspended` permit accepts `Approve`, which keeps it `Suspended`
     /// (ruling S18).
@@ -438,9 +444,7 @@ impl PermitBook {
         let mut decision = None;
         let next = match t {
             Transition::Request => {
-                if isolation_required(site.packs(), permit)
-                    && permit.systems_needing(Need::Isolated).is_empty()
-                {
+                if permit.isolation_required && permit.systems_needing(Need::Isolated).is_empty() {
                     return Err(PermitError::IsolationRequired);
                 }
                 PermitState::Requested
@@ -528,6 +532,8 @@ impl PermitBook {
                 if !missing.is_empty() {
                     return Err(PermitError::ControlsNotConfirmed(missing));
                 }
+                // Controls attached above are unconfirmed, so any would have
+                // been refused just above: a refusal here changes nothing.
                 iso_gate?;
                 decision = Some(d);
                 PermitState::Active
@@ -567,7 +573,10 @@ impl PermitBook {
     /// (1..=500 characters, not blank), category (one of `rules`), duration
     /// (1..=`max_override_minutes`). An override never skips isolation
     /// (owner decision 2026-12-02): after role, state and window, `iso_gate`
-    /// (computed by the caller from the isolation book) must pass. The
+    /// (computed by the caller from the isolation book) must pass; and it
+    /// never covers live work on a locked-out system (ruling R14): a Red
+    /// verdict carrying any `SystemLockedOut` reason is refused
+    /// (`SystemLockedOut`). The
     /// permit's activity is (re-)added to the site if missing. Nothing
     /// changes on error.
     #[allow(clippy::too_many_arguments)]
@@ -615,6 +624,10 @@ impl PermitBook {
         let decision = engine.check(site, &check_request(permit), now);
         if !decision.verdict.is_red() {
             return invalid("verdict is not red; use the normal transition".into());
+        }
+        let locked = locked_out_systems(&decision);
+        if !locked.is_empty() {
+            return Err(PermitError::SystemLockedOut { systems: locked });
         }
         if site.activity(&permit.activity_id()).is_none() {
             site.add_activity(permit_activity(site, permit)?)
@@ -689,8 +702,12 @@ impl PermitBook {
     /// (ruling R16). System-suspended permits stay suspended: resuming is a
     /// human act.
     ///
-    /// An `ActiveOverridden` permit is never suspended by a re-check: its
-    /// expiry is handled by `tick`, which returns it to its origin gate.
+    /// An `ActiveOverridden` permit is not suspended by a re-check (its
+    /// expiry is handled by `tick`, which returns it to its origin gate),
+    /// except when a system it needs live becomes held: an override never
+    /// covers live work on a locked-out system (ruling R14), so a decision
+    /// carrying `SystemLockedOut` suspends it by the system, the reason
+    /// naming the lockout.
     /// An Active permit
     /// suspended by Red because of a current override names it in its
     /// reason: `"override of permit <id> by <actor> (<category>): …"`.
@@ -732,7 +749,23 @@ impl PermitBook {
                     };
                 }
                 (PermitState::ActiveOverridden { .. }, _) => {
-                    attach_controls(permit, &o.decision);
+                    let locked = locked_out_systems(&o.decision);
+                    if locked.is_empty() {
+                        attach_controls(permit, &o.decision);
+                    } else {
+                        let lockouts = o
+                            .decision
+                            .reasons
+                            .iter()
+                            .filter(|r| matches!(r.code, ReasonCode::SystemLockedOut { .. }))
+                            .map(|r| r.message.as_str())
+                            .collect::<Vec<_>>()
+                            .join("; ");
+                        permit.state = PermitState::Suspended {
+                            by_system: true,
+                            reason: format!("override cannot cover live work: {lockouts}"),
+                        };
+                    }
                 }
                 (PermitState::Approved { .. }, true) => {
                     permit.state = PermitState::Approved { blocked: true };

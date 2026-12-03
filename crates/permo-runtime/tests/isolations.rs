@@ -17,7 +17,9 @@ use permo_core::{
 use permo_mod_isolations::{CertificateState, IsolationError, IsolationPoint, System};
 use permo_mod_permits::{ActorContext, PermitError, PermitState, Transition};
 use permo_mod_zones::load_site_model;
-use permo_pack::{PackSet, load_pack, load_vocabulary};
+use permo_pack::{
+    PackSet, SignableAction, load_pack, load_pack_from_sources, load_vocabulary, read_pack_sources,
+};
 use permo_runtime::{RuntimeError, SiteRuntime};
 use permo_spatial::{Aabb, Shape, Vec3};
 
@@ -785,4 +787,237 @@ fn joinable_and_leavable_follow_the_commands() {
     // Unknown permit: nothing.
     assert!(rt.joinable_certificates(&alice(), &pid("nope")).is_empty());
     assert!(rt.leavable_certificates(&alice(), &pid("nope")).is_empty());
+}
+
+/// The active pack, republished unchanged as 0.3.1 (a pack bump).
+fn packs_0_3_1() -> PackSet {
+    let mut sources = read_pack_sources(Path::new(FACILITY)).unwrap();
+    let v = "version = \"0.3.0\"";
+    assert!(sources["pack.toml"].contains(v));
+    let manifest = sources["pack.toml"].replace(v, "version = \"0.3.1\"");
+    sources.insert("pack.toml".into(), manifest);
+    let vocab = load_vocabulary(Path::new(VOCAB)).unwrap();
+    let pack = load_pack_from_sources(&sources).unwrap();
+    assert_eq!(pack.manifest.version.to_string(), "0.3.1");
+    PackSet::new(vec![pack], &vocab, vec![]).unwrap()
+}
+
+fn locked_out(systems: &[&str]) -> RuntimeError {
+    RuntimeError::Permit(PermitError::SystemLockedOut {
+        systems: systems.iter().map(|s| sid(s)).collect(),
+    })
+}
+
+/// Probe A (ruling R14): live work on a system already locked out is Red
+/// with `SystemLockedOut`, and an emergency override refuses to cover it —
+/// so an isolated crew can then work on the system without a live crew
+/// beside them.
+#[test]
+fn sr_iso_009_override_refused_for_locked_out_live_work() {
+    let mut rt = runtime();
+    let office = space(&rt, "L2-office");
+    rt.permit_create(
+        pid("live"),
+        HOT,
+        ActorId::new("alice"),
+        office,
+        win(8, 12),
+        needs("lv-board", Need::Live),
+    )
+    .unwrap();
+    go(&mut rt, &alice(), "live", Transition::Request, at(7, 0));
+    rt.plan_isolation(&ian(), cid("c1"), vec![sid("lv-board")])
+        .unwrap();
+    rt.lock_point(
+        &ian(),
+        &cid("c1"),
+        &sid("lv-board"),
+        &PointId::new("b1"),
+        at(7, 10),
+    )
+    .unwrap();
+    let Err(RuntimeError::Permit(PermitError::Blocked(d))) =
+        rt.permit_transition(&bob(), &pid("live"), Transition::Approve, at(7, 15))
+    else {
+        panic!("approve not blocked");
+    };
+    assert!(
+        d.reasons
+            .iter()
+            .any(|r| matches!(r.code, ReasonCode::SystemLockedOut { .. })),
+        "{d:?}"
+    );
+    // The UI offers no override, and the override itself is refused.
+    assert!(!rt.can_override(&oscar(), &pid("live"), at(7, 20)));
+    assert_eq!(
+        rt.override_permit(
+            &oscar(),
+            &pid("live"),
+            "urgent live test".into(),
+            "environmental-release".into(),
+            60,
+            at(7, 20),
+        ),
+        Err(locked_out(&["lv-board"]))
+    );
+    assert_eq!(state(&rt, "live"), PermitState::Requested);
+    // The isolation completes and an isolated crew starts; the live work
+    // still cannot run.
+    rt.lock_point(
+        &ian(),
+        &cid("c1"),
+        &sid("lv-board"),
+        &PointId::new("b2"),
+        at(7, 21),
+    )
+    .unwrap();
+    rt.verify_isolation(&ian(), &cid("c1"), at(7, 30)).unwrap();
+    elec_approved(&mut rt, "elec");
+    rt.join_isolation(&alice(), &cid("c1"), &pid("elec"))
+        .unwrap();
+    go(&mut rt, &ivan(), "elec", Transition::Issue, at(8, 0));
+    assert_eq!(state(&rt, "elec"), PermitState::Active);
+    assert_eq!(state(&rt, "live"), PermitState::Requested);
+    assert!(!rt.can_override(&oscar(), &pid("live"), at(8, 5)));
+}
+
+/// Probe B (ruling R14): a permit overridden for an unrelated conflict that
+/// needs a system live is suspended by the system as soon as that system
+/// starts being held.
+#[test]
+fn sr_iso_009_lock_suspends_overridden_live_work() {
+    let mut rt = runtime();
+    // Hot work near the plant room makes gas-line work there Red.
+    rt.permit_create(
+        pid("hot"),
+        HOT,
+        ActorId::new("alice"),
+        near_plant_room(),
+        win(8, 12),
+        vec![],
+    )
+    .unwrap();
+    go(&mut rt, &alice(), "hot", Transition::Request, at(7, 0));
+    go(&mut rt, &bob(), "hot", Transition::Approve, at(7, 5));
+    go(&mut rt, &ivan(), "hot", Transition::Issue, at(8, 0));
+    let plant = space(&rt, "L2-plant-room");
+    rt.permit_create(
+        pid("gas"),
+        GAS,
+        ActorId::new("alice"),
+        plant,
+        win(8, 12),
+        vec![
+            SystemNeed {
+                system: sid("gas-supply"),
+                need: Need::Isolated,
+            },
+            SystemNeed {
+                system: sid("lv-board"),
+                need: Need::Live,
+            },
+        ],
+    )
+    .unwrap();
+    go(&mut rt, &alice(), "gas", Transition::Request, at(8, 5));
+    // Not offered while the gas supply is not isolated and joined.
+    assert!(!rt.can_override(&oscar(), &pid("gas"), at(8, 10)));
+    verified(&mut rt, "cg", &["gas-supply"]);
+    rt.join_isolation(&alice(), &cid("cg"), &pid("gas"))
+        .unwrap();
+    assert!(rt.can_override(&oscar(), &pid("gas"), at(8, 10)));
+    let s = rt
+        .override_permit(
+            &oscar(),
+            &pid("gas"),
+            "gas leak".into(),
+            "environmental-release".into(),
+            60,
+            at(8, 10),
+        )
+        .unwrap();
+    assert!(matches!(s, PermitState::ActiveOverridden { .. }), "{s:?}");
+
+    rt.plan_isolation(&ian(), cid("c-lv"), vec![sid("lv-board")])
+        .unwrap();
+    let outcomes = rt
+        .lock_point(
+            &ian(),
+            &cid("c-lv"),
+            &sid("lv-board"),
+            &PointId::new("b1"),
+            at(8, 20),
+        )
+        .unwrap();
+    assert!(!outcomes.is_empty());
+    let PermitState::Suspended { by_system, reason } = state(&rt, "gas") else {
+        panic!("gas not suspended: {:?}", state(&rt, "gas"));
+    };
+    assert!(by_system);
+    assert!(
+        reason.contains("lv-board") && reason.contains("c-lv"),
+        "{reason}"
+    );
+    // It cannot be overridden again while the system is held.
+    assert!(!rt.can_override(&oscar(), &pid("gas"), at(8, 25)));
+    assert_eq!(
+        rt.override_permit(
+            &oscar(),
+            &pid("gas"),
+            "gas leak".into(),
+            "environmental-release".into(),
+            60,
+            at(8, 25),
+        ),
+        Err(locked_out(&["lv-board"]))
+    );
+}
+
+/// Probe C (ruling R15): a permit created under a pack version that
+/// requires isolation for its type stays required after a pack bump.
+#[test]
+fn sr_iso_006_request_refused_after_pack_bump() {
+    let mut rt = runtime();
+    let office = space(&rt, "L2-office");
+    rt.permit_create(
+        pid("elec"),
+        ELEC,
+        ActorId::new("alice"),
+        office,
+        win(8, 12),
+        vec![],
+    )
+    .unwrap();
+    rt.activate_packs(packs_0_3_1(), at(7, 0)).unwrap();
+    assert_eq!(
+        rt.permit_transition(&alice(), &pid("elec"), Transition::Request, at(7, 5)),
+        Err(RuntimeError::Permit(PermitError::IsolationRequired))
+    );
+    assert_eq!(state(&rt, "elec"), PermitState::Draft);
+}
+
+/// Ruling R16: while any certificate is not Removed, the packs activated
+/// must keep the isolation statements (a loss report, a leave and a removal
+/// must stay signable).
+#[test]
+fn sr_iso_010_activation_keeps_isolation_statements() {
+    let mut rt = runtime();
+    rt.plan_isolation(&ian(), cid("c1"), vec![sid("lv-board")])
+        .unwrap();
+    assert!(matches!(
+        rt.activate_packs(packs(FACILITY_0_2), at(7, 0)),
+        Err(RuntimeError::IsolationStatementsMissing)
+    ));
+    // Unchanged: still the 0.3.0 pack.
+    assert!(
+        rt.site
+            .packs()
+            .statement(SignableAction::ReportIsolationLost)
+            .is_some()
+    );
+    // A pack set that keeps them is fine.
+    rt.activate_packs(packs_0_3_1(), at(7, 5)).unwrap();
+    // Once every certificate is Removed, the statements may go.
+    rt.remove_isolation(&ian(), &cid("c1"), at(7, 10)).unwrap();
+    rt.activate_packs(packs(FACILITY_0_2), at(7, 15)).unwrap();
 }

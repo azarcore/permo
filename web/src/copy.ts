@@ -402,6 +402,10 @@ export const copy = {
         "Not allowed yet: a system the work needs isolated is not under a verified isolation this permit has joined.",
       JoinedToLostIsolation: "Not allowed: this permit is joined to an isolation reported lost.",
       IsolationRequired: "This permit type needs at least one system isolated before it can be requested.",
+      SystemLockedOut:
+        "Not allowed: a system this work needs live is locked out, and an emergency override never covers that.",
+      IsolationStatementsMissing:
+        "These rule packs can't be activated while isolations are in use: they must keep every isolation statement.",
       UnknownSystem: "This system does not exist on this site.",
       SystemRetired: "This system is retired.",
       SystemHeld: "This system is locked out under an isolation, so it can't be changed or retired.",
@@ -429,6 +433,8 @@ export const copy = {
       SignatureRequired: "Ask a site admin to check the packs.",
       IsolationNotVerified: "Join a verified isolation for each system the work needs isolated, then try again.",
       JoinedToLostIsolation: "Leave the lost isolation and join a fresh verified one, then try again.",
+      SystemLockedOut: "The isolation must be removed before live work on the system can go ahead.",
+      IsolationStatementsMissing: "Remove every isolation first, or choose packs that keep the isolation statements.",
       PermitsJoined: "Every permit must leave it first.",
     } as Record<string, string>,
   },

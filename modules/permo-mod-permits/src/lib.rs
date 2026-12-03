@@ -20,7 +20,7 @@ use permo_module::{Module, ModuleManifest};
 use permo_pack::PackSet;
 use semver::{Comparator, Op, Prerelease, VersionReq};
 
-pub use book::{PermitBook, transition_allowed};
+pub use book::{PermitBook, locked_out_systems, transition_allowed};
 pub use model::{
     ActorContext, AttachedControl, Override, OverrideOrigin, PendingHandover, Permit, PermitError,
     PermitState, Signature, Transition, permit_activity_id,

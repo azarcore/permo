@@ -543,8 +543,9 @@ pub struct PermitView {
     /// Whether the caller may override the permit now: it holds
     /// `override-authority` and the permit is `requested`, `approved` (also
     /// blocked) or `suspended` (also by the system) with its window not
-    /// ended. Reason, category, duration and the verdict are checked on
-    /// execution.
+    /// ended, the isolation gate passes and no system the work needs live
+    /// is locked out. Reason, category, duration and the verdict are checked
+    /// on execution.
     pub can_override: bool,
     /// The control kinds the last decision requires that the caller may
     /// confirm and that are not confirmed and valid now, in kind order.

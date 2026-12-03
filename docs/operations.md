@@ -285,8 +285,15 @@ need `isolated` (the work needs it dead) or `live` (the work needs it
 running, for example testing). A permit type the packs mark
 `isolation = "required"` (electrical work and gas-line work in the facility
 pack) cannot be requested without at least one system needed isolated
-(`IsolationRequired`). Nothing checks that the list is complete: the area
-authority's approval is that check.
+(`IsolationRequired`). Whether a permit needs this is fixed when it is
+created, by the pack version active then: activating a later pack version
+does not change it for permits already created. Nothing checks that the list
+is complete: the area authority's approval is that check.
+
+While any certificate is not removed, activating packs that do not define
+every isolation statement is refused (`IsolationStatementsMissing`): a loss
+report, a leave and a removal must stay signable. Remove every certificate
+first to move to packs without isolations.
 
 ### The certificate lifecycle
 
@@ -295,8 +302,11 @@ authority's approval is that check.
 2. **Lock** each point (`POST /certificates/{id}/locks`, one signed request
    per point, so the record shows who locked what and when). The certificate
    holds its systems from its first locked point: from then on, work needing
-   one of them live is Red, and an Active live-need permit is suspended. When
-   the last point is locked it is Applied.
+   one of them live is Red, and an Active live-need permit is suspended, also
+   one active under an emergency override. An override cannot cover live work
+   on a locked-out system: it is refused (`SystemLockedOut`) and not offered;
+   an emergency live test under a lockout needs the isolation removed first.
+   When the last point is locked it is Applied.
 3. **Verify** (`POST /certificates/{id}/verify`): the authority has tested the
    system dead. The same person who locked may verify.
 4. **Join** (`POST /permits/{permit}/isolations`, the permit holder, signed):

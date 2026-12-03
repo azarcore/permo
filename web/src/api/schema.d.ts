@@ -421,7 +421,7 @@ export interface paths {
         put?: never;
         /**
          * Activate rule packs (signed: consumes signing_ticket)
-         * @description Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). The ticket records when the signer re-authenticated; the signature must be no older than 120 s when the site executes the command, so a ticket used close to its 120 s expiry can be recorded as ReauthenticationStale (the site actor's queue adds a little delay): sign promptly after getting the ticket.
+         * @description Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). The ticket records when the signer re-authenticated; the signature must be no older than 120 s when the site executes the command, so a ticket used close to its 120 s expiry can be recorded as ReauthenticationStale (the site actor's queue adds a little delay): sign promptly after getting the ticket. While any isolation certificate is not removed, packs that do not define every isolation statement are refused (IsolationStatementsMissing), so a loss report, leave and removal stay signable.
          */
         post: operations["activate_packs"];
         delete?: never;
@@ -536,7 +536,7 @@ export interface paths {
         put?: never;
         /**
          * Emergency override of a Red verdict (signed: consumes signing_ticket)
-         * @description Signed like a transition (signing_ticket and statement_hash of the override statement). Requires the pack role override-authority, a reason (1-500 characters, free text kept in the log and the overrides report: no personal data), a category from the packs' list and a duration of at most the packs' max_override_minutes; the permit must be requested, approved or suspended and its verdict Red without the permit's own activity (the check excludes it, as for approve). Anything else is recorded as an error outcome (InvalidOverride, Forbidden, ...). On success the permit becomes active_overridden until expires_at; conflicting neighbours are suspended. An override from requested is not an approval: if the permit is then suspended it must be approved before it can be resumed.
+         * @description Signed like a transition (signing_ticket and statement_hash of the override statement). Requires the pack role override-authority, a reason (1-500 characters, free text kept in the log and the overrides report: no personal data), a category from the packs' list and a duration of at most the packs' max_override_minutes; the permit must be requested, approved or suspended and its verdict Red without the permit's own activity (the check excludes it, as for approve). Anything else is recorded as an error outcome (InvalidOverride, Forbidden, ...). On success the permit becomes active_overridden until expires_at; conflicting neighbours are suspended. An override from requested is not an approval: if the permit is then suspended it must be approved before it can be resumed. An override never skips isolation: it is refused unless every system the work needs isolated is under a verified isolation the permit joined (IsolationNotVerified, JoinedToLostIsolation), and it never covers live work on a locked-out system (SystemLockedOut); an overridden permit whose live system becomes locked out is suspended by the system.
          */
         post: operations["override_permit"];
         delete?: never;
@@ -1141,8 +1141,9 @@ export interface components {
              * @description Whether the caller may override the permit now: it holds
              *     `override-authority` and the permit is `requested`, `approved` (also
              *     blocked) or `suspended` (also by the system) with its window not
-             *     ended. Reason, category, duration and the verdict are checked on
-             *     execution.
+             *     ended, the isolation gate passes and no system the work needs live
+             *     is locked out. Reason, category, duration and the verdict are checked
+             *     on execution.
              */
             can_override: boolean;
             controls: components["schemas"]["ControlView"][];

@@ -186,6 +186,11 @@ pub struct Permit {
     /// The systems the work needs isolated or live (isolations design §5.3),
     /// as named at creation; empty for permits naming none.
     pub systems: Vec<SystemNeed>,
+    /// Whether the pack version the permit was created under marks its type
+    /// `isolation = "required"` (isolations design §5.3, ruling R15): fixed
+    /// at creation, so a later pack activation neither adds nor drops the
+    /// `Request` check.
+    pub isolation_required: bool,
 }
 
 impl Permit {
@@ -245,6 +250,13 @@ pub enum PermitError {
     /// `Issue`, `Resume` or override while joined to a Lost certificate.
     #[error("joined to lost isolation certificates {certificates:?}")]
     JoinedToLostIsolation { certificates: Vec<CertificateId> },
+    /// Emergency override of a permit whose verdict is Red because a system
+    /// it needs live is locked out (ruling R14): an override never covers
+    /// live work on a locked-out system.
+    #[error(
+        "systems {systems:?} the work needs live are locked out; an override cannot cover that"
+    )]
+    SystemLockedOut { systems: Vec<SystemId> },
     /// `Request` of a permit whose type requires isolation and that names no
     /// system with need Isolated.
     #[error("the permit type requires at least one system to be isolated")]

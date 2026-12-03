@@ -346,7 +346,15 @@ function LockedOutHere({
     return <p className="text-sm text-muted-foreground">{copy.check.isolationsLoading}</p>;
   }
   const systems = systemsLockedOutIn(view, space.id, spaces);
-  if (systems.length === 0) return null;
+  // Old data after a failed refetch: kept, with the failure shown, also when
+  // the old data shows nothing locked out here (it may be out of date).
+  const failed = isolations.isError ? (
+    <ErrorNotice
+      message={`${copy.isolations.loadFailed} ${userMessage(isolations.error)}`}
+      onRetry={() => void isolations.refetch()}
+    />
+  ) : null;
+  if (systems.length === 0) return failed;
   const certificates = certificatesById(view);
   // Each holding certificate once, though it may hold several systems here.
   const holders = [...new Set(systems.flatMap((s) => s.held_by))]
@@ -361,13 +369,7 @@ function LockedOutHere({
       <p className={cn("-mt-1 text-sm", anyLost ? "font-semibold" : "text-muted-foreground")}>
         {anyLost ? copy.check.lockedOutLostIntro : copy.check.lockedOutIntro}
       </p>
-      {isolations.isError && (
-        // Old data after a failed refetch: kept, with the failure above it.
-        <ErrorNotice
-          message={`${copy.isolations.loadFailed} ${userMessage(isolations.error)}`}
-          onRetry={() => void isolations.refetch()}
-        />
-      )}
+      {failed}
       <ul className="grid gap-2">
         {systems.map((s) => (
           // Locked out: an ink bar and weight, never a verdict colour.

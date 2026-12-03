@@ -56,7 +56,7 @@ use permo_mod_permits::{
     AttachedControl, Override, OverrideOrigin, PendingHandover, Permit, PermitState, Signature,
     Transition, transition_allowed,
 };
-use permo_pack::{Pack, TransitionName};
+use permo_pack::{IsolationRule, Pack, TransitionName};
 use permo_spatial::{Aabb, Shape};
 use serde::{Deserialize, Serialize};
 
@@ -158,6 +158,10 @@ pub struct PermitOrigin {
     /// engine 0.4.0 on, omitted when none).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub systems: Vec<SystemNeed>,
+    /// Whether the creating pack version required isolation for the permit
+    /// type (ruling R15; engine 0.4.0 on, omitted when false).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub isolation_required: bool,
 }
 
 /// A system after the event (isolations design §5.1).
@@ -659,6 +663,7 @@ impl PermitRecord {
                 volume: p.volume.clone(),
                 window: WindowDto::from(&p.window),
                 systems: p.systems.clone(),
+                isolation_required: p.isolation_required,
             }),
             state: PermitStateRecord::from(&p.state),
             approved: p.approved,
@@ -687,27 +692,30 @@ impl PermitRecord {
     /// The permit this record describes; fixed fields come from `prior`, or
     /// from `created` for a new permit.
     fn to_permit(&self, prior: Option<&Permit>) -> Result<Permit, String> {
-        let (permit_type, work_type, volume, window, pack, systems) = match (prior, &self.created) {
-            (None, Some(o)) => (
-                o.permit_type.clone(),
-                WorkTypeId::new(o.work_type.clone()),
-                o.volume.clone(),
-                TimeWindow::try_from(o.window.clone())
-                    .map_err(|e| format!("permit {}: {e}", self.id))?,
-                pin_ref(&o.pack)?,
-                o.systems.clone(),
-            ),
-            (Some(p), None) => (
-                p.permit_type.clone(),
-                p.work_type.clone(),
-                p.volume.clone(),
-                p.window,
-                p.pack.clone(),
-                p.systems.clone(),
-            ),
-            (None, None) => return Err(format!("permit {} does not exist", self.id)),
-            (Some(_), Some(_)) => return Err(format!("permit {} already exists", self.id)),
-        };
+        let (permit_type, work_type, volume, window, pack, systems, isolation_required) =
+            match (prior, &self.created) {
+                (None, Some(o)) => (
+                    o.permit_type.clone(),
+                    WorkTypeId::new(o.work_type.clone()),
+                    o.volume.clone(),
+                    TimeWindow::try_from(o.window.clone())
+                        .map_err(|e| format!("permit {}: {e}", self.id))?,
+                    pin_ref(&o.pack)?,
+                    o.systems.clone(),
+                    o.isolation_required,
+                ),
+                (Some(p), None) => (
+                    p.permit_type.clone(),
+                    p.work_type.clone(),
+                    p.volume.clone(),
+                    p.window,
+                    p.pack.clone(),
+                    p.systems.clone(),
+                    p.isolation_required,
+                ),
+                (None, None) => return Err(format!("permit {} does not exist", self.id)),
+                (Some(_), Some(_)) => return Err(format!("permit {} already exists", self.id)),
+            };
         Ok(Permit {
             id: PermitId::new(self.id.clone()),
             permit_type,
@@ -737,6 +745,7 @@ impl PermitRecord {
             overrides: self.overrides.iter().map(Override::from).collect(),
             last_decision: self.decision.as_ref().map(decision_of).transpose()?,
             systems,
+            isolation_required,
         })
     }
 }
@@ -1208,6 +1217,51 @@ fn check_isolations(state: &SiteState) -> Result<(), String> {
     if *state.runtime.site.held_systems() != book.held() {
         return Err("the site's held systems differ from the isolation book's".into());
     }
+    let held = state.runtime.site.held_systems();
+    for p in state.runtime.permits.permits() {
+        let id = &p.id;
+        // Work under way passes the isolation gate and needs no locked-out
+        // system live (isolations design §5.3, §5.4; ruling R14).
+        if matches!(
+            p.state,
+            PermitState::Active | PermitState::ActiveOverridden { .. }
+        ) {
+            if let Err(e) = book.gate(id, &p.systems) {
+                return Err(format!(
+                    "permit {id} is {} but fails the isolation gate: {e}",
+                    state_name(&p.state)
+                ));
+            }
+            if let Some(s) = p
+                .systems_needing(Need::Live)
+                .iter()
+                .find(|s| held.get(*s).is_some_and(|c| !c.is_empty()))
+            {
+                return Err(format!(
+                    "permit {id} is {} but system {s} it needs live is locked out",
+                    state_name(&p.state)
+                ));
+            }
+        }
+        // A permit reaching Closed, Cancelled or Rejected leaves every
+        // certificate in the same event (design §5.2).
+        let ended = matches!(
+            p.state,
+            PermitState::Closed | PermitState::Cancelled | PermitState::Rejected
+        );
+        if ended && let Some(c) = book.certificates().find(|c| c.joined.contains(id)) {
+            return Err(format!(
+                "permit {id} is {} but still joined to certificate {}",
+                state_name(&p.state),
+                c.id
+            ));
+        }
+    }
+    // While any certificate is not Removed, its loss report, leave and
+    // removal stay signable (ruling R16).
+    if !permo_runtime::isolation_statements_kept(book, state.runtime.site.packs()) {
+        return Err("certificates are in use but the packs lack an isolation statement".into());
+    }
     Ok(())
 }
 
@@ -1239,8 +1293,33 @@ pub(crate) fn fill_checkpoint(
         ));
     }
     let mut signing = BTreeSet::new();
+    let mut history = Vec::new();
     for pin in &cp.pack_history {
-        signing.extend(signing_of(&load_pinned(pin, resolver, seq)?));
+        let pack = load_pinned(pin, resolver, seq)?;
+        signing.extend(signing_of(&pack));
+        history.push(pack);
+    }
+    // A permit's `isolation_required` is its creating pack's rule (ruling
+    // R15), checked against that pack where the history has it.
+    for record in &cp.permits {
+        let Some(o) = &record.created else { continue };
+        let Some((pack_id, local)) = o.permit_type.split_once('/') else {
+            continue;
+        };
+        let creating = history.iter().find(|p| {
+            p.manifest.id == pack_id
+                && pack_id == o.pack.id
+                && p.manifest.version.to_string() == o.pack.version
+        });
+        let Some(pt) = creating.and_then(|p| p.permit_types.iter().find(|t| t.id == local)) else {
+            continue;
+        };
+        if o.isolation_required != (pt.isolation == IsolationRule::Required) {
+            return Err(fail(format!(
+                "permit {}: isolation_required differs from its pack's rule",
+                record.id
+            )));
+        }
     }
     let recorded: Vec<(String, TransitionName, String)> = cp
         .signing
@@ -1394,15 +1473,31 @@ fn target<'a>(body: &'a EventBody, id: &str) -> Target<'a> {
     }
 }
 
+/// Whether the event's re-check of permit `id`'s activity reports a system
+/// it needs live locked out (a `system-locked-out:` reason).
+fn rechecked_locked_out(body: &EventBody, id: &str) -> bool {
+    let activity = permo_mod_permits::permit_activity_id(&PermitId::new(id));
+    rechecks_of(body).iter().any(|r| {
+        r.activity == activity.as_str()
+            && r.decision
+                .reasons
+                .iter()
+                .any(|x| x.code.starts_with("system-locked-out:"))
+    })
+}
+
 /// Checks a recorded permit change against the lifecycle. `lost_joined`:
 /// the event reports lost an isolation certificate this permit is joined
 /// to, which suspends it by the system from Active or ActiveOverridden.
+/// `required`: whether the active packs require isolation for the type of
+/// a permit this event creates (its recorded `isolation_required`).
 fn check_permit(
     prior: Option<&Permit>,
     after: &Permit,
     body: &EventBody,
     signer: Option<&str>,
     lost_joined: bool,
+    required: bool,
 ) -> Result<(), String> {
     let id = after.id.as_str();
     let Some(prior) = prior else {
@@ -1426,6 +1521,7 @@ fn check_permit(
             && after.volume == *volume
             && WindowDto::from(&after.window) == *window
             && after.systems == *systems
+            && after.isolation_required == required
             && after.signatures.is_empty()
             && after.overrides.is_empty();
         return if origin_ok {
@@ -1479,7 +1575,12 @@ fn check_permit(
             (mid, to),
             ("active" | "active_overridden", "suspended_system")
         );
-    if mid != to && !lost && !(rechecking(body) && system_change(mid, to, tick)) {
+    // An override never covers live work on a locked-out system (ruling
+    // R14): a re-check reporting the lockout suspends it by the system.
+    let locked_out = rechecking(body)
+        && (mid, to) == ("active_overridden", "suspended_system")
+        && rechecked_locked_out(body, id);
+    if mid != to && !lost && !locked_out && !(rechecking(body) && system_change(mid, to, tick)) {
         return Err(format!(
             "permit {id}: {mid} -> {to} is not a lifecycle change"
         ));
@@ -2109,7 +2210,13 @@ pub(crate) fn apply(
             .cloned();
         let permit = record.to_permit(prior.as_ref()).map_err(fail)?;
         let lost = lost_joined.contains(&permit.id);
-        check_permit(prior.as_ref(), &permit, body, signer, lost).map_err(fail)?;
+        let required = state
+            .runtime
+            .site
+            .packs()
+            .permit_type(&permit.permit_type)
+            .is_some_and(|(_, pt)| pt.isolation == IsolationRule::Required);
+        check_permit(prior.as_ref(), &permit, body, signer, lost, required).map_err(fail)?;
         let signed_before = prior.as_ref().map_or(0, |p| p.signatures.len());
         if let Some(sig) = permit.signatures.get(signed_before) {
             // Signed under the packs active now: their approvals decide.

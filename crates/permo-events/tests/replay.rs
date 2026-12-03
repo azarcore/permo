@@ -2479,8 +2479,10 @@ fn checkpoint_survives_pack_changes() {
 // ---- isolations (engine 0.4.0) ----
 
 const GOLDEN_ZERO_FOUR: &str = include_str!("golden/zero_four_log.jsonl");
-/// Recorded by engine 0.4.0 (`zero_four_day`); must never change.
-const ZERO_FOUR_SHA: &str = "4fc01c7e96981e27a65dc42552109f301b793316f68822a463973c177434e89a";
+/// Recorded by engine 0.4.0 (`zero_four_day`); must never change once 0.4.0
+/// is released (re-recorded before release under ruling R17: permits record
+/// `isolation_required`).
+const ZERO_FOUR_SHA: &str = "1bcd9a128e7c92a84c49dc2fad6d9a2f77290e95f368231bf6c91c8eba9354c3";
 
 fn lv_board() -> SystemDto {
     SystemDto {
@@ -3202,4 +3204,257 @@ fn forged_isolation_events_rejected() {
             "{kind}"
         );
     }
+}
+
+// ---- final review: override vs lockout, pack bumps, gate invariants ----
+
+/// Probe B (ruling R14) as a recorded day: hot work Active near the plant
+/// room; gas-line work (supply isolated and joined, `lv-board` live) is
+/// overridden past the conflict; the first lock on `lv-board` suspends it
+/// by the system, and a further override is refused (`SystemLockedOut`).
+fn overridden_live_day() -> Log {
+    let mut log = staffed();
+    log.grant(at(7, 0), "oscar", "override-authority");
+    log.grant(at(7, 0), "ian", "isolation-authority");
+    log.run(
+        Some("ian"),
+        at(7, 1),
+        Command::DefineSystem {
+            system: lv_board(),
+            signature: None,
+        },
+    );
+    log.create(at(7, 5), "hot", "hot-work", near_plant_room());
+    log.transition(at(7, 6), "alice", "hot", Transition::Request);
+    log.transition(at(7, 7), "bob", "hot", Transition::Approve);
+    log.transition(at(8, 0), "ivan", "hot", Transition::Issue);
+    for command in support::supply_setup(&log.state) {
+        log.run(Some("root"), at(8, 1), command);
+    }
+    log.create_with(
+        at(8, 2),
+        "gas",
+        "gas-line-work",
+        plant_room(),
+        vec![
+            SystemNeed {
+                system: sid(support::SUPPLY),
+                need: Need::Isolated,
+            },
+            SystemNeed {
+                system: sid("lv-board"),
+                need: Need::Live,
+            },
+        ],
+    );
+    log.run(Some("alice"), at(8, 3), support::join_supply("gas"));
+    log.transition(at(8, 4), "alice", "gas", Transition::Request);
+    let over = log.run(
+        Some("oscar"),
+        at(8, 5),
+        override_cmd("gas", "gas leak", "environmental-release", 60),
+    );
+    assert_eq!(outcome_of_override(&over), state("active_overridden"));
+    log.run(
+        Some("ian"),
+        at(8, 10),
+        Command::PlanIsolation {
+            certificate: cid("C-lv"),
+            systems: vec![sid("lv-board")],
+            signature: None,
+        },
+    );
+    let locked = log.run(
+        Some("ian"),
+        at(8, 11),
+        Command::LockPoint {
+            certificate: cid("C-lv"),
+            system: sid("lv-board"),
+            point: PointId::new("b1"),
+            signature: None,
+        },
+    );
+    assert_eq!(outcome_any(&locked), OutcomeDto::Ok);
+    assert_eq!(log.state_of("gas"), "suspended_system");
+    let again = log.run(
+        Some("oscar"),
+        at(8, 12),
+        override_cmd("gas", "gas leak", "environmental-release", 60),
+    );
+    assert_eq!(outcome_of_override(&again), err("SystemLockedOut"));
+    assert_eq!(log.state_of("gas"), "suspended_system");
+    log
+}
+
+/// The index of the `nth` body of `kind`.
+fn nth_of(log: &Log, kind: &str, n: usize) -> usize {
+    log.bodies
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.kind() == kind)
+        .nth(n)
+        .map(|(i, _)| i)
+        .unwrap()
+}
+
+/// Each tampered log is refused on recorded apply (`Inconsistent` at the
+/// tampered event, its reason containing `why`) and diverges on replay.
+fn assert_tamper_rejected(log: &Log, i: usize, bodies: Vec<EventBody>, why: &str) {
+    let kind = bodies[i].kind();
+    match recorded(&bodies, &log.resolver) {
+        Err(ReplayError::Inconsistent { seq, reason }) => {
+            assert_eq!(seq, i as i64 + 1, "{kind}: {reason}");
+            assert!(reason.contains(why), "{kind}: {reason}");
+        }
+        other => panic!("{kind}: expected Inconsistent, got {:?}", other.err()),
+    }
+    assert!(
+        matches!(
+            replay(&bodies, &log.resolver),
+            Err(ReplayError::Divergence { .. })
+        ),
+        "{kind}"
+    );
+}
+
+#[test]
+fn sr_iso_009_lockout_suspends_override_and_replays() {
+    let day = overridden_live_day();
+    let replayed = replay(&day.bodies, &day.resolver).unwrap();
+    assert!(replayed.same_state(&day.state));
+    let rebuilt = recorded(&day.bodies, &day.resolver).unwrap();
+    assert!(rebuilt.same_state(&day.state));
+    // The lock's effects carry the suspension.
+    let lock = nth_of(&day, "point_locked", 1);
+    let fx = day.bodies[lock].effects().unwrap();
+    assert!(fx.permits.iter().any(|p| p.id == "gas"
+        && matches!(
+            p.state,
+            PermitStateRecord::Suspended {
+                by_system: true,
+                ..
+            }
+        )));
+    // Omitting the suspension leaves an override covering live work on a
+    // locked-out system.
+    let mut bodies = day.bodies.clone();
+    bodies[lock]
+        .effects_mut()
+        .unwrap()
+        .permits
+        .retain(|p| p.id != "gas");
+    assert_tamper_rejected(&day, lock, bodies, "locked out");
+    // An overridden permit is not suspended by a re-check without a lockout.
+    let over = nth_of(&day, "permit_overridden", 0);
+    let mut bodies = day.bodies.clone();
+    for p in &mut bodies[over].effects_mut().unwrap().permits {
+        if p.id == "gas" {
+            p.state = PermitStateRecord::Suspended {
+                by_system: true,
+                reason: "forged".into(),
+            };
+        }
+    }
+    assert_tamper_rejected(&day, over, bodies, "not a lifecycle change");
+}
+
+#[test]
+fn sr_iso_006_isolation_required_recorded_at_creation() {
+    let day = zero_four_day();
+    let created = day
+        .bodies
+        .iter()
+        .position(|b| matches!(b, EventBody::PermitCreated { permit, .. } if permit == "E1"))
+        .unwrap();
+    let origin = day.bodies[created].effects().unwrap().permits[0]
+        .created
+        .clone()
+        .unwrap();
+    assert!(origin.isolation_required);
+    // T1 (general maintenance) needs none: the field is omitted.
+    let t1 = day
+        .bodies
+        .iter()
+        .find(|b| matches!(b, EventBody::PermitCreated { permit, .. } if permit == "T1"))
+        .unwrap();
+    assert!(!encode(t1).unwrap().contains("isolation_required"));
+    // A creation recorded without the requirement its pack sets is refused.
+    let mut bodies = day.bodies.clone();
+    let fx = bodies[created].effects_mut().unwrap();
+    fx.permits[0].created.as_mut().unwrap().isolation_required = false;
+    assert_tamper_rejected(&day, created, bodies, "not the one the command created");
+    // So is a checkpoint carrying a permit without it.
+    let mut cp = day.state.checkpoint();
+    let e1 = cp.permits.iter_mut().find(|p| p.id == "E1").unwrap();
+    e1.created.as_mut().unwrap().isolation_required = false;
+    let up = EventBody::EngineUpgraded {
+        from: "0.3.0".into(),
+        to: cp.engine.clone(),
+        now: day.state.last_now.unwrap(),
+        rechecks: vec![],
+        checkpoint: cp,
+    };
+    assert!(matches!(
+        SiteState::from_checkpoint(&day.bodies[0], &up, day.state.seq, &day.resolver),
+        Err(ReplayError::Inconsistent { reason, .. }) if reason.contains("isolation_required")
+    ));
+}
+
+#[test]
+fn sr_iso_011_gate_invariants_pin_recorded_logs() {
+    let day = zero_four_day();
+    // A loss report that does not suspend the Active permit joined to it.
+    let lost = nth_of(&day, "isolation_lost", 0);
+    let mut bodies = day.bodies.clone();
+    bodies[lost]
+        .effects_mut()
+        .unwrap()
+        .permits
+        .retain(|p| p.id != "E1");
+    assert_tamper_rejected(&day, lost, bodies, "isolation gate");
+    // A close whose `left` list misses the certificate the permit joined.
+    let close = day
+        .bodies
+        .iter()
+        .position(|b| matches!(b, EventBody::PermitTransitioned { permit, transition: TransitionDto::Close, .. } if permit == "E1"))
+        .unwrap();
+    let mut bodies = day.bodies.clone();
+    let EventBody::PermitTransitioned { left, effects, .. } = &mut bodies[close] else {
+        unreachable!()
+    };
+    left.clear();
+    effects.as_mut().unwrap().certificates.clear();
+    assert_tamper_rejected(&day, close, bodies, "still joined");
+}
+
+#[test]
+fn sr_iso_010_activation_refused_without_isolation_statements() {
+    let mut day = overridden_live_day();
+    let v2 = read_pack_sources(Path::new(GOLDEN_PACK)).unwrap();
+    let old = pin_of(&v2);
+    day.resolver.0.insert(old.clone(), v2);
+    let refused = day.run(
+        Some("root"),
+        at(9, 0),
+        Command::ActivatePacks {
+            packs: vec![old.clone()],
+            signature: None,
+        },
+    );
+    assert_eq!(outcome_any(&refused), err("IsolationStatementsMissing"));
+    assert_eq!(day.state.packs, vec![pin()]);
+    // Forged as accepted: refused on recorded apply, diverges on replay.
+    let i = day.bodies.len() - 1;
+    let mut bodies = day.bodies.clone();
+    let EventBody::PacksActivated {
+        outcome, effects, ..
+    } = &mut bodies[i]
+    else {
+        unreachable!()
+    };
+    *outcome = OutcomeDto::Ok;
+    let fx = effects.as_mut().unwrap();
+    fx.packs = vec![old];
+    fx.signer_role = Some("site-admin".into());
+    assert_tamper_rejected(&day, i, bodies, "isolation statement");
 }

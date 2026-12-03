@@ -28,7 +28,9 @@ use permo_mod_permits::{
 };
 use permo_mod_zones::{SiteModel, ZonesModule, closure_activity};
 use permo_module::{Module, ModuleRegistry, RegistryError};
-use permo_pack::{AREA_AUTHORITY, ISOLATION_AUTHORITY, PackSet, SITE_ADMIN, TransitionName};
+use permo_pack::{
+    AREA_AUTHORITY, ISOLATION_AUTHORITY, PackSet, SITE_ADMIN, SignableAction, TransitionName,
+};
 use permo_spatial::{Aabb, GeometryError, Shape};
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -61,6 +63,11 @@ pub enum RuntimeError {
     /// Reporting an isolation lost by an actor holding no role at the site.
     #[error("reporting an isolation lost needs a role at the site")]
     NoSiteRole,
+    /// Activating packs that do not define every isolation statement while
+    /// some certificate is not Removed: its loss report, leave and removal
+    /// could no longer be signed (ruling R16).
+    #[error("isolation certificates are in use: the packs must define every isolation statement")]
+    IsolationStatementsMissing,
 }
 
 /// The result of a permit transition: the permit's new state and the
@@ -87,6 +94,32 @@ fn require_role(actor: &ActorContext, roles: &[&str]) -> Result<(), RuntimeError
 /// lock, verify, remove).
 fn require_isolation_authority(actor: &ActorContext) -> Result<(), RuntimeError> {
     require_role(actor, &[ISOLATION_AUTHORITY, SITE_ADMIN])
+}
+
+/// The isolation actions, each signed with a pack statement.
+pub const ISOLATION_ACTIONS: [SignableAction; 9] = [
+    SignableAction::DefineSystem,
+    SignableAction::RetireSystem,
+    SignableAction::PlanIsolation,
+    SignableAction::LockPoint,
+    SignableAction::VerifyIsolation,
+    SignableAction::JoinIsolation,
+    SignableAction::LeaveIsolation,
+    SignableAction::RemoveIsolation,
+    SignableAction::ReportIsolationLost,
+];
+
+/// Whether `packs` may be active over `book` (ruling R16): while any
+/// certificate is not Removed, the packs define a statement for every
+/// isolation action, so its loss report, leave and removal stay signable.
+pub fn isolation_statements_kept(book: &IsolationBook, packs: &PackSet) -> bool {
+    let in_use = book
+        .certificates()
+        .any(|c| c.state != CertificateState::Removed);
+    !in_use
+        || ISOLATION_ACTIONS
+            .iter()
+            .all(|a| packs.statement(*a).is_some())
 }
 
 /// One site's state. All mutating methods take `&mut self` (single writer).
@@ -174,6 +207,9 @@ impl SiteRuntime {
         packs: PackSet,
         now: Timestamp,
     ) -> Result<Vec<RecheckOutcome>, RuntimeError> {
+        if !isolation_statements_kept(&self.isolations, &packs) {
+            return Err(RuntimeError::IsolationStatementsMissing);
+        }
         let engine = build_engine(&packs)?;
         self.site.replace_packs(packs)?;
         self.engine = engine;
@@ -360,10 +396,23 @@ impl SiteRuntime {
         self.permits.allowed_transitions(&self.site, actor, id, now)
     }
 
-    /// Whether `actor` may override permit `id` at `now` by role, state and
-    /// window ([`PermitBook::can_override`]).
+    /// Whether `actor` may override permit `id` at `now` as far as role,
+    /// state and window go ([`PermitBook::can_override`]), the isolation
+    /// gate passes and no system the permit needs live is held (an override
+    /// never skips isolation nor covers live work on a locked-out system,
+    /// ruling R14): what [`Self::override_permit`] would refuse whatever the
+    /// request. Reason, category, duration and a Red verdict are checked on
+    /// execution.
     pub fn can_override(&self, actor: &ActorContext, id: &PermitId, now: Timestamp) -> bool {
-        self.permits.can_override(actor, id, now)
+        let Some(permit) = self.permits.get(id) else {
+            return false;
+        };
+        let held = self.site.held_systems();
+        let locked_out = permit
+            .systems_needing(Need::Live)
+            .iter()
+            .any(|s| held.get(s).is_some_and(|c| !c.is_empty()));
+        self.permits.can_override(actor, id, now) && self.isolation_gate(id).is_ok() && !locked_out
     }
 
     /// The control kinds of permit `id` that `actor` may confirm and that

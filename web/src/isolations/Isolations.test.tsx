@@ -582,4 +582,59 @@ describe("isolations", () => {
     // No reason that depends on the certificates it could not read.
     expect(within(card).queryByText(/Join it to work under it/)).toBeNull();
   });
+  it("check_here_shows_a_failed_refetch_when_old_data_shows_nothing_locked_out", async () => {
+    const stream = liveStream();
+    // Nothing held at first.
+    const free = {
+      systems: isolations.systems.map((x) => ({ ...x, held_by: [] })),
+      certificates: [],
+    };
+    isolationsAnswer = () => json(200, free);
+    const { seen } = mockFetch(stream.route, ...siteRoutes());
+    renderApp("/sites/s1/check?space=L2-plant");
+    const reads = () => seen.filter((r) => r.method === "GET" && r.url === "/api/sites/s1/isolations").length;
+    await waitFor(() => expect(reads()).toBe(1));
+    await waitFor(() => expect(screen.queryByText("Loading isolations…")).toBeNull());
+    expect(screen.queryByRole("region", { name: "Locked out here" })).toBeNull();
+    // A refetch fails: the old "nothing locked out" may be out of date, so it says so.
+    isolationsAnswer = () => json(500, { error: "internal", message: "boom" });
+    await act(async () => {
+      stream.push(`id: 41\nevent: point_locked\ndata: ${JSON.stringify({ kind: "point_locked" })}\n\n`);
+    });
+    await waitFor(() => expect(reads()).toBeGreaterThan(1));
+    const alerts = await screen.findAllByRole("alert");
+    expect(alerts.some((a) => a.textContent?.includes("Isolations could not be loaded"))).toBe(true);
+  });
+
+  it("permit_isolation_says_joined_to_a_lost_isolation", async () => {
+    isolationsAnswer = () => json(200, withC1Lost());
+    current = permitView({
+      systems: [{ system: "gas-supply", need: "isolated", covered_by: null, joined: ["C1"], satisfied: false }],
+    });
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/permits/ELECTRICAL-1");
+    const card = await screen.findByRole("region", { name: "Isolation" });
+    expect(
+      await within(card).findByText("Joined to C1, reported lost. Leave it and join a fresh isolation."),
+    ).toBeInTheDocument();
+    expect(within(card).getByText("Isolation missing")).toBeInTheDocument();
+  });
+
+  it("override_says_the_isolation_gate_before_signing", async () => {
+    roles = ["override-authority"];
+    // An old view (a refetch may lag): the override is offered while an
+    // isolated system is still missing; the gate line says it will be refused.
+    current = permitView({
+      state: "requested",
+      can_override: true,
+      systems: [{ system: "lv-board", need: "isolated", covered_by: "C3", joined: [], satisfied: false }],
+    });
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/permits/ELECTRICAL-1");
+    expect(
+      await screen.findByText(
+        "Emergency override is refused until every system the work needs isolated is under a verified isolation this permit has joined. Missing: LV board 2.",
+      ),
+    ).toBeInTheDocument();
+  });
 });

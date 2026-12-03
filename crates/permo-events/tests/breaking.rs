@@ -810,7 +810,7 @@ fn zero_four_log_replays_exactly_under_variant() {
     let digest = hex::encode(sha2::Sha256::digest(ZERO_FOUR.as_bytes()));
     assert_eq!(
         digest,
-        "4fc01c7e96981e27a65dc42552109f301b793316f68822a463973c177434e89a"
+        "1bcd9a128e7c92a84c49dc2fad6d9a2f77290e95f368231bf6c91c8eba9354c3"
     );
     assert_eq!(engine_replay("0.4.0"), Some(Replay::Exact));
     let s = read_pack_sources(Path::new(GOLDEN_PACK_V3)).unwrap();

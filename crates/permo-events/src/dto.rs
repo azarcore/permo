@@ -324,6 +324,7 @@ pub fn error_name(e: &RuntimeError) -> &'static str {
             PermitError::IsolationNotVerified { .. } => "IsolationNotVerified",
             PermitError::JoinedToLostIsolation { .. } => "JoinedToLostIsolation",
             PermitError::IsolationRequired => "IsolationRequired",
+            PermitError::SystemLockedOut { .. } => "SystemLockedOut",
             PermitError::LeaveNotAllowed => "LeaveNotAllowed",
             PermitError::Site(_) => "Site",
         },
@@ -335,6 +336,7 @@ pub fn error_name(e: &RuntimeError) -> &'static str {
         RuntimeError::JoinNotAllowed { .. } => "JoinNotAllowed",
         RuntimeError::NotHolder { .. } => "NotHolder",
         RuntimeError::NoSiteRole => "NoSiteRole",
+        RuntimeError::IsolationStatementsMissing => "IsolationStatementsMissing",
         RuntimeError::Isolation(i) => match i {
             IsolationError::InvalidId(_) => "InvalidId",
             IsolationError::InvalidSystem { .. } => "InvalidSystem",

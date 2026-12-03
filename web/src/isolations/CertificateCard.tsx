@@ -182,7 +182,8 @@ export function CertificateCard({
           )}
         </div>
       )}
-      {member && reportable(c) && <ReportLost site={site} certificate={c.id} />}
+      {/* Mounted while listed (also once lost) so a report's signing and outcome survive the refetch. */}
+      {member && <ReportLost site={site} certificate={c.id} available={reportable(c)} />}
 
       {last !== null && (
         <div aria-live="polite">

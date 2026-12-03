@@ -95,6 +95,7 @@ function siteRoutes(checks: Route): Route[] {
     on("GET", "/api/sites", () => json(200, [{ site: "s1", roles_of_caller: ["requester"] }])),
     on("GET", "/api/sites/s1", () => json(200, { site: "s1", seq: 3, packs: [], roles_of_caller: ["requester"] })),
     on("GET", "/api/sites/s1/model", () => json(200, model)),
+    on("GET", "/api/sites/s1/isolations", () => json(200, { systems: [], certificates: [] })),
     on("GET", "/api/sites/s1/catalog", () => json(200, catalog)),
     checks,
   ];

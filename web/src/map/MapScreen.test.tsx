@@ -146,6 +146,7 @@ function siteRoutes(): Route[] {
     on("GET", "/api/sites/s1/model", () => json(200, model)),
     on("GET", "/api/sites/s1/catalog", () => json(200, catalog)),
     on("GET", "/api/sites/s1/areas", () => json(200, [])),
+    on("GET", "/api/sites/s1/isolations", () => json(200, { systems: [], certificates: [] })),
     on("GET", "/api/sites/s1/members", () =>
       json(200, [{ actor: "actor-1", name: "Alice (requester)", roles: ["requester"] }]),
     ),

@@ -831,7 +831,8 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
         corners: slab.corners.map((c) => new Vector3(...toThree(c))),
       })),
       ...drawing.labels,
-      // A padlock over each locked-out room (the overlay is aria-hidden; the list says it).
+      // A padlock over each locked-out room. The canvas and this overlay are
+      // aria-hidden: the space list says "Locked out" for each such space.
       ...(showIsolations
         ? lockedRooms.map((r) => {
             const b = bounds3(r.space.shape);

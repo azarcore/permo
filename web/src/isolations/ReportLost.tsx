@@ -1,6 +1,11 @@
 // "Report lost isolation": anyone with a role at the site, in two steps —
 // the button, then what was found and on to the signature. The server never
 // refuses it for a known certificate; its recorded outcome is shown.
+//
+// The parent keeps this mounted for as long as the certificate is listed,
+// also once it is lost (`available` false): the report itself makes the
+// certificate lost, and the live refetch must not unmount the open signing
+// dialog or its outcome.
 
 import { useId, useState, type FormEvent } from "react";
 
@@ -18,10 +23,13 @@ import { useIsolationSign } from "./model";
 export function ReportLost({
   site,
   certificate,
+  available = true,
   className,
 }: {
   site: string;
   certificate: string;
+  /** Reporting makes sense now (it holds and is not lost): the button and form show. */
+  available?: boolean;
   className?: string;
 }) {
   const id = useId();
@@ -43,18 +51,23 @@ export function ReportLost({
       setError(copy.reportLost.reasonRequired);
       return;
     }
-    stop();
+    setError(null);
+    // The form (and the reason typed) stays until the report is recorded:
+    // a cancelled or failed signing keeps it for another try.
     void sign("report_isolation_lost", (sig) =>
       api.post<Recorded>(apiPath`/api/sites/${site}/certificates/${certificate}/lost`, { reason: text, ...sig }),
-    );
+    ).then((result) => {
+      if (result.kind === "ok") stop();
+    });
   }
 
   const fieldId = `${id}-reason`;
   const hintId = `${id}-hint`;
   const errorId = `${id}-error`;
   return (
-    <div className={cn("grid gap-3", className)}>
-      {!open && (
+    // Nothing to show: out of the layout, but still in the tree (the dialog is a portal).
+    <div className={cn("grid gap-3", !available && last === null && "contents", className)}>
+      {available && !open && (
         <Button
           type="button"
           variant="outline"
@@ -65,7 +78,7 @@ export function ReportLost({
           {copy.reportLost.buttonShort}
         </Button>
       )}
-      {open && (
+      {available && open && (
         <form className="grid gap-3 rounded-2xl bg-tile p-4" onSubmit={submit} noValidate>
           <div className="grid gap-2">
             <Label htmlFor={fieldId}>{copy.reportLost.reason}</Label>

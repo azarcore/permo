@@ -87,10 +87,13 @@ class SceneBoundary extends Component<{ children: ReactNode }, { failed: boolean
   }
 }
 
-function Failed({ error, retry }: { error: unknown; retry: () => void }) {
+function Failed({ error, retry, what }: { error: unknown; retry: () => void; what?: string }) {
   return (
     <div role="alert" className="flex flex-wrap items-center gap-3 rounded-2xl border border-dashed bg-card p-4 text-sm">
-      <p className="min-w-0 flex-1">{userMessage(error)}</p>
+      <p className="min-w-0 flex-1">
+        {what !== undefined && `${what} `}
+        {userMessage(error)}
+      </p>
       <Button variant="outline" size="sm" onClick={retry}>
         <RotateCcwIcon aria-hidden="true" />
         {copy.errors.retry}
@@ -361,6 +364,7 @@ export function MapScreen() {
     <SpaceList
       groups={groups}
       verdicts={verdicts}
+      lockedOut={lockedOut}
       current={current}
       selected={selected}
       onSelect={setSelected}
@@ -414,6 +418,11 @@ export function MapScreen() {
             <p className="rounded-2xl bg-tile p-4 text-sm font-semibold">{copy.map.noWorkTypes}</p>
           )}
           {verdictMap.isError && <Failed error={verdictMap.error} retry={() => void verdictMap.refetch()} />}
+          {/* No lockout marking is ever drawn from a failed or pending read: it says so. */}
+          {isolations.isError && (
+            <Failed what={copy.isolations.loadFailed} error={isolations.error} retry={() => void isolations.refetch()} />
+          )}
+          {isolations.isPending && <p className="text-sm text-muted-foreground">{copy.check.isolationsLoading}</p>}
           {workType === undefined && (
             <div className="flex flex-wrap items-center gap-2">
               <ViewSwitch value={view} onChange={setView} />

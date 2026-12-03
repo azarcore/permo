@@ -280,6 +280,7 @@ export const copy = {
     legendPermit: "Work under a permit (white block)",
     legendArea: "Closed area (dashed outline)",
     showIsolations: "Show isolations",
+    lockedOut: "Locked out",
     legendLockout: "Locked out (padlock, grey hatch)",
     patternConditional: "striped",
     patternRed: "cross-hatched",
@@ -703,6 +704,9 @@ export const copy = {
     retired: "Retired",
     notHeld: "Not locked out",
     heldBy: (ids: string) => `Locked out under ${ids}`,
+    /** A holder reported lost, in a list of holders: "C1 (reported lost)". */
+    holderLost: (id: string) => `${id} (${certificateStateName("lost").toLowerCase()})`,
+    loadFailed: "Isolations could not be loaded.",
     retire: (name: string) => `Retire ${name}`,
     defineTitle: "Define a system",
     defineIntro: "A system and the points that isolate it. Signed by an isolation authority.",
@@ -787,6 +791,9 @@ export const copy = {
     lockedOutHere: "Locked out here",
     lockedOutIntro: "These systems are locked out for work in this space. If an isolation can't be relied on, report it.",
     lockedOutUnder: (ids: string) => `Locked out under ${ids}`,
+    lockedOutLostIntro:
+      "An isolation here was reported lost. Do not rely on it: stop work on these systems until a fresh isolation is verified.",
+    isolationsLoading: "Loading isolations…",
   },
 
   phone: {

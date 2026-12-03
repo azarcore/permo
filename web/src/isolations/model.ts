@@ -8,8 +8,15 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 
 import type { EventBody } from "../api/events";
+import { copy } from "../copy";
 import { keys } from "../api/keys";
-import { useIsolations, type IsolationsView, type SpaceView, type SystemView } from "../api/queries";
+import {
+  useIsolations,
+  type CertificateView,
+  type IsolationsView,
+  type SpaceView,
+  type SystemView,
+} from "../api/queries";
 import { useSignedAction, type SendSigned, type SignedResult } from "../sign/useSignedAction";
 
 /** System id → name. */
@@ -39,6 +46,23 @@ function selfAndAncestors(space: string, byId: ReadonlyMap<string, SpaceView>): 
     at = byId.get(at)?.parent;
   }
   return out;
+}
+
+/**
+ * The certificates holding a system, in words: each id, and "(reported
+ * lost)" after one reported lost (a lost isolation still holds, but must
+ * not read as an intact lockout).
+ */
+export function holdersText(
+  ids: readonly string[],
+  certificates: ReadonlyMap<string, CertificateView> | undefined,
+): string {
+  return ids.map((id) => (certificates?.get(id)?.state === "lost" ? copy.isolations.holderLost(id) : id)).join(", ");
+}
+
+/** Certificates by id. */
+export function certificatesById(view: IsolationsView | undefined): ReadonlyMap<string, CertificateView> {
+  return new Map((view?.certificates ?? []).map((c) => [c.id, c]));
 }
 
 /** Systems held now (some certificate holds them). */

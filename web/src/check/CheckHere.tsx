@@ -29,7 +29,6 @@ import {
   usePermits,
   useSiteName,
   type CertificateView,
-  type IsolationsView,
   type SpaceView,
   type WorkTypeView,
 } from "../api/queries";
@@ -42,7 +41,7 @@ import { useLive, type Live } from "../live/LiveProvider";
 import { groupByLevel, levelOf } from "../map/SpaceList";
 import type { PhraseContext } from "../outcome/phrases";
 import { reportable } from "../isolations/CertificateCard";
-import { systemNames, systemsLockedOutIn } from "../isolations/model";
+import { certificatesById, holdersText, systemNames, systemsLockedOutIn } from "../isolations/model";
 import { ReportLost } from "../isolations/ReportLost";
 import { PhoneVerdict } from "./PhoneVerdict";
 
@@ -259,7 +258,7 @@ export function CheckHere() {
           {space !== undefined && (
             <LockedOutHere
               site={site}
-              view={isolations.data}
+              isolations={isolations}
               space={space}
               spaces={spaces}
               member={hasSiteRole(siteQuery.data?.roles_of_caller)}
@@ -313,43 +312,71 @@ export function CheckHere() {
   );
 }
 
-/** The systems locked out in the chosen space, and a way to report each isolation lost. */
+/**
+ * The systems locked out in the chosen space, and a way to report each
+ * isolation lost. While the isolations are loading, or when they could not
+ * be read, it says so: it never shows "nothing locked out" from no data.
+ */
 function LockedOutHere({
   site,
-  view,
+  isolations,
   space,
   spaces,
   member,
 }: {
   site: string;
-  view: IsolationsView | undefined;
+  isolations: ReturnType<typeof useIsolations>;
   space: SpaceView;
   spaces: readonly SpaceView[];
   member: boolean;
 }) {
+  const view = isolations.data;
+  if (view === undefined) {
+    if (isolations.isError) {
+      return (
+        <ErrorNotice
+          message={`${copy.isolations.loadFailed} ${userMessage(isolations.error)}`}
+          onRetry={() => void isolations.refetch()}
+        />
+      );
+    }
+    return <p className="text-sm text-muted-foreground">{copy.check.isolationsLoading}</p>;
+  }
   const systems = systemsLockedOutIn(view, space.id, spaces);
   if (systems.length === 0) return null;
-  const certificates = new Map((view?.certificates ?? []).map((c) => [c.id, c]));
-  // Each certificate once, though it may hold several systems here.
-  const reportFor = [...new Set(systems.flatMap((s) => s.held_by))]
+  const certificates = certificatesById(view);
+  // Each holding certificate once, though it may hold several systems here.
+  const holders = [...new Set(systems.flatMap((s) => s.held_by))]
     .map((id) => certificates.get(id))
-    .filter((c): c is CertificateView => c !== undefined && reportable(c));
+    .filter((c): c is CertificateView => c !== undefined);
+  const anyLost = holders.some((c) => c.state === "lost");
   return (
     <Card role="region" aria-labelledby="check-locked-out" className={cn(SOFT_CARD, "gap-3 p-5")}>
       <h2 id="check-locked-out" className="text-base leading-tight font-extrabold tracking-[-0.02em]">
         {copy.check.lockedOutHere}
       </h2>
-      <p className="-mt-1 text-sm text-muted-foreground">{copy.check.lockedOutIntro}</p>
+      <p className={cn("-mt-1 text-sm", anyLost ? "font-semibold" : "text-muted-foreground")}>
+        {anyLost ? copy.check.lockedOutLostIntro : copy.check.lockedOutIntro}
+      </p>
+      {isolations.isError && (
+        // Old data after a failed refetch: kept, with the failure above it.
+        <ErrorNotice
+          message={`${copy.isolations.loadFailed} ${userMessage(isolations.error)}`}
+          onRetry={() => void isolations.refetch()}
+        />
+      )}
       <ul className="grid gap-2">
         {systems.map((s) => (
           // Locked out: an ink bar and weight, never a verdict colour.
           <li key={s.id} className="grid gap-0.5 rounded-xl border-l-4 border-l-foreground bg-tile px-3.5 py-2.5 text-sm">
             <p className="font-bold">{s.name}</p>
-            <p>{copy.check.lockedOutUnder(s.held_by.join(", "))}</p>
+            <p>{copy.check.lockedOutUnder(holdersText(s.held_by, certificates))}</p>
           </li>
         ))}
       </ul>
-      {member && reportFor.map((c) => <ReportLost key={c.id} site={site} certificate={c.id} />)}
+      {/* Mounted for every holder (also once lost), so an open signing and its outcome survive the refetch. */}
+      {member &&
+        holders.map((c) => <ReportLost key={c.id} site={site} certificate={c.id} available={reportable(c)} />)}
     </Card>
   );
 }

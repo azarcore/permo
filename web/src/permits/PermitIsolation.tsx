@@ -8,11 +8,12 @@
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
-import { api, apiPath } from "../api/client";
+import { api, apiPath, userMessage } from "../api/client";
 import type { Recorded } from "../api/events";
 import { useIsolations, type CertificateView, type PermitSystemView, type PermitView } from "../api/queries";
 import { copy } from "../copy";
-import { systemName, systemNames, useIsolationSign } from "../isolations/model";
+import { ErrorNotice } from "../app/Notice";
+import { certificatesById, holdersText, systemName, systemNames, useIsolationSign } from "../isolations/model";
 import { Outcome } from "../outcome/Outcome";
 import { SectionCard, usePermitHeading } from "./section";
 
@@ -26,7 +27,9 @@ export function missingIsolation(p: PermitView): PermitSystemView[] {
   return permitSystems(p).filter((s) => s.need === "isolated" && !s.satisfied);
 }
 
-function why(s: PermitSystemView, certificates: ReadonlyMap<string, CertificateView>): string {
+/** Why a system's isolation is missing; null without the certificates (never a guess). */
+function why(s: PermitSystemView, certificates: ReadonlyMap<string, CertificateView> | undefined): string | null {
+  if (certificates === undefined) return null;
   const lost = s.joined.filter((c) => certificates.get(c)?.state === "lost");
   if (lost.length > 0) return copy.permits.joinedLost(lost.join(", "));
   const cover = s.covered_by ?? null;
@@ -43,7 +46,8 @@ export function PermitIsolation({ site, permit: p, stale }: { site: string; perm
   if (needs.length === 0) return null;
 
   const names = systemNames(isolations.data);
-  const certificates = new Map((isolations.data?.certificates ?? []).map((c) => [c.id, c]));
+  // Undefined until read (or when the read failed): reasons that depend on it are left out.
+  const certificates = isolations.data === undefined ? undefined : certificatesById(isolations.data);
   const heldBy = new Map((isolations.data?.systems ?? []).map((s) => [s.id, s.held_by]));
   const canJoin = p.can_join ?? [];
   const canLeave = p.can_leave ?? [];
@@ -59,10 +63,17 @@ export function PermitIsolation({ site, permit: p, stale }: { site: string; perm
   return (
     <SectionCard title={copy.permits.isolation} id="permit-isolation">
       {isolations.isPending && <p className="text-sm text-muted-foreground">{copy.permits.isolationLoading}</p>}
+      {isolations.isError && (
+        <ErrorNotice
+          message={`${copy.isolations.loadFailed} ${userMessage(isolations.error)}`}
+          onRetry={() => void isolations.refetch()}
+        />
+      )}
       <ul className="grid gap-2.5">
         {needs.map((s) => {
           const isolated = s.need === "isolated";
           const held = heldBy.get(s.system) ?? [];
+          const reason = isolated && !s.satisfied ? why(s, certificates) : null;
           return (
             <li
               key={s.system}
@@ -82,7 +93,7 @@ export function PermitIsolation({ site, permit: p, stale }: { site: string; perm
               {isolated && !s.satisfied && (
                 <>
                   <p className="font-extrabold">{copy.permits.isolationMissing}</p>
-                  <p className="text-muted-foreground">{why(s, certificates)}</p>
+                  {reason !== null && <p className="text-muted-foreground">{reason}</p>}
                 </>
               )}
               {!isolated && (
@@ -90,7 +101,7 @@ export function PermitIsolation({ site, permit: p, stale }: { site: string; perm
                   {s.satisfied
                     ? copy.permits.liveOk
                     : held.length > 0
-                      ? copy.permits.lockedOutUnder(held.join(", "))
+                      ? copy.permits.lockedOutUnder(holdersText(held, certificates))
                       : copy.permits.lockedOut}
                 </p>
               )}

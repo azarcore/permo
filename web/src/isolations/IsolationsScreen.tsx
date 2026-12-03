@@ -15,7 +15,7 @@ import { cn } from "@/lib/utils";
 
 import { api, apiPath, userMessage } from "../api/client";
 import type { Recorded } from "../api/events";
-import { useIsolations, useModel, useSiteName, type SpaceView, type SystemView } from "../api/queries";
+import { useIsolations, useModel, useSiteName, type CertificateView, type SpaceView, type SystemView } from "../api/queries";
 import { hasSiteRole, isIsolationAuthority, useSite } from "../api/sites";
 import { ErrorNotice } from "../app/Notice";
 import { PageHeader } from "../app/PageHeader";
@@ -24,7 +24,7 @@ import { copy } from "../copy";
 import { Outcome } from "../outcome/Outcome";
 import { SECTION_TITLE } from "../permits/section";
 import { CertificateCard } from "./CertificateCard";
-import { useIsolationSign } from "./model";
+import { certificatesById, holdersText, useIsolationSign } from "./model";
 import { PlanForm, SystemForm } from "./SystemForm";
 
 /** Removed certificates last; otherwise in id order, as the server lists them. */
@@ -44,6 +44,7 @@ export function IsolationsScreen() {
   const spaceById = useMemo(() => new Map(spaces.map((s) => [s.id, s])), [spaces]);
   const systems = useMemo(() => isolations.data?.systems ?? [], [isolations.data]);
   const systemById = useMemo(() => new Map(systems.map((s) => [s.id, s])), [systems]);
+  const certificateById = useMemo(() => certificatesById(isolations.data), [isolations.data]);
   const certificates = useMemo(
     () =>
       [...(isolations.data?.certificates ?? [])].sort(
@@ -73,7 +74,14 @@ export function IsolationsScreen() {
                 ) : (
                   <ul className="divide-y divide-hairline">
                     {systems.map((s) => (
-                      <SystemRow key={s.id} site={site} system={s} spaces={spaceById} authority={authority} />
+                      <SystemRow
+                        key={s.id}
+                        site={site}
+                        system={s}
+                        spaces={spaceById}
+                        certificates={certificateById}
+                        authority={authority}
+                      />
                     ))}
                   </ul>
                 )}
@@ -122,11 +130,13 @@ function SystemRow({
   site,
   system: s,
   spaces,
+  certificates,
   authority,
 }: {
   site: string;
   system: SystemView;
   spaces: ReadonlyMap<string, SpaceView>;
+  certificates: ReadonlyMap<string, CertificateView>;
   authority: boolean;
 }) {
   const { sign, dialog, last } = useIsolationSign(site);
@@ -160,7 +170,7 @@ function SystemRow({
           {s.retired
             ? copy.isolations.retired
             : held
-              ? copy.isolations.heldBy(s.held_by.join(", "))
+              ? copy.isolations.heldBy(holdersText(s.held_by, certificates))
               : copy.isolations.notHeld}
         </span>
       </div>

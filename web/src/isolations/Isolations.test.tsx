@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -141,6 +141,34 @@ function permitView(extra: Record<string, unknown> = {}) {
 }
 
 let roles: string[] = ["requester"];
+/** What `GET /isolations` answers (tests change it). */
+let isolationsAnswer: () => Response = () => json(200, isolations);
+
+/** A site stream the test pushes frames into. */
+function liveStream() {
+  const encoder = new TextEncoder();
+  let push: (frame: string) => void = () => undefined;
+  const route: Route = (req) => {
+    if (!/^\/api\/sites\/s1\/stream(\?|$)/.test(req.url)) return undefined;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        push = (frame) => controller.enqueue(encoder.encode(frame));
+      },
+    });
+    return new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+  };
+  return { route, push: (frame: string) => push(frame) };
+}
+
+/** `isolations` with C1 reported lost. */
+function withC1Lost() {
+  return {
+    ...isolations,
+    certificates: isolations.certificates.map((c) =>
+      c.id === "C1" ? { ...c, state: "lost", lost: { reason: "Valve tag missing", by: "u-alice", at: "2026-11-23T10:00:00Z" } } : c,
+    ),
+  };
+}
 let current: ReturnType<typeof permitView>;
 let log: unknown[] = [];
 
@@ -153,7 +181,7 @@ function siteRoutes(): Route[] {
     on("GET", "/api/sites/s1/catalog", () => json(200, catalog)),
     on("GET", "/api/sites/s1/members", () => json(200, members)),
     on("GET", "/api/sites/s1/statements", () => json(200, statements)),
-    on("GET", "/api/sites/s1/isolations", () => json(200, isolations)),
+    on("GET", "/api/sites/s1/isolations", () => isolationsAnswer()),
     on("GET", "/api/sites/s1/areas", () => json(200, [])),
     (req) => (req.url.startsWith("/api/sites/s1/verdict-map?") ? json(200, []) : undefined),
     on("GET", "/api/sites/s1/permits", () => json(200, [current])),
@@ -184,6 +212,7 @@ async function signDialog(user: ReturnType<typeof userEvent.setup>) {
 beforeEach(() => {
   sessionStorage.setItem(TOKEN_KEY, "tok");
   roles = ["requester"];
+  isolationsAnswer = () => json(200, isolations);
   current = permitView();
   log = [];
 });
@@ -422,5 +451,135 @@ describe("isolations", () => {
       "Isolation C1 reported lost Reason: Valve tag missing",
       "Joined isolation C1",
     ]);
+  });
+  it("report_lost_outcome_stays_when_the_certificate_refetches_as_lost", async () => {
+    const stream = liveStream();
+    mockFetch(
+      stream.route,
+      on("POST", "/api/sites/s1/certificates/C1/lost", () =>
+        json(201, recorded({ kind: "isolation_lost", certificate: "C1", reason: "Valve tag missing" })),
+      ),
+      ...siteRoutes(),
+    );
+    const user = userEvent.setup();
+    renderApp("/sites/s1/check?space=L2-plant");
+    const here = await screen.findByRole("region", { name: "Locked out here" });
+    await user.click(await within(here).findByRole("button", { name: "Report lost isolation C1" }));
+    await user.type(within(here).getByLabelText("What did you find?"), "Valve tag missing");
+    await user.click(within(here).getByRole("button", { name: "Continue to sign" }));
+    const dialog = await signDialog(user);
+    expect(await within(dialog).findByRole("heading", { name: "Done" })).toBeInTheDocument();
+    // The live feed says C1 is lost: the isolations refetch while the outcome is open.
+    isolationsAnswer = () => json(200, withC1Lost());
+    await act(async () => {
+      stream.push(`id: 41\nevent: isolation_lost\ndata: ${JSON.stringify({ kind: "isolation_lost" })}\n\n`);
+    });
+    await waitFor(() => expect(screen.getAllByText(/C1 \(reported lost\)/).length).toBeGreaterThan(0));
+    // The confirmation is still on screen, and closes normally.
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(within(dialog).getByRole("heading", { name: "Done" })).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // Its outcome stays under the list; no second report is offered for a lost isolation.
+    const after = screen.getByRole("region", { name: "Locked out here" });
+    expect(within(after).getByRole("heading", { name: "Done" })).toBeInTheDocument();
+    expect(within(after).queryByRole("button", { name: "Report lost isolation C1" })).toBeNull();
+  });
+
+  it("report_lost_keeps_the_reason_when_signing_is_cancelled", async () => {
+    mockFetch(...siteRoutes());
+    const user = userEvent.setup();
+    renderApp("/sites/s1/check?space=L2-plant");
+    const here = await screen.findByRole("region", { name: "Locked out here" });
+    await user.click(await within(here).findByRole("button", { name: "Report lost isolation C1" }));
+    await user.type(within(here).getByLabelText("What did you find?"), "Valve tag missing");
+    await user.click(within(here).getByRole("button", { name: "Continue to sign" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(within(here).getByLabelText("What did you find?")).toHaveValue("Valve tag missing");
+  });
+
+  it("check_here_says_a_lost_isolation_is_lost", async () => {
+    isolationsAnswer = () => json(200, withC1Lost());
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/check?space=L2-plant");
+    const here = await screen.findByRole("region", { name: "Locked out here" });
+    expect(await within(here).findByText("Locked out under C1 (reported lost)")).toBeInTheDocument();
+    expect(within(here).getByText(/^An isolation here was reported lost\./)).toBeInTheDocument();
+    expect(within(here).queryByText("Locked out under C1")).toBeNull();
+  });
+
+  it("lost_isolation_named_on_permit_and_systems_list", async () => {
+    isolationsAnswer = () => json(200, withC1Lost());
+    current = permitView({
+      systems: [{ system: "gas-supply", need: "live", covered_by: null, joined: [], satisfied: false }],
+    });
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/permits/ELECTRICAL-1");
+    const card = await screen.findByRole("region", { name: "Isolation" });
+    expect(await within(card).findByText("Locked out under C1 (reported lost)")).toBeInTheDocument();
+  });
+
+  it("isolations_screen_names_a_lost_holder", async () => {
+    isolationsAnswer = () => json(200, withC1Lost());
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/isolations");
+    expect(await screen.findByText("Locked out under C1 (reported lost)")).toBeInTheDocument();
+  });
+
+  it("check_here_shows_a_failed_isolations_read", async () => {
+    let fail = true;
+    isolationsAnswer = () => (fail ? json(500, { error: "internal", message: "boom" }) : json(200, isolations));
+    mockFetch(...siteRoutes());
+    const user = userEvent.setup();
+    renderApp("/sites/s1/check?space=L2-plant");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The server had a problem. Try again shortly.");
+    expect(screen.queryByRole("region", { name: "Locked out here" })).toBeNull();
+    fail = false;
+    await user.click(within(alert).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("region", { name: "Locked out here" })).toBeInTheDocument();
+  });
+
+  it("check_here_says_isolations_are_loading", async () => {
+    mockFetch(
+      (req) => (req.url === "/api/sites/s1/isolations" ? (new Promise<Response>(() => undefined) as unknown as Response) : undefined),
+      ...siteRoutes(),
+    );
+    renderApp("/sites/s1/check?space=L2-plant");
+    expect(await screen.findByText("Loading isolations…")).toBeInTheDocument();
+  });
+
+  it("map_shows_a_failed_isolations_read", async () => {
+    isolationsAnswer = () => json(500, { error: "internal", message: "boom" });
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/map");
+    const alerts = await screen.findAllByRole("alert");
+    expect(alerts.some((a) => a.textContent?.includes("Isolations could not be loaded"))).toBe(true);
+  });
+
+  it("space_list_says_locked_out", async () => {
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/map");
+    const list = await screen.findByRole("list", { name: "Spaces" });
+    expect(await within(list).findByRole("button", { name: /Level 2 plant room.*Locked out/ })).toBeInTheDocument();
+    expect(within(list).getByRole("button", { name: /^Level 2 office/ })).toBeInTheDocument();
+    // The office's LV board is held by C2 too; Level 2 itself is not served.
+    expect(within(list).getByRole("button", { name: /^Level 2 \(whole level\)/ }).textContent).not.toContain("Locked out");
+  });
+
+  it("permit_isolation_shows_a_failed_isolations_read", async () => {
+    isolationsAnswer = () => json(500, { error: "internal", message: "boom" });
+    current = permitView({
+      systems: [{ system: "gas-supply", need: "isolated", covered_by: "C1", joined: [], satisfied: false }],
+    });
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/permits/ELECTRICAL-1");
+    const card = await screen.findByRole("region", { name: "Isolation" });
+    expect(await within(card).findByRole("alert")).toBeInTheDocument();
+    expect(within(card).getByText("Isolation missing")).toBeInTheDocument();
+    // No reason that depends on the certificates it could not read.
+    expect(within(card).queryByText(/Join it to work under it/)).toBeNull();
   });
 });

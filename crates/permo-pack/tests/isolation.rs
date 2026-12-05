@@ -120,7 +120,7 @@ fn shipped_pack_validates() {
     let vocab = load_vocabulary(&root.join("_vocabulary/hazards.toml")).unwrap();
     let pack = load_pack(&root.join("facility-maintenance")).unwrap();
     validate(&pack, &vocab).unwrap();
-    assert_eq!(pack.manifest.version.to_string(), "0.4.0");
+    assert_eq!(pack.manifest.version.to_string(), "0.5.0");
     for p in &pack.permit_types {
         let want = if p.id == "electrical-work" || p.id == "gas-line-work" {
             IsolationRule::Required

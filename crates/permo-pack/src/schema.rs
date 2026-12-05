@@ -3,7 +3,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use permo_core::{Control, ControlKindId, GasId, HazardTag, Reading, RoleId, Verdict, WorkTypeId};
+use permo_core::{
+    Control, ControlKindId, CourseId, GasId, HazardTag, Reading, RoleId, Verdict, WorkTypeId,
+};
 use permo_spatial::Reach;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -173,6 +175,20 @@ pub enum EvidenceKind {
 pub struct RoleDef {
     pub id: RoleId,
     pub name: String,
+    /// Courses a person must hold current to use this role.
+    #[serde(default)]
+    pub requires: Vec<CourseId>,
+}
+
+/// `courses.toml`, `[[course]]`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CourseDef {
+    pub id: CourseId,
+    pub name: String,
+    /// How long a pass lasts; `None` means the record names its own expiry.
+    #[serde(default)]
+    pub valid_for_months: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
@@ -223,8 +239,12 @@ pub enum SignableAction {
     ReportIsolationLost,
     RecordGasTest,
     ReportGas,
+    RecordTraining,
+    WithdrawTraining,
 }
 
+/// The pack role that records and withdraws training.
+pub const COMPETENCY_ASSESSOR: &str = "competency-assessor";
 /// The pack role that plans, verifies and removes isolations.
 pub const ISOLATION_AUTHORITY: &str = "isolation-authority";
 /// Reserved core role required for pack activation and role grants/revokes,
@@ -301,6 +321,9 @@ impl GasDef {
 #[serde(deny_unknown_fields)]
 pub struct GasTestSettings {
     pub valid_for_minutes: u32,
+    /// Whether a failed gas test marks the floor of the space it was taken in.
+    #[serde(default)]
+    pub mark_floor: bool,
 }
 
 impl TransitionName {
@@ -376,6 +399,9 @@ pub struct PermitTypeDef {
     pub isolation: IsolationRule,
     #[serde(default)]
     pub gas_test: GasTestRule,
+    /// Courses the permit holder must hold current.
+    #[serde(default)]
+    pub holder_requires: Vec<CourseId>,
 }
 
 /// A fully loaded pack (work type ids already namespaced).
@@ -392,6 +418,7 @@ pub struct Pack {
     pub overrides: Option<OverrideRules>,
     pub gases: Vec<GasDef>,
     pub gas_test: Option<GasTestSettings>,
+    pub courses: Vec<CourseDef>,
 }
 
 impl Pack {

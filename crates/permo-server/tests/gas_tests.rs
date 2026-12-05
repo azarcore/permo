@@ -217,7 +217,7 @@ async fn sr_gas_011_gas_lifecycle_over_http(_pool: PgPoolOptions, opts: PgConnec
     assert_eq!(test["raised"], json!([]));
     assert_eq!(test["valid_until"], json!(at(10, 0)));
     assert_eq!(test["pack"]["id"], "facility-maintenance");
-    assert_eq!(test["pack"]["version"], "0.4.0");
+    assert_eq!(test["pack"]["version"], "0.5.0");
 
     assert_eq!(
         transition(&w, &server, "ivan", "CSE", "issue").await,

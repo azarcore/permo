@@ -41,6 +41,8 @@ string_id!(
     GasTestId,
     GasReportId,
     GasId,
+    CourseId,
+    TrainingRecordId,
 );
 
 impl WorkTypeId {

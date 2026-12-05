@@ -8,8 +8,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::schema::{
-    ControlDef, GasDef, GasTestSettings, HazardDef, MatrixRule, OverrideRules, Pack, PackManifest,
-    PermitTypeDef, RoleDef, StatementDef, Vocabulary, VocabularyFile, WorkTypeDef,
+    ControlDef, CourseDef, GasDef, GasTestSettings, HazardDef, MatrixRule, OverrideRules, Pack,
+    PackManifest, PermitTypeDef, RoleDef, StatementDef, Vocabulary, VocabularyFile, WorkTypeDef,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -38,8 +38,13 @@ const PACK_FILES: [&str; 7] = [
     "permit_types.toml",
 ];
 
-/// Optional pack files; absent means no statements / no override rules / no gases.
-const OPTIONAL_PACK_FILES: [&str; 3] = ["statements.toml", "overrides.toml", "gases.toml"];
+/// Optional pack files; absent means no statements / no override rules / no gases / no courses.
+const OPTIONAL_PACK_FILES: [&str; 4] = [
+    "statements.toml",
+    "overrides.toml",
+    "gases.toml",
+    "courses.toml",
+];
 
 fn parse<T: DeserializeOwned>(name: &str, text: &str) -> Result<T, PackError> {
     toml::from_str(text).map_err(|e| PackError::Parse {
@@ -123,6 +128,13 @@ struct GasesFile {
     gas: Vec<GasDef>,
     #[serde(default)]
     gas_test: Option<GasTestSettings>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CoursesFile {
+    #[serde(default)]
+    course: Vec<CourseDef>,
 }
 
 fn namespace(pack: &str, local: &WorkTypeId, file: &str) -> Result<WorkTypeId, PackError> {
@@ -218,6 +230,10 @@ pub fn load_pack_from_sources(sources: &PackSources) -> Result<Pack, PackError> 
         }
         None => (Vec::new(), None),
     };
+    let courses = match sources.get("courses.toml") {
+        Some(_) => read::<CoursesFile>(sources, "courses.toml")?.course,
+        None => Vec::new(),
+    };
 
     Ok(Pack {
         manifest,
@@ -231,5 +247,6 @@ pub fn load_pack_from_sources(sources: &PackSources) -> Result<Pack, PackError> 
         overrides,
         gases,
         gas_test,
+        courses,
     })
 }

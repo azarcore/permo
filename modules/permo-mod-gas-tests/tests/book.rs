@@ -76,7 +76,7 @@ fn pass_clears_and_counts_until_expiry() {
         t.pack,
         PackRef {
             id: "facility-maintenance".into(),
-            version: semver::Version::new(0, 4, 0),
+            version: semver::Version::new(0, 5, 0),
         }
     );
     assert_eq!(t.valid_until, Some(ts(120)));

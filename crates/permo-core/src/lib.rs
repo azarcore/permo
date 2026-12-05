@@ -16,8 +16,9 @@ pub mod time;
 
 pub use decision::{Control, Decision, Reason, ReasonCode, Verdict};
 pub use ids::{
-    ActivityId, ActorId, CertificateId, ControlKindId, GasId, GasReportId, GasTestId, HazardTag,
-    ModuleId, PackRef, PermitId, PointId, RoleId, SiteId, SpaceId, SystemId, WorkTypeId,
+    ActivityId, ActorId, CertificateId, ControlKindId, CourseId, GasId, GasReportId, GasTestId,
+    HazardTag, ModuleId, PackRef, PermitId, PointId, RoleId, SiteId, SpaceId, SystemId,
+    TrainingRecordId, WorkTypeId,
 };
 pub use isolation::{Need, SystemNeed};
 pub use reading::{Reading, ReadingError};

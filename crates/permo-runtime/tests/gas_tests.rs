@@ -716,8 +716,8 @@ fn sr_gas_009_expiry_suspends_active_and_overridden() {
     }
 }
 
-/// The 0.4.0 pack without its gases (and so without the evidence link),
-/// republished as 0.4.1; the statements stay.
+/// The 0.5.0 pack without its gases (and so without the evidence link),
+/// republished as 0.5.1; the statements stay.
 fn packs_without_gases() -> PackSet {
     let mut sources = read_pack_sources(Path::new(FACILITY)).unwrap();
     sources.remove("gases.toml");
@@ -725,7 +725,7 @@ fn packs_without_gases() -> PackSet {
     sources.insert("controls.toml".into(), controls);
     let types = sources["permit_types.toml"].replace("gas_test = \"required\"\n", "");
     sources.insert("permit_types.toml".into(), types);
-    let manifest = sources["pack.toml"].replace("version = \"0.4.0\"", "version = \"0.4.1\"");
+    let manifest = sources["pack.toml"].replace("version = \"0.5.0\"", "version = \"0.5.1\"");
     sources.insert("pack.toml".into(), manifest);
     let vocab = load_vocabulary(Path::new(VOCAB)).unwrap();
     let pack = load_pack_from_sources(&sources).unwrap();

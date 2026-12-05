@@ -153,3 +153,15 @@ id = "report-gas"
 action = "report_gas"
 version = 1
 text = "I report that I smelled, saw or measured gas in this space; the space is unsafe until a passing test clears it."
+
+[[statement]]
+id = "record-training"
+action = "record_training"
+version = 1
+text = "I confirm this person passed this course on the date shown, and I have seen the evidence of it."
+
+[[statement]]
+id = "withdraw-training"
+action = "withdraw_training"
+version = 1
+text = "I withdraw this training record; it no longer counts toward this person's competency."

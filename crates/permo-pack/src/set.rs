@@ -2,11 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use permo_core::{ControlKindId, HazardTag, PackRef, WorkTypeId};
+use permo_core::{ControlKindId, CourseId, HazardTag, PackRef, RoleId, WorkTypeId};
 
 use crate::schema::{
-    ControlDef, HazardDef, MatrixRule, MatrixVerdict, OverrideRules, Pack, PermitTypeDef,
-    SignableAction, StatementDef, Vocabulary, WorkTypeDef,
+    ControlDef, CourseDef, HazardDef, MatrixRule, MatrixVerdict, OverrideRules, Pack,
+    PermitTypeDef, SignableAction, StatementDef, Vocabulary, WorkTypeDef,
 };
 use crate::validate::{PackIssue, check_conditional_not_empty, pair_key, validate};
 
@@ -158,6 +158,37 @@ impl PackSet {
                             format!(
                                 "statement id {:?} is used for different actions by packs {:?} and {:?}",
                                 s.id, other_id, pack_id
+                            ),
+                        ));
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+
+        // And a course: packs defining one agree, so its validity is never
+        // ambiguous.
+        let mut first_course: BTreeMap<&str, (&str, &CourseDef)> = BTreeMap::new();
+        for p in &packs {
+            for c in &p.courses {
+                let pack_id = p.manifest.id.as_str();
+                match first_course.get(c.id.as_str()) {
+                    None => {
+                        first_course.insert(c.id.as_str(), (pack_id, c));
+                    }
+                    Some((other_id, other)) if *other_id != pack_id && *other != c => {
+                        let field = if other.name != c.name {
+                            "name"
+                        } else {
+                            "valid_for_months"
+                        };
+                        issues.push(PackIssue::new(
+                            "courses.toml",
+                            format!(
+                                "course {:?} is defined differently by packs {:?} and {:?}: {field} differs",
+                                c.id.as_str(),
+                                other_id,
+                                pack_id
                             ),
                         ));
                     }
@@ -334,6 +365,24 @@ impl PackSet {
             .iter()
             .flat_map(|p| p.controls.iter())
             .filter(|c| seen.insert(&c.kind))
+            .collect()
+    }
+
+    /// The definition of course `id`; packs defining it agree (checked in `new`).
+    pub fn course(&self, id: &CourseId) -> Option<&CourseDef> {
+        self.packs
+            .iter()
+            .flat_map(|p| p.courses.iter())
+            .find(|c| &c.id == id)
+    }
+
+    /// Every course the role requires, unioned across the active packs.
+    pub fn role_requires(&self, role: &RoleId) -> BTreeSet<CourseId> {
+        self.packs
+            .iter()
+            .flat_map(|p| p.roles.iter())
+            .filter(|r| &r.id == role)
+            .flat_map(|r| r.requires.iter().cloned())
             .collect()
     }
 

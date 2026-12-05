@@ -290,7 +290,7 @@ fn shipped_pack_validates() {
     let vocab = load_vocabulary(&root.join("_vocabulary/hazards.toml")).unwrap();
     let pack = load_pack(&root.join("facility-maintenance")).unwrap();
     validate(&pack, &vocab).unwrap();
-    assert_eq!(pack.manifest.version.to_string(), "0.4.0");
+    assert_eq!(pack.manifest.version.to_string(), "0.5.0");
     assert_eq!(pack.gas_test.unwrap().valid_for_minutes, 120);
     assert_eq!(pack.gas_test_control().unwrap().as_str(), "gas-test");
 

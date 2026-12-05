@@ -1,0 +1,29 @@
+[[course]]
+id = "gas-testing"
+name = "Gas testing"
+valid_for_months = 36
+
+[[course]]
+id = "isolation-authorisation"
+name = "Isolation authorisation"
+valid_for_months = 36
+
+[[course]]
+id = "permit-issuer"
+name = "Permit issuer authorisation"
+valid_for_months = 24
+
+[[course]]
+id = "fire-watch"
+name = "Fire watch"
+valid_for_months = 36
+
+[[course]]
+id = "confined-space-entry"
+name = "Confined space entry"
+valid_for_months = 36
+
+[[course]]
+id = "hot-work"
+name = "Hot work"
+valid_for_months = 36

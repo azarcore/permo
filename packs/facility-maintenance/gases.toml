@@ -1,5 +1,6 @@
 [gas_test]
 valid_for_minutes = 120
+mark_floor = true
 
 [[gas]]
 id = "o2"

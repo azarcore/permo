@@ -205,6 +205,12 @@ fn check_statements(pack: &Pack, issues: &mut Vec<PackIssue>) {
     if !pack.gases.is_empty() {
         required.extend([SignableAction::RecordGasTest, SignableAction::ReportGas]);
     }
+    if !pack.courses.is_empty() {
+        required.extend([
+            SignableAction::RecordTraining,
+            SignableAction::WithdrawTraining,
+        ]);
+    }
     for p in &pack.permit_types {
         required.extend(p.approvals.keys().map(|t| SignableAction::from(*t)));
     }
@@ -293,6 +299,55 @@ fn check_gases(pack: &Pack, vocab: &Vocabulary, issues: &mut Vec<PackIssue>) {
                     "permit type {:?}: gas_test is required but the pack has {} controls with evidence = \"gas-test\" (need exactly one)",
                     p.id,
                     evidence.len()
+                ),
+            ));
+        }
+    }
+}
+
+/// Courses: unique ids, a positive validity; role and holder requirements
+/// name courses of this pack.
+fn check_courses(pack: &Pack, issues: &mut Vec<PackIssue>) {
+    const FILE: &str = "courses.toml";
+    check_unique(
+        pack.courses.iter().map(|c| c.id.as_str()),
+        FILE,
+        "course",
+        issues,
+    );
+    for c in &pack.courses {
+        if c.valid_for_months == Some(0) {
+            issues.push(PackIssue::new(
+                FILE,
+                format!("course {:?}: valid_for_months must be > 0", c.id.as_str()),
+            ));
+        }
+    }
+    let known: BTreeSet<&str> = pack.courses.iter().map(|c| c.id.as_str()).collect();
+    for r in &pack.roles {
+        for c in r.requires.iter().filter(|c| !known.contains(c.as_str())) {
+            issues.push(PackIssue::new(
+                "roles.toml",
+                format!(
+                    "role {:?}: requires unknown course {:?}",
+                    r.id.as_str(),
+                    c.as_str()
+                ),
+            ));
+        }
+    }
+    for p in &pack.permit_types {
+        for c in p
+            .holder_requires
+            .iter()
+            .filter(|c| !known.contains(c.as_str()))
+        {
+            issues.push(PackIssue::new(
+                "permit_types.toml",
+                format!(
+                    "permit type {:?}: holder_requires unknown course {:?}",
+                    p.id,
+                    c.as_str()
                 ),
             ));
         }
@@ -508,6 +563,7 @@ pub fn validate(pack: &Pack, vocab: &Vocabulary) -> Result<(), Vec<PackIssue>> {
     }
 
     check_gases(pack, vocab, &mut issues);
+    check_courses(pack, &mut issues);
     check_statements(pack, &mut issues);
     check_overrides(pack, &mut issues);
 

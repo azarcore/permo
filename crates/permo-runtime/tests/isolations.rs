@@ -55,7 +55,7 @@ fn runtime_with(dir: &str) -> SiteRuntime {
     SiteRuntime::new(model, packs(dir)).unwrap()
 }
 
-/// The 0.4.0 pack, with systems `lv-board` (two points) and `gas-supply`.
+/// The 0.5.0 pack, with systems `lv-board` (two points) and `gas-supply`.
 fn runtime() -> SiteRuntime {
     let mut rt = runtime_with(FACILITY);
     rt.define_system(&ian(), lv_board()).unwrap();
@@ -641,7 +641,7 @@ fn in_flight_permit_unaffected_by_isolation_required() {
     assert_eq!(state(&rt, "approved"), PermitState::Active);
     go(&mut rt, &alice(), "draft", Transition::Request, at(8, 1));
     assert_eq!(state(&rt, "draft"), PermitState::Requested);
-    // New permits under 0.4.0 need an isolated system.
+    // New permits under 0.5.0 need an isolated system.
     rt.permit_create(
         pid("new"),
         ELEC,
@@ -789,16 +789,16 @@ fn joinable_and_leavable_follow_the_commands() {
     assert!(rt.leavable_certificates(&alice(), &pid("nope")).is_empty());
 }
 
-/// The active pack, republished unchanged as 0.4.1 (a pack bump).
+/// The active pack, republished unchanged as 0.5.1 (a pack bump).
 fn packs_0_3_1() -> PackSet {
     let mut sources = read_pack_sources(Path::new(FACILITY)).unwrap();
-    let v = "version = \"0.4.0\"";
+    let v = "version = \"0.5.0\"";
     assert!(sources["pack.toml"].contains(v));
-    let manifest = sources["pack.toml"].replace(v, "version = \"0.4.1\"");
+    let manifest = sources["pack.toml"].replace(v, "version = \"0.5.1\"");
     sources.insert("pack.toml".into(), manifest);
     let vocab = load_vocabulary(Path::new(VOCAB)).unwrap();
     let pack = load_pack_from_sources(&sources).unwrap();
-    assert_eq!(pack.manifest.version.to_string(), "0.4.1");
+    assert_eq!(pack.manifest.version.to_string(), "0.5.1");
     PackSet::new(vec![pack], &vocab, vec![]).unwrap()
 }
 
@@ -1008,7 +1008,7 @@ fn sr_iso_010_activation_keeps_isolation_statements() {
         rt.activate_packs(packs(FACILITY_0_2), at(7, 0)),
         Err(RuntimeError::IsolationStatementsMissing)
     ));
-    // Unchanged: still the 0.4.0 pack.
+    // Unchanged: still the 0.5.0 pack.
     assert!(
         rt.site
             .packs()

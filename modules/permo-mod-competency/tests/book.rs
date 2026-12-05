@@ -108,6 +108,11 @@ fn explicit_expiry_after_default_refused() {
         go(&mut book, "gas-testing", Some(d(2026, 3, 3))),
         Err(CompetencyError::BadTrainingDates)
     );
+    // expiring on the pass day itself is refused too
+    assert_eq!(
+        go(&mut book, "gas-testing", Some(d(2026, 3, 4))),
+        Err(CompetencyError::BadTrainingDates)
+    );
     assert_eq!(
         go(&mut book, "nope", None),
         Err(CompetencyError::UnknownCourse)

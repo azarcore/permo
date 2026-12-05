@@ -66,7 +66,7 @@ impl CompetencyBook {
             (None, Some(d)) => d,
             (None, None) => return Err(CompetencyError::BadTrainingDates),
         };
-        if expires_on < passed_on {
+        if expires_on <= passed_on {
             return Err(CompetencyError::BadTrainingDates);
         }
         let id = TrainingRecordId::new(format!("TR-{}", self.records.len() + 1));

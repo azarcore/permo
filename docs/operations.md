@@ -420,7 +420,11 @@ work conditional on a gas test (hot work beside a confined-space entry, for
 example), the override needs that test too, even when the work is Red for
 another reason (an area closure, say) and so lists no controls. The override
 attaches the control and is refused, naming the rooms no pass covers, until a
-gas tester records a pass of each; a refused override changes nothing.
+gas tester records a pass of each; a refused override changes nothing. Work
+already overridden is held to the same rule: when a confined-space entry starts
+beside it (while it is still Red), it gets the `gas-test` control at once and
+is suspended by the system in that same command unless a pass covers its rooms
+("gas test no longer valid: ..."); test the rooms, then the issuer resumes it.
 
 When work outside the rooms gains a `gas-test` control (it is created as a
 confined-space entry, or a confined-space entry starts beside it), it can never
@@ -428,6 +432,9 @@ be issued, resumed or overridden, and running work is suspended ("gas test no
 longer valid: part of the work is outside the mapped rooms"). Cancel the permit
 and create it again with its volume drawn inside the rooms (or have the site
 model extended to map the area as a room); then test the rooms it covers.
+Containment is exact for box rooms. A room modelled as a non-convex prism (an
+L shape) never counts as containing any work, so work there can never be
+covered: model such a room as convex rooms (an L as two boxes).
 
 When the pass stops counting (at its "clear until" time; a pass ending exactly
 now no longer counts), every permit relying on it is suspended, overridden ones
@@ -488,7 +495,11 @@ An unsafe room's air is held on the site under the id `atmosphere:<room>`, so
 area ids starting `atmosphere:` are reserved: closing an area under such an id
 is refused (`400`, nothing recorded). For the same reason a new site's model
 may not use ',' or ':' in a space id (site creation is refused with `400`);
-sites created before this rule keep loading.
+sites created before this rule keep loading. A closure recorded under an
+`atmosphere:` id before this reservation still stands and still takes that
+room's atmosphere id: a fail or report of the room is refused as a duplicate
+until it is reopened. Reopen such a closure (and close the area again under
+another id).
 
 ### Clearing unsafe air
 

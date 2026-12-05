@@ -1136,11 +1136,31 @@ impl SiteRuntime {
     /// otherwise a confirmation by a test is cleared. A signature made
     /// under packs without the evidence link is kept, and stands until it
     /// expires, or until a leaf space of the work is Unsafe: then it is
-    /// cleared too. An Active or ActiveOverridden permit with an
+    /// cleared too. First, an ActiveOverridden permit (Red, so its
+    /// decision names no controls) gets the evidence-linked controls the
+    /// conditional rules now require of it, unconfirmed. An Active or ActiveOverridden permit with an
     /// evidence-linked control that neither a covering pass at `now` nor a
     /// still-valid signature confirms is suspended by the system, whatever
     /// the control's previous state: "gas test no longer valid: {spaces}".
     fn sync_evidence(&mut self, now: Timestamp, only: Option<&PermitId>) {
+        // Overridden work is Red, so no re-check attaches the controls its
+        // decision would otherwise require; but an override never covers
+        // gas (owner decision §9.3): the evidence-linked ones the
+        // conditional rules require now (`Engine::required_controls`) are
+        // attached, unconfirmed, and synced below like any other.
+        let overridden: Vec<PermitId> = self
+            .permits
+            .permits()
+            .filter(|p| matches!(p.state, PermitState::ActiveOverridden { .. }))
+            .filter(|p| only.is_none_or(|id| *id == p.id))
+            .map(|p| p.id.clone())
+            .collect();
+        for id in overridden {
+            let required = self.unattached_evidence_controls(&id, now);
+            if !required.is_empty() {
+                self.permits.attach_unconfirmed(&id, &required);
+            }
+        }
         let packs = self.site.packs();
         // (permit, kind, the evidence to write or None to keep the
         // signature, the uncovered spaces when running work is suspended)

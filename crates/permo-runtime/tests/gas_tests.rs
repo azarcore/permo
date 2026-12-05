@@ -982,42 +982,18 @@ fn far_away() -> Shape {
     })
 }
 
-#[test]
-fn overridden_work_gaining_an_evidence_control_is_suspended() {
-    let mut rt = runtime();
-    // A pass of the office until 09:00.
-    pass(&mut rt, OFFICE, at(7, 0));
-    let entry = Shape::Box(Aabb {
-        min: Vec3 {
-            x: 20.0,
-            y: 0.0,
-            z: 4.0,
-        },
-        max: Vec3 {
-            x: 22.0,
-            y: 2.0,
-            z: 8.0,
-        },
-    });
-    // Hot work elsewhere in the office, overridden past a closure of its
-    // own area before any entry is planned: nothing then requires a gas
-    // test.
-    let hot = Shape::Box(Aabb {
-        min: Vec3 {
-            x: 30.0,
-            y: 0.0,
-            z: 4.0,
-        },
-        max: Vec3 {
-            x: 31.0,
-            y: 10.0,
-            z: 8.0,
-        },
-    });
-    create(&mut rt, "hot", HOT, hot.clone(), win(8, 12));
-    go(&mut rt, &alice(), "hot", Transition::Request, at(8, 5));
-    closure(&mut rt, "closed", hot, at(8, 6));
-    override_(&mut rt, "hot", at(8, 10)).unwrap();
+/// Hot work at x 21..22 of the L2 office (sparks reach 11 m), overridden
+/// at 08:10 past a closure of its own area (Red, so its decision lists no
+/// controls) before any confined-space entry is planned; then an entry in
+/// the L2 plant room (x 0..10, passed at 07:00 until 09:00) is issued
+/// beside it at 08:15.
+fn overridden_hot_work_then_entry_beside_it(rt: &mut SiteRuntime) {
+    pass(rt, PLANT, at(7, 0));
+    let hot = office_by_plant_room();
+    create(rt, "hot", HOT, hot.clone(), win(8, 12));
+    go(rt, &alice(), "hot", Transition::Request, at(8, 5));
+    closure(rt, "closed", hot, at(8, 6));
+    override_(rt, "hot", at(8, 10)).unwrap();
     assert!(
         rt.permits
             .get(&pid("hot"))
@@ -1026,30 +1002,49 @@ fn overridden_work_gaining_an_evidence_control_is_suspended() {
             .iter()
             .all(|c| c.control.kind != gas_test())
     );
-    // A confined-space entry starts beside it; the hot work's re-checks
-    // are still Red, so nothing is attached.
-    create(&mut rt, "cse", CONFINED, entry, win(8, 12));
-    go(&mut rt, &alice(), "cse", Transition::Request, at(8, 11));
-    go(&mut rt, &bob(), "cse", Transition::Approve, at(8, 12));
-    go(&mut rt, &ivan(), "cse", Transition::Issue, at(8, 15));
-    // The office pass expires at 09:00; then reopening clears the Red, and
-    // the re-check attaches gas-test (hot work beside the entry) to the
-    // overridden hot work, with no covering pass.
-    rt.tick(at(9, 0)).unwrap();
-    rt.reopen_area(&ActivityId::new("closed"), at(9, 1))
-        .unwrap();
-    assert!(
-        rt.permits
-            .get(&pid("hot"))
-            .unwrap()
-            .controls
-            .iter()
-            .any(|c| c.control.kind == gas_test())
-    );
+    let volume = space(rt, PLANT);
+    create(rt, "cse", CONFINED, volume, win(8, 12));
+    go(rt, &alice(), "cse", Transition::Request, at(8, 11));
+    go(rt, &bob(), "cse", Transition::Approve, at(8, 12));
+    go(rt, &ivan(), "cse", Transition::Issue, at(8, 15));
+}
+
+#[test]
+fn overridden_work_gaining_an_evidence_control_is_suspended() {
+    let mut rt = runtime();
+    overridden_hot_work_then_entry_beside_it(&mut rt);
+    // The entry's issue made the matrix require a gas test of the
+    // overridden hot work. It is still Red (the closure), but an override
+    // never covers gas: the office was never tested, so it is suspended at
+    // that command, the closure still in place.
+    assert!(rt.site.activity(&ActivityId::new("closed")).is_some());
+    assert_eq!(gas_control(&rt, "hot").confirmed_by, None);
     assert_eq!(
         suspended_reason(&rt, "hot"),
         "gas test no longer valid: L2-office"
     );
+}
+
+#[test]
+fn overridden_work_keeps_running_beside_a_new_entry_with_a_covering_pass() {
+    let mut rt = runtime();
+    pass(&mut rt, OFFICE, at(7, 30));
+    overridden_hot_work_then_entry_beside_it(&mut rt);
+    assert!(matches!(
+        state(&rt, "hot"),
+        PermitState::ActiveOverridden { .. }
+    ));
+    // The control is attached and confirmed by the office pass, so it
+    // suspends the work when that pass runs out (09:30).
+    assert_eq!(gas_control(&rt, "hot").valid_until, Some(at(9, 30)));
+    rt.tick(at(9, 30)).unwrap();
+    assert!(matches!(
+        state(&rt, "hot"),
+        PermitState::Suspended {
+            by_system: true,
+            ..
+        }
+    ));
 }
 
 #[test]

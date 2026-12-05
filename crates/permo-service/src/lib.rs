@@ -121,7 +121,7 @@ fn referenced_actors(env: &CommandEnvelope) -> Vec<(&ActorId, Need)> {
             transition: Transition::Handover { to },
             ..
         } => ids.push((to, Need::Live)),
-        // Isolation commands reference no actor but the acting one.
+        // Isolation and gas commands reference no actor but the acting one.
         _ => {}
     }
     ids

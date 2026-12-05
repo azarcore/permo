@@ -1,9 +1,11 @@
 //! Commands: the inputs of a site. Not stored; each executed command is
 //! recorded as exactly one [`crate::EventBody`].
 
+use std::collections::BTreeMap;
+
 use permo_core::{
-    ActivityId, ActorId, CertificateId, ControlKindId, PermitId, PointId, RoleId, SystemId,
-    SystemNeed, TimeWindow, Timestamp, WorkTypeId,
+    ActivityId, ActorId, CertificateId, ControlKindId, GasId, PermitId, PointId, Reading, RoleId,
+    SpaceId, SystemId, SystemNeed, TimeWindow, Timestamp, WorkTypeId,
 };
 use permo_mod_permits::Transition;
 use permo_pack::{SignableAction, StatementDef, statement_hash};
@@ -44,8 +46,8 @@ impl SignatureInput {
 }
 
 /// Signable commands (`Transition`, `ConfirmControl`, `ActivatePacks`,
-/// `Override` and every isolation command) carry `signature`; without a
-/// valid one they are recorded as errors.
+/// `Override`, every isolation command and both gas commands) carry
+/// `signature`; without a valid one they are recorded as errors.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     ActivatePacks {
@@ -151,6 +153,27 @@ pub enum Command {
         reason: String,
         signature: Option<SignatureInput>,
     },
+    /// Records a test of a leaf space's air (gas tests design §5.2), by a
+    /// gas tester or site admin; the runtime assigns its id `GT-<n>` and
+    /// judges it against the active gas pack. The test time is the command
+    /// time. `instrument` is free text.
+    RecordGasTest {
+        space: SpaceId,
+        readings: BTreeMap<GasId, Reading>,
+        instrument: String,
+        signature: Option<SignatureInput>,
+    },
+    /// Reports gas in any space (a level or the site marks every leaf
+    /// beneath it), by anyone holding a role at the site; never refused
+    /// except for malformed input or an unknown space or gas. The runtime
+    /// assigns its id `GR-<n>`. `note` is free text and must not contain
+    /// personal data.
+    ReportGas {
+        space: SpaceId,
+        gases: Vec<GasId>,
+        note: String,
+        signature: Option<SignatureInput>,
+    },
 }
 
 impl Command {
@@ -172,6 +195,8 @@ impl Command {
             Command::LeaveIsolation { .. } => Some(SignableAction::LeaveIsolation),
             Command::RemoveIsolation { .. } => Some(SignableAction::RemoveIsolation),
             Command::ReportIsolationLost { .. } => Some(SignableAction::ReportIsolationLost),
+            Command::RecordGasTest { .. } => Some(SignableAction::RecordGasTest),
+            Command::ReportGas { .. } => Some(SignableAction::ReportGas),
             Command::GrantRole { .. }
             | Command::RevokeRole { .. }
             | Command::CloseArea { .. }
@@ -197,7 +222,9 @@ impl Command {
             | Command::JoinIsolation { signature, .. }
             | Command::LeaveIsolation { signature, .. }
             | Command::RemoveIsolation { signature, .. }
-            | Command::ReportIsolationLost { signature, .. } => signature.as_ref(),
+            | Command::ReportIsolationLost { signature, .. }
+            | Command::RecordGasTest { signature, .. }
+            | Command::ReportGas { signature, .. } => signature.as_ref(),
             _ => None,
         }
     }
@@ -217,7 +244,9 @@ impl Command {
             | Command::JoinIsolation { signature, .. }
             | Command::LeaveIsolation { signature, .. }
             | Command::RemoveIsolation { signature, .. }
-            | Command::ReportIsolationLost { signature, .. } => Some(signature),
+            | Command::ReportIsolationLost { signature, .. }
+            | Command::RecordGasTest { signature, .. }
+            | Command::ReportGas { signature, .. } => Some(signature),
             _ => None,
         }
     }

@@ -534,3 +534,81 @@ fn risk_increasing_commands_refused_when_guard_objects() {
         assert_eq!(log.state.seq, seq);
     }
 }
+
+/// Grants `gus` the gas-tester role.
+fn with_gas_tester(log: &mut Log) {
+    log.run(
+        Some("root"),
+        at(8, 30),
+        Command::GrantRole {
+            actor: ActorId::new("gus"),
+            role: RoleId::new("gas-tester"),
+        },
+    );
+}
+
+fn gas_test(values: &[(&str, &str)]) -> Command {
+    Command::RecordGasTest {
+        space: SpaceId::new("L2-plant-room"),
+        readings: values
+            .iter()
+            .map(|(g, v)| (permo_core::GasId::new(*g), v.parse().unwrap()))
+            .collect(),
+        instrument: "PID-7".into(),
+        signature: None,
+    }
+}
+
+/// Gas tests design §5.4 (SR-GAS-004): reporting gas, and a failing or an
+/// incomplete gas test, are risk-reducing: with the guard objecting they
+/// are still recorded (the objection logged, not a refusal). A pass, which
+/// clears a space and becomes evidence, is refused like any command that
+/// increases risk.
+#[test]
+fn sr_gas_004_report_and_fail_are_risk_reducing() {
+    let log = recorded_after(
+        with_gas_tester,
+        Some("alice"),
+        at(9, 0),
+        Command::ReportGas {
+            space: SpaceId::new("L2"),
+            gases: vec![permo_core::GasId::new("h2s")],
+            note: "Smell of gas".into(),
+            signature: None,
+        },
+    );
+    assert_eq!(log.bodies.last().unwrap().kind(), "gas_reported");
+    assert_eq!(log.state.runtime.gas.reports().len(), 1);
+    let fail = [("o2", "20.9"), ("lel", "14"), ("h2s", "0"), ("co", "0")];
+    let log = recorded_after(with_gas_tester, Some("gus"), at(9, 0), gas_test(&fail));
+    assert_eq!(log.bodies.last().unwrap().kind(), "gas_test_recorded");
+    assert!(
+        log.state
+            .runtime
+            .site
+            .activity(&ActivityId::new("atmosphere:L2-plant-room"))
+            .is_some()
+    );
+    let incomplete = [("o2", "20.9")];
+    let log = recorded_after(
+        with_gas_tester,
+        Some("gus"),
+        at(9, 0),
+        gas_test(&incomplete),
+    );
+    assert_eq!(log.state.runtime.gas.tests().len(), 1);
+    // A pass is refused when the guard objects, changing nothing.
+    let mut log = base();
+    with_gas_tester(&mut log);
+    let seq = log.state.seq;
+    let pass = [("o2", "20.9"), ("lel", "0"), ("h2s", "0"), ("co", "0")];
+    force_guard_objection(true);
+    let result = log.try_run(Some("gus"), at(9, 0), gas_test(&pass));
+    force_guard_objection(false);
+    assert!(
+        matches!(result, Err(CommandRejected::Unrecordable { .. })),
+        "{result:?}"
+    );
+    assert_eq!(log.state.seq, seq);
+    assert!(log.state.runtime.gas.tests().is_empty());
+}

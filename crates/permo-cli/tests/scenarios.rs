@@ -109,8 +109,7 @@ fn passing_scenarios() -> Vec<PathBuf> {
     files
 }
 
-/// The gas scenarios: their commands are recorded from engine 0.5.0 (gas
-/// tests Task 4), so until then they run in memory only.
+/// The gas scenarios (recorded from engine 0.5.0 like every other).
 const GAS_SCENARIOS: [&str; 6] = [
     "gas-fail-blocks-beyond-one-permit.toml",
     "gas-fail-suspends-hot-work.toml",
@@ -135,15 +134,8 @@ fn gas_scenarios_are_shipped() {
 async fn sr_aud_005_all_scenarios_record_and_replay(pool: sqlx::PgPool) {
     let store = permo_store::Store::from_pool(pool);
     store.migrate().await.unwrap();
-    let files: Vec<PathBuf> = passing_scenarios()
-        .into_iter()
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| !GAS_SCENARIOS.contains(&n))
-        })
-        .collect();
-    assert_eq!(files.len(), 14, "{files:?}");
+    let files = passing_scenarios();
+    assert_eq!(files.len(), 20, "{files:?}");
     for f in files {
         let report = permo_cli::scenario::run_scenario_recorded(&f, &store)
             .await
@@ -171,7 +163,17 @@ async fn sr_aud_005_all_scenarios_record_and_replay(pool: sqlx::PgPool) {
             .await
             .unwrap();
         for e in &events[1..] {
-            for name in ["alice", "bob", "carol", "ivan", "fran", "scenario-admin"] {
+            for name in [
+                "alice",
+                "bob",
+                "carol",
+                "ivan",
+                "fran",
+                "gus",
+                "ian",
+                "oscar",
+                "scenario-admin",
+            ] {
                 for field in ["by", "holder", "actor", "to"] {
                     let named = format!("\"{field}\":\"{name}\"");
                     assert!(!e.payload.contains(&named), "{stem}: {}", e.payload);
@@ -185,7 +187,9 @@ async fn sr_aud_005_all_scenarios_record_and_replay(pool: sqlx::PgPool) {
             let signature = match decode(&e.payload).unwrap() {
                 EventBody::PermitTransitioned { signature, .. }
                 | EventBody::ControlConfirmed { signature, .. }
-                | EventBody::PacksActivated { signature, .. } => signature,
+                | EventBody::PacksActivated { signature, .. }
+                | EventBody::GasTestRecorded { signature, .. }
+                | EventBody::GasReported { signature, .. } => signature,
                 _ => continue,
             };
             let sig = signature.unwrap_or_else(|| panic!("{stem}: unsigned {}", e.payload));

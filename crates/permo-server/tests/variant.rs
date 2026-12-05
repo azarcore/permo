@@ -6,7 +6,7 @@
     clippy::indexing_slicing
 )]
 
-//! A server built on the test engine variant `0.4.1-test` (feature
+//! A server built on the test engine variant `0.5.1-test` (feature
 //! `engine-variant-tests`, run on its own by `scripts/check.sh`): the newer
 //! build of a rolling upgrade. Its peers may be the older known engines, and
 //! it upgrades a site that the running engine 0.3.0 recorded (a breaking
@@ -122,14 +122,14 @@ async fn seed_zero_three(store: &Store) -> usize {
 
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn newer_known_peer_allowed(_pool: PgPoolOptions, opts: PgConnectOptions) {
-    assert_eq!(ENGINE_VERSION, "0.4.1-test");
+    assert_eq!(ENGINE_VERSION, "0.5.1-test");
     let cfg = config(&opts);
     let http = reqwest::Client::new();
     let store = Store::from_pool(PgPool::connect_with(opts.clone()).await.unwrap());
     store.migrate().await.unwrap();
     // This build is the newer one: the older known engines from the rolling
     // minimum on may run beside it (they drain from what it upgrades)...
-    for peer in ["0.3.0", "0.3.1-exact-test", "0.4.0", "0.4.1-test"] {
+    for peer in ["0.3.0", "0.3.1-exact-test", "0.4.0", "0.5.0", "0.5.1-test"] {
         store.register_instance("peer", peer).await.unwrap();
         let server = try_start(&cfg, &http)
             .await

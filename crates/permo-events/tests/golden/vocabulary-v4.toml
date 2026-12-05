@@ -1,0 +1,35 @@
+[[hazard]]
+tag = "ignition"
+
+[[hazard]]
+tag = "sparks"
+
+[[hazard]]
+tag = "hot-surface"
+
+[[hazard]]
+tag = "flammable-atmosphere"
+
+[[hazard]]
+tag = "toxic-atmosphere"
+
+[[hazard]]
+tag = "oxygen-deficiency"
+
+[[hazard]]
+tag = "oxygen-enrichment"
+
+[[hazard]]
+tag = "electrical"
+
+[[hazard]]
+tag = "stored-energy"
+
+[[hazard]]
+tag = "falling-objects"
+
+[[hazard]]
+tag = "confined-space"
+
+[[hazard]]
+tag = "area-closed"

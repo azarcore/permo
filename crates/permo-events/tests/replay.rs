@@ -903,13 +903,14 @@ fn sr_aud_007_out_of_range_year_rejected_without_event() {
 
 #[test]
 fn engine_history_is_ordered_and_ends_with_current() {
-    assert_eq!(ENGINE_VERSION, "0.4.0");
+    assert_eq!(ENGINE_VERSION, "0.5.0");
     assert_eq!(
         ENGINE_HISTORY,
         &[
             ("0.2.0", Replay::Exact),
             ("0.3.0", Replay::Exact),
-            ("0.4.0", Replay::Current)
+            ("0.4.0", Replay::Exact),
+            ("0.5.0", Replay::Current)
         ]
     );
     let (last, how) = ENGINE_HISTORY.last().unwrap();
@@ -948,7 +949,7 @@ fn engine_history_is_ordered_and_ends_with_current() {
 fn only_a_newer_unknown_engine_is_an_inability() {
     let unknown = |v: &str| ReplayError::UnknownEngine { recorded: v.into() };
     assert!(unknown("9.9.9").is_inability());
-    assert!(unknown("0.5.0").is_inability());
+    assert!(unknown("0.6.0").is_inability());
     for v in ["0.1.0", "0.0.0-other", "not-a-version", ""] {
         assert!(!unknown(v).is_inability(), "{v}");
     }
@@ -957,7 +958,7 @@ fn only_a_newer_unknown_engine_is_an_inability() {
 #[test]
 fn sr_eng_013_unknown_or_newer_engine_refused() {
     // Unknown at the start of a log, and newer than the running engine.
-    for version in ["0.0.0-other", "0.1.0", "0.5.0", "9.9.9"] {
+    for version in ["0.0.0-other", "0.1.0", "0.6.0", "9.9.9"] {
         match SiteState::create(&site_created_by(version), &resolver()) {
             Err(ReplayError::UnknownEngine { recorded }) => assert_eq!(recorded, version),
             Err(e) => panic!("expected UnknownEngine, got {e}"),
@@ -973,7 +974,7 @@ fn sr_eng_013_unknown_or_newer_engine_refused() {
     // upgrade that goes backwards.
     let mut log = Log::on("0.2.0");
     let up = log.state.upgrade(at(7, 0), &log.resolver).unwrap();
-    for to in ["0.5.0", "0.1.0"] {
+    for to in ["0.6.0", "0.1.0"] {
         let mut bad = up.clone();
         if let EventBody::EngineUpgraded { to: t, .. } = &mut bad {
             *t = to.into();
@@ -1280,6 +1281,7 @@ fn encoding_of_existing_events_unchanged() {
             permits: vec![],
             activities: vec![],
             isolations: IsolationsRecord::default(),
+            gas: GasRecord::default(),
         },
     };
     assert_eq!(
@@ -2594,14 +2596,22 @@ fn office() -> Shape {
         .clone()
 }
 
-/// The 0.4.0 day behind `golden/zero_four_log.jsonl`: every isolation event
-/// kind. An electrical permit `E1` (lv-board isolated) and a live-work
-/// permit `T1` (lv-board live): the first lock suspends T1; E1 is issued
-/// under certificate C1, suspended when C1 is reported lost, leaves it,
-/// resumes under C2 and is closed (leaving C2 in the same event); both
-/// certificates are removed and T1 resumes. No gas-line work, so the
-/// 0.4.1-test variant replays it exactly too.
+/// The 0.4.0 day of `golden/zero_four_log.jsonl` (recorded by engine
+/// 0.4.0 from [`isolation_day`], which this build replays exactly).
 fn zero_four_day() -> Log {
+    let sources = read_pack_sources(Path::new(GOLDEN_PACK_V3)).unwrap();
+    let resolver = MemoryResolver(BTreeMap::from([(pin_of(&sources), sources)]));
+    golden_day(GOLDEN_ZERO_FOUR, ZERO_FOUR_SHA, resolver)
+}
+
+/// The day behind `golden/zero_four_log.jsonl`, run on the running engine:
+/// every isolation event kind. An electrical permit `E1` (lv-board
+/// isolated) and a live-work permit `T1` (lv-board live): the first lock
+/// suspends T1; E1 is issued under certificate C1, suspended when C1 is
+/// reported lost, leaves it, resumes under C2 and is closed (leaving C2 in
+/// the same event); both certificates are removed and T1 resumes. No
+/// gas-line work, so the test variant replays it exactly too.
+fn isolation_day() -> Log {
     let mut log = vendored_v3_log();
     for (actor, role) in [
         ("alice", "requester"),
@@ -2756,7 +2766,7 @@ const ISOLATION_KINDS: [&str; 9] = [
 ];
 
 #[test]
-fn zero_three_log_replays_exactly_under_0_4_0() {
+fn zero_three_log_replays_exactly_under_0_5_0() {
     let mut day = zero_three_day();
     assert_eq!(day.state.effective_engine(), "0.3.0");
     // Every event is re-executed and reproduces its recorded bytes.
@@ -2781,11 +2791,11 @@ fn zero_three_log_replays_exactly_under_0_4_0() {
     let loaded =
         SiteState::from_checkpoint(&day.bodies[0], &up, day.state.seq, &day.resolver).unwrap();
     assert!(loaded.same_state(&day.state));
-    // Upgrading to 0.4.0 is recorded and replays; the 0.3.0 gas permit
+    // Upgrading to 0.5.0 is recorded and replays; the 0.3.0 gas permit
     // carries on (named no systems, in flight under the old pack).
     let up = day.state.upgrade(at(11, 30), &day.resolver).unwrap();
     day.bodies.push(up);
-    assert_eq!(day.state.effective_engine(), "0.4.0");
+    assert_eq!(day.state.effective_engine(), "0.5.0");
     assert_eq!(day.state_of("gas"), "active");
     let replayed = replay(&day.bodies, &day.resolver).unwrap();
     assert!(replayed.same_state(&day.state));
@@ -2810,16 +2820,20 @@ fn isolation_events_replay_exactly() {
     }
     let replayed = replay(&day.bodies, &day.resolver).unwrap();
     assert!(replayed.same_state(&day.state));
-    // The golden 0.4.0 log (read by the engine-variant tests too).
-    let text: String = day
+    // The running engine records the same day byte for byte, but for the
+    // engine its `site_created` names (the golden 0.4.0 log is read by the
+    // engine-variant tests too).
+    let live = isolation_day();
+    let text: String = live
         .bodies
         .iter()
         .map(|b| encode(b).unwrap() + "\n")
         .collect();
-    assert_eq!(text, GOLDEN_ZERO_FOUR);
+    let named = format!("\"engine_version\":\"{ENGINE_VERSION}\"");
+    assert!(text.contains(&named));
     assert_eq!(
-        hex::encode(sha2::Sha256::digest(GOLDEN_ZERO_FOUR.as_bytes())),
-        ZERO_FOUR_SHA
+        text.replacen(&named, "\"engine_version\":\"0.4.0\"", 1),
+        GOLDEN_ZERO_FOUR
     );
 }
 
@@ -3460,4 +3474,675 @@ fn sr_iso_010_activation_refused_without_isolation_statements() {
     fx.packs = vec![old];
     fx.signer_role = Some("site-admin".into());
     assert_tamper_rejected(&day, i, bodies, "isolation statement");
+}
+
+// ---- gas tests (engine 0.5.0) ----
+
+#[test]
+fn zero_four_log_replays_exactly_under_0_5_0() {
+    let mut day = zero_four_day();
+    assert_eq!(day.state.effective_engine(), "0.4.0");
+    // Every event is re-executed and reproduces its recorded bytes.
+    let plan = replay_plan(&day.bodies).unwrap();
+    assert_eq!(plan.start_seq, 1);
+    assert!(
+        plan.segments
+            .iter()
+            .all(|s| s.mode == SegmentMode::Reexecuted)
+    );
+    // Applied as recorded it rebuilds the same state.
+    let rebuilt = recorded(&day.bodies, &day.resolver).unwrap();
+    assert!(rebuilt.same_state(&day.state));
+    // The checkpoint round trip holds and records no gas.
+    let cp = day.state.checkpoint();
+    assert!(cp.gas.is_empty());
+    let up = EventBody::EngineUpgraded {
+        from: "0.3.0".into(),
+        to: cp.engine.clone(),
+        now: day.state.last_now.unwrap(),
+        rechecks: vec![],
+        checkpoint: cp,
+    };
+    let text = encode(&up).unwrap();
+    assert!(!text.contains("\"gas\"") && !text.contains("gas_test_required"));
+    let loaded =
+        SiteState::from_checkpoint(&day.bodies[0], &up, day.state.seq, &day.resolver).unwrap();
+    assert!(loaded.same_state(&day.state));
+    // Upgrading to 0.5.0 is recorded and replays.
+    let up = day.state.upgrade(at(11, 30), &day.resolver).unwrap();
+    day.bodies.push(up);
+    assert_eq!(day.state.effective_engine(), "0.5.0");
+    assert_eq!(day.state_of("T1"), "active");
+    let replayed = replay(&day.bodies, &day.resolver).unwrap();
+    assert!(replayed.same_state(&day.state));
+}
+
+const GOLDEN_ZERO_FIVE: &str = include_str!("golden/zero_five_log.jsonl");
+/// Recorded by engine 0.5.0 (`gas_day`); must never change once 0.5.0 is
+/// released.
+const ZERO_FIVE_SHA: &str = "2f40b2cc7eefaa356f847139ea0b8f2d82a708793f55ed6c1eaaa8b55f68b3b4";
+
+/// Pack facility-maintenance 0.4.0 (gases), vendored so the golden 0.5.0
+/// log keeps resolving whatever later versions of the pack change.
+const GOLDEN_PACK_V4: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/golden/facility-maintenance-v4"
+);
+
+/// The vocabulary the 0.4.0 pack shipped with (the golden 0.5.0 log embeds it).
+const GOLDEN_VOCAB_V4: &str = include_str!("golden/vocabulary-v4.toml");
+
+/// A site on the running engine pinned to the vendored pack 0.4.0.
+fn vendored_v4_log() -> Log {
+    let sources = read_pack_sources(Path::new(GOLDEN_PACK_V4)).unwrap();
+    let pin = pin_of(&sources);
+    assert_eq!(pin.version, "0.4.0");
+    let resolver = MemoryResolver(BTreeMap::from([(pin.clone(), sources)]));
+    let model = SiteModel::from_toml_str("site_model.toml", &model_text()).unwrap();
+    let created = EventBody::SiteCreated {
+        site: model.site.as_str().to_string(),
+        engine_version: ENGINE_VERSION.into(),
+        site_model_toml: model_text(),
+        vocabulary_toml: GOLDEN_VOCAB_V4.to_string(),
+        packs: vec![pin],
+        admins: vec!["root".into()],
+    };
+    let state = SiteState::create(&created, &resolver).unwrap();
+    Log {
+        state,
+        bodies: vec![created],
+        resolver,
+    }
+}
+
+/// An L2 slab `x0..x0+1` across the office (x 20..40).
+fn office_slab(x0: f64) -> Shape {
+    Shape::Box(Aabb {
+        min: Vec3 {
+            x: x0,
+            y: 0.0,
+            z: 4.0,
+        },
+        max: Vec3 {
+            x: x0 + 1.0,
+            y: 10.0,
+            z: 8.0,
+        },
+    })
+}
+
+fn gas_readings(values: &[(&str, &str)]) -> BTreeMap<permo_core::GasId, permo_core::Reading> {
+    values
+        .iter()
+        .map(|(g, v)| (permo_core::GasId::new(*g), v.parse().unwrap()))
+        .collect()
+}
+
+const CLEAN: [(&str, &str); 4] = [("o2", "20.9"), ("lel", "0"), ("h2s", "0"), ("co", "0")];
+
+impl Log {
+    /// A gas test by gus at `now`.
+    fn gas_test(&mut self, now: Timestamp, space: &str, values: &[(&str, &str)]) -> EventBody {
+        self.run(
+            Some("gus"),
+            now,
+            Command::RecordGasTest {
+                space: SpaceId::new(space),
+                readings: gas_readings(values),
+                instrument: "PID-7".into(),
+                signature: None,
+            },
+        )
+    }
+
+    fn report_gas(
+        &mut self,
+        now: Timestamp,
+        actor: &str,
+        space: &str,
+        gases: &[&str],
+    ) -> EventBody {
+        self.run(
+            Some(actor),
+            now,
+            Command::ReportGas {
+                space: SpaceId::new(space),
+                gases: gases.iter().map(|g| permo_core::GasId::new(*g)).collect(),
+                note: "Smell of gas".into(),
+                signature: None,
+            },
+        )
+    }
+}
+
+/// The 0.5.0 day behind `golden/zero_five_log.jsonl`: both gas event kinds.
+/// A confined-space entry `CSE` in the plant room (a gas test required) is
+/// issued on pass GT-1 (until 09:10), and hot work `HOT` in the office
+/// (which the entry makes need a gas test) on pass GT-2 (until 09:11); a
+/// confined-space entry `OVR` in the office is overridden past a closure
+/// on GT-2. The 09:10 tick suspends CSE; an incomplete test at 09:11
+/// changes no atmosphere but suspends HOT and OVR, whose pass just expired;
+/// a fail makes the office Unsafe; passes clear it and cover the plant room
+/// again, and HOT and CSE resume. A gas report on all of L2 suspends them
+/// (unsafe air); a report on an unknown space is recorded refused; a pass
+/// clears the plant room alone.
+fn gas_day() -> Log {
+    let mut log = vendored_v4_log();
+    for (actor, role) in [
+        ("alice", "requester"),
+        ("bob", "area-authority"),
+        ("ivan", "issuer"),
+        ("gus", "gas-tester"),
+        ("oscar", "override-authority"),
+    ] {
+        log.grant(at(7, 0), actor, role);
+    }
+    log.create_with(at(7, 5), "HOT", "hot-work", office_slab(20.0), vec![]);
+    log.transition(at(7, 6), "alice", "HOT", Transition::Request);
+    log.transition(at(7, 7), "bob", "HOT", Transition::Approve);
+    log.gas_test(at(7, 10), "L2-plant-room", &CLEAN);
+    log.gas_test(at(7, 11), "L2-office", &CLEAN);
+    log.create_with(
+        at(7, 15),
+        "CSE",
+        "confined-space-entry",
+        plant_room(),
+        vec![],
+    );
+    log.transition(at(7, 16), "alice", "CSE", Transition::Request);
+    log.transition(at(7, 17), "bob", "CSE", Transition::Approve);
+    log.transition(at(8, 0), "ivan", "HOT", Transition::Issue);
+    log.transition(at(8, 1), "ivan", "CSE", Transition::Issue);
+    assert_eq!(log.state_of("HOT"), "active");
+    assert_eq!(log.state_of("CSE"), "active");
+    log.create_with(
+        at(8, 10),
+        "OVR",
+        "confined-space-entry",
+        office_slab(30.0),
+        vec![],
+    );
+    log.transition(at(8, 11), "alice", "OVR", Transition::Request);
+    log.run(
+        Some("bob"),
+        at(8, 12),
+        Command::CloseArea {
+            area: ActivityId::new("office-closed"),
+            label: "Office closed".into(),
+            volume: office_slab(30.0),
+            window: win(8, 12),
+        },
+    );
+    let over = log.run(
+        Some("oscar"),
+        at(8, 13),
+        override_cmd("OVR", "burst main", "asset-protection", 120),
+    );
+    assert_eq!(outcome_of_override(&over), state("active_overridden"));
+    assert_eq!(log.state_of("HOT"), "active");
+
+    log.run(None, at(9, 10), Command::Tick);
+    assert_eq!(log.state_of("CSE"), "suspended_system");
+    assert_eq!(log.state_of("HOT"), "active");
+    log.gas_test(at(9, 11), "L2-office", &[("o2", "20.9")]);
+    assert_eq!(log.state_of("HOT"), "suspended_system");
+    assert_eq!(log.state_of("OVR"), "suspended_system");
+    let fail = [("o2", "20.9"), ("lel", "14"), ("h2s", "0"), ("co", "0")];
+    log.gas_test(at(9, 20), "L2-office", &fail);
+    log.gas_test(at(9, 30), "L2-office", &CLEAN);
+    log.gas_test(at(9, 31), "L2-plant-room", &CLEAN);
+    log.transition(at(9, 35), "ivan", "HOT", Transition::Resume);
+    log.transition(at(9, 36), "ivan", "CSE", Transition::Resume);
+    assert_eq!(log.state_of("HOT"), "active");
+    assert_eq!(log.state_of("CSE"), "active");
+
+    let reported = log.report_gas(at(10, 0), "alice", "L2", &["h2s"]);
+    assert_eq!(outcome_any(&reported), OutcomeDto::Ok);
+    for id in ["HOT", "CSE"] {
+        assert_eq!(log.state_of(id), "suspended_system", "{id}");
+    }
+    let refused = log.report_gas(at(10, 1), "alice", "L9", &["h2s"]);
+    assert_eq!(outcome_any(&refused), err("UnknownSpace"));
+    log.gas_test(at(10, 5), "L2-plant-room", &CLEAN);
+    log.run(None, at(10, 10), Command::Tick);
+    log
+}
+
+const GAS_KINDS: [&str; 2] = ["gas_test_recorded", "gas_reported"];
+
+#[test]
+fn gas_events_replay_exactly() {
+    let day = gas_day();
+    let kinds: BTreeSet<&str> = day.bodies.iter().map(EventBody::kind).collect();
+    for kind in GAS_KINDS {
+        assert!(kinds.contains(kind), "{kind} missing");
+    }
+    for body in &day.bodies {
+        assert_eq!(decode(&encode(body).unwrap()).unwrap(), *body);
+        if GAS_KINDS.contains(&body.kind()) {
+            assert!(body.effects().is_some(), "{body:?}");
+        }
+    }
+    let replayed = replay(&day.bodies, &day.resolver).unwrap();
+    assert!(replayed.same_state(&day.state));
+    // The golden 0.5.0 log.
+    let text: String = day
+        .bodies
+        .iter()
+        .map(|b| encode(b).unwrap() + "\n")
+        .collect();
+    assert_eq!(text, GOLDEN_ZERO_FIVE);
+    assert_eq!(
+        hex::encode(sha2::Sha256::digest(GOLDEN_ZERO_FIVE.as_bytes())),
+        ZERO_FIVE_SHA
+    );
+    // Read back, the golden log replays exactly.
+    let golden = golden_day(GOLDEN_ZERO_FIVE, ZERO_FIVE_SHA, day.resolver.clone());
+    assert!(golden.state.same_state(&day.state));
+}
+
+/// The 0.5.0 day of `golden/zero_five_log.jsonl`, replayed.
+fn zero_five_day() -> Log {
+    let sources = read_pack_sources(Path::new(GOLDEN_PACK_V4)).unwrap();
+    let resolver = MemoryResolver(BTreeMap::from([(pin_of(&sources), sources)]));
+    golden_day(GOLDEN_ZERO_FIVE, ZERO_FIVE_SHA, resolver)
+}
+
+/// The index of the body `pred` picks.
+fn index_of(log: &Log, pred: impl Fn(&EventBody) -> bool) -> usize {
+    log.bodies.iter().position(pred).unwrap()
+}
+
+fn created_permit(id: &'static str) -> impl Fn(&EventBody) -> bool {
+    move |b| matches!(b, EventBody::PermitCreated { permit, .. } if permit == id)
+}
+
+/// The gas test recorded as `id`.
+fn test_event(id: &'static str) -> impl Fn(&EventBody) -> bool {
+    move |b| matches!(b, EventBody::GasTestRecorded { test: Some(t), .. } if t == id)
+}
+
+fn permit_record<'a>(fx: &'a Effects, id: &str) -> &'a PermitRecord {
+    fx.permits.iter().find(|p| p.id == id).unwrap()
+}
+
+fn suspended_reason(record: &PermitRecord) -> &str {
+    match &record.state {
+        PermitStateRecord::Suspended {
+            by_system: true,
+            reason,
+        } => reason,
+        other => panic!("{}: {other:?}", record.id),
+    }
+}
+
+#[test]
+fn gas_effects_rebuild_state() {
+    let day = zero_five_day();
+    // Applied as recorded, the log rebuilds exactly the re-executed state,
+    // gas book included, and so does every prefix.
+    let rebuilt = recorded(&day.bodies, &day.resolver).unwrap();
+    assert!(rebuilt.same_state(&day.state));
+    assert_eq!(rebuilt.runtime.gas, day.state.runtime.gas);
+    for n in 2..day.bodies.len() {
+        let prefix = &day.bodies[..n];
+        let a = recorded(prefix, &day.resolver).unwrap();
+        let b = replay(prefix, &day.resolver).unwrap();
+        assert!(a.same_state(&b), "prefix {n}");
+    }
+    // A pass: the whole test and the leaf it clears; signed by the tester.
+    let fx = day.bodies[index_of(&day, test_event("GT-1"))]
+        .effects()
+        .unwrap();
+    let test = &fx.gas_tests[0];
+    assert_eq!(test.id, "GT-1");
+    assert_eq!(test.outcome, GasOutcomeRecord::Pass);
+    assert_eq!(test.valid_until, Some(at(9, 10)));
+    assert_eq!(test.pack.version, "0.4.0");
+    assert_eq!(fx.signer_role.as_deref(), Some("gas-tester"));
+    assert_eq!(
+        fx.atmospheres,
+        vec![AtmosphereRecord {
+            space: "L2-plant-room".into(),
+            state: AtmosphereStateRecord::Clear {
+                test: "GT-1".into(),
+                until: at(9, 10),
+            },
+        }]
+    );
+    // A fail: Unsafe with its label, and its atmosphere activity added.
+    let fx = day.bodies[index_of(&day, test_event("GT-4"))]
+        .effects()
+        .unwrap();
+    assert!(matches!(
+        &fx.gas_tests[0].outcome,
+        GasOutcomeRecord::Fail { failed } if failed == &vec!["lel".to_string()]
+    ));
+    assert!(matches!(
+        &fx.atmospheres[0].state,
+        AtmosphereStateRecord::Unsafe { label, .. }
+            if label == "Flammable gas 14 % LEL in Level 2 office (test GT-4)"
+    ));
+    assert_eq!(fx.activities_added[0].id, "atmosphere:L2-office");
+    // An incomplete test changes no atmosphere, but its evidence sync
+    // suspends running work whose pass just expired, overridden work
+    // included (carried in the event's effects).
+    let fx = day.bodies[index_of(&day, test_event("GT-3"))]
+        .effects()
+        .unwrap();
+    assert!(fx.atmospheres.is_empty());
+    for id in ["HOT", "OVR"] {
+        assert_eq!(
+            suspended_reason(permit_record(fx, id)),
+            "gas test no longer valid: L2-office"
+        );
+    }
+    // The tick's effects carry the permit it suspends.
+    let tick = index_of(&day, |b| matches!(b, EventBody::Ticked { .. }));
+    let fx = day.bodies[tick].effects().unwrap();
+    assert_eq!(
+        suspended_reason(permit_record(fx, "CSE")),
+        "control expired: gas-test"
+    );
+    // A level report marks both L2 leaves; a refused one records nothing.
+    let reports: Vec<&EventBody> = day
+        .bodies
+        .iter()
+        .filter(|b| b.kind() == "gas_reported")
+        .collect();
+    let fx = reports[0].effects().unwrap();
+    assert_eq!(fx.gas_reports[0].id, "GR-1");
+    assert_eq!(
+        fx.gas_reports[0].leaves,
+        vec!["L2-office".to_string(), "L2-plant-room".to_string()]
+    );
+    assert_eq!(fx.atmospheres.len(), 2);
+    assert_eq!(fx.signer_role, None);
+    let fx = reports[1].effects().unwrap();
+    assert!(fx.gas_reports.is_empty() && fx.atmospheres.is_empty() && fx.permits.is_empty());
+    // Permits record `gas_test_required` at creation (omitted when false).
+    let cse = index_of(&day, created_permit("CSE"));
+    let origin = day.bodies[cse].effects().unwrap().permits[0]
+        .created
+        .clone()
+        .unwrap();
+    assert!(origin.gas_test_required);
+    let hot = &day.bodies[index_of(&day, created_permit("HOT"))];
+    assert!(!encode(hot).unwrap().contains("gas_test_required"));
+    assert!(
+        rebuilt
+            .runtime
+            .permits
+            .get(&PermitId::new("CSE"))
+            .unwrap()
+            .gas_test_required
+    );
+    // A creation recorded without the requirement its pack sets is refused.
+    let mut bodies = day.bodies.clone();
+    let fx = bodies[cse].effects_mut().unwrap();
+    fx.permits[0].created.as_mut().unwrap().gas_test_required = false;
+    assert_tamper_rejected(&day, cse, bodies, "not the one the command created");
+}
+
+/// A checkpoint of `state` as an `EngineUpgraded` body.
+fn upgraded_with(state: &SiteState, checkpoint: Snapshot) -> EventBody {
+    EventBody::EngineUpgraded {
+        from: "0.4.0".into(),
+        to: checkpoint.engine.clone(),
+        now: state.last_now.unwrap(),
+        rechecks: vec![],
+        checkpoint,
+    }
+}
+
+fn load_checkpoint(day: &Log, state: &SiteState, cp: Snapshot) -> Result<SiteState, ReplayError> {
+    let up = upgraded_with(state, cp);
+    SiteState::from_checkpoint(&day.bodies[0], &up, state.seq, &day.resolver)
+}
+
+#[test]
+fn checkpoint_carries_gas() {
+    let day = zero_five_day();
+    // Taken with the office Unsafe, and at the end: both load back into
+    // exactly the state they were taken from.
+    let unsafe_office = index_of(&day, test_event("GT-4")) + 1;
+    for n in [unsafe_office, day.bodies.len()] {
+        let state = replay(&day.bodies[..n], &day.resolver).unwrap();
+        let cp = state.checkpoint();
+        assert!(!cp.gas.tests.is_empty());
+        assert_eq!(
+            cp.gas
+                .tests
+                .iter()
+                .map(|t| t.id.as_str())
+                .collect::<Vec<_>>(),
+            (1..=state.runtime.gas.tests().len())
+                .map(|i| format!("GT-{i}"))
+                .collect::<Vec<_>>()
+        );
+        let cse = cp.permits.iter().find(|p| p.id == "CSE").unwrap();
+        assert!(cse.created.as_ref().unwrap().gas_test_required);
+        assert!(
+            encode(&upgraded_with(&state, cp.clone()))
+                .unwrap()
+                .contains("\"gas\"")
+        );
+        let loaded = load_checkpoint(&day, &state, cp).unwrap();
+        assert!(loaded.same_state(&state), "checkpoint at {n}");
+        assert_eq!(loaded.runtime.gas, state.runtime.gas);
+    }
+    let state = replay(&day.bodies[..unsafe_office], &day.resolver).unwrap();
+    let refused = |f: &dyn Fn(&mut Snapshot), why: &str| {
+        let mut cp = state.checkpoint();
+        f(&mut cp);
+        match load_checkpoint(&day, &state, cp) {
+            Err(ReplayError::Inconsistent { reason, .. }) => {
+                assert!(reason.contains(why), "{why}: {reason}")
+            }
+            other => panic!("{why}: expected Inconsistent, got {:?}", other.err()),
+        }
+    };
+    // A Clear atmosphere naming a test that is not its pass.
+    refused(
+        &|cp| {
+            let a = cp
+                .gas
+                .atmospheres
+                .iter_mut()
+                .find(|a| a.space == "L2-plant-room")
+                .unwrap();
+            a.state = AtmosphereStateRecord::Clear {
+                test: "GT-4".into(),
+                until: at(12, 0),
+            };
+        },
+        "names no matching test",
+    );
+    // An Unsafe space without its atmosphere activity.
+    refused(
+        &|cp| cp.activities.retain(|a| a.id != "atmosphere:L2-office"),
+        "atmosphere activities",
+    );
+    // Tests out of sequence.
+    refused(&|cp| cp.gas.tests.swap(0, 1), "out of sequence");
+    // A permit without the gas test requirement its pack sets.
+    refused(
+        &|cp| {
+            let cse = cp.permits.iter_mut().find(|p| p.id == "CSE").unwrap();
+            cse.created.as_mut().unwrap().gas_test_required = false;
+        },
+        "gas_test_required",
+    );
+}
+
+#[test]
+fn tampered_gas_outcome_rejected() {
+    let day = zero_five_day();
+    let fail = index_of(&day, test_event("GT-4"));
+    let pass = index_of(&day, test_event("GT-1"));
+    let report = index_of(&day, |b| b.kind() == "gas_reported");
+    let closed = index_of(&day, |b| b.kind() == "area_closed");
+    let failed = day.bodies[fail].effects().unwrap().gas_tests[0].clone();
+    type Tamper = Box<dyn Fn(&mut Effects)>;
+    let cases: Vec<(usize, Tamper, &str)> = vec![
+        // A fail recorded as a pass.
+        (
+            fail,
+            Box::new(|fx| fx.gas_tests[0].outcome = GasOutcomeRecord::Pass),
+            "outcome contradicts its readings",
+        ),
+        // A fail that raises nothing.
+        (
+            fail,
+            Box::new(|fx| fx.gas_tests[0].raised.clear()),
+            "outcome contradicts its readings",
+        ),
+        // Judged under another pack version.
+        (
+            fail,
+            Box::new(|fx| fx.gas_tests[0].pack.version = "0.3.0".into()),
+            "not the active gas pack",
+        ),
+        // A test id that is not the next one.
+        (
+            fail,
+            Box::new(|fx| fx.gas_tests[0].id = "GT-9".into()),
+            "is not the next test",
+        ),
+        // A pass valid for longer than the pack allows.
+        (
+            pass,
+            Box::new(|fx| fx.gas_tests[0].valid_until = Some(at(12, 0))),
+            "expiry contradicts",
+        ),
+        // A fail that leaves its space Clear.
+        (
+            fail,
+            Box::new(|fx| {
+                fx.atmospheres[0].state = AtmosphereStateRecord::Clear {
+                    test: "GT-4".into(),
+                    until: at(12, 0),
+                }
+            }),
+            "atmospheres contradict",
+        ),
+        // A report marking fewer leaves than it covers.
+        (
+            report,
+            Box::new(|fx| fx.gas_reports[0].leaves.pop().map(|_| ()).unwrap()),
+            "not the one the command recorded",
+        ),
+        // A gas test recorded by another actor.
+        (
+            pass,
+            Box::new(|fx| fx.gas_tests[0].tested_by = "alice".into()),
+            "not the one the command recorded",
+        ),
+        // Signed by a role that does not test.
+        (
+            pass,
+            Box::new(|fx| fx.signer_role = Some("requester".into())),
+            "role",
+        ),
+        // A test slipped into an event that records none.
+        (
+            closed,
+            Box::new(move |fx| fx.gas_tests.push(failed.clone())),
+            "without a gas command",
+        ),
+    ];
+    for (i, tamper, why) in cases {
+        let mut bodies = day.bodies.clone();
+        tamper(bodies[i].effects_mut().unwrap());
+        assert_tamper_rejected(&day, i, bodies, why);
+    }
+}
+
+#[test]
+fn sr_gas_009_invariants_pin_recorded_logs() {
+    let day = zero_five_day();
+    // A tick that leaves Active the entry whose pass expired.
+    let tick = index_of(&day, |b| matches!(b, EventBody::Ticked { .. }));
+    let mut bodies = day.bodies.clone();
+    let EventBody::Ticked {
+        changed, effects, ..
+    } = &mut bodies[tick]
+    else {
+        unreachable!()
+    };
+    changed.retain(|id| id != "CSE");
+    effects.as_mut().unwrap().permits.retain(|p| p.id != "CSE");
+    assert_tamper_rejected(&day, tick, bodies, "without valid gas-test evidence");
+    // A gas command that leaves overridden work running without evidence.
+    let incomplete = index_of(&day, test_event("GT-3"));
+    let mut bodies = day.bodies.clone();
+    bodies[incomplete]
+        .effects_mut()
+        .unwrap()
+        .permits
+        .retain(|p| p.id != "OVR");
+    assert_tamper_rejected(&day, incomplete, bodies, "without valid gas-test evidence");
+    // Overridden work recorded in unsafe air.
+    let over = index_of(&day, |b| b.kind() == "permit_overridden");
+    let unsafe_air = ReasonDto {
+        code: "atmosphere-unsafe:toxic-atmosphere:L2-office".into(),
+        source: "conflicts".into(),
+        message: "Gas reported in Level 2 office (report GR-1)".into(),
+        related: vec!["atmosphere:L2-office".into()],
+    };
+    let mut bodies = day.bodies.clone();
+    let fx = bodies[over].effects_mut().unwrap();
+    for p in &mut fx.permits {
+        if p.id == "OVR" {
+            p.decision
+                .as_mut()
+                .unwrap()
+                .reasons
+                .push(unsafe_air.clone());
+        }
+    }
+    assert_tamper_rejected(&day, over, bodies, "unsafe air");
+    let state = replay(&day.bodies[..=over], &day.resolver).unwrap();
+    assert_eq!(
+        dto::state_name(
+            &state
+                .runtime
+                .permits
+                .get(&PermitId::new("OVR"))
+                .unwrap()
+                .state
+        ),
+        "active_overridden"
+    );
+    // Checkpoints meet the same invariants: overridden work in unsafe air,
+    // and running work whose evidence-linked control is unconfirmed.
+    let refused = |f: &dyn Fn(&mut Snapshot)| {
+        let mut cp = state.checkpoint();
+        f(&mut cp);
+        load_checkpoint(&day, &state, cp).err()
+    };
+    let e = refused(&|cp| {
+        let ovr = cp.permits.iter_mut().find(|p| p.id == "OVR").unwrap();
+        ovr.decision
+            .as_mut()
+            .unwrap()
+            .reasons
+            .push(unsafe_air.clone());
+    });
+    assert!(
+        matches!(&e, Some(ReplayError::Inconsistent { reason, .. }) if reason.contains("unsafe air")),
+        "{e:?}"
+    );
+    let e = refused(&|cp| {
+        let cse = cp.permits.iter_mut().find(|p| p.id == "CSE").unwrap();
+        for c in &mut cse.controls {
+            c.confirmed_by = None;
+            c.confirmed_at = None;
+            c.valid_until = None;
+        }
+    });
+    assert!(
+        matches!(&e, Some(ReplayError::Inconsistent { reason, .. }) if reason.contains("without valid gas-test evidence")),
+        "{e:?}"
+    );
 }

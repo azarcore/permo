@@ -752,13 +752,34 @@ impl Executor for Recorded {
                 },
             ),
             Op::ReopenArea { area } => (admin, Command::ReopenArea { area }),
-            // Gas commands and events come with engine 0.5.0 (gas tests
-            // Task 4); until then gas scenarios run in memory only.
-            Op::RecordGasTest { .. } | Op::ReportGas { .. } => {
-                return Err(ScenarioError::Execution(
-                    "gas tests cannot be recorded before engine 0.5.0".into(),
-                ));
-            }
+            Op::RecordGasTest {
+                actor,
+                space,
+                readings,
+                instrument,
+            } => (
+                Some(self.id(&actor.id)?),
+                Command::RecordGasTest {
+                    space,
+                    readings,
+                    instrument,
+                    signature: None,
+                },
+            ),
+            Op::ReportGas {
+                actor,
+                space,
+                gases,
+                note,
+            } => (
+                Some(self.id(&actor.id)?),
+                Command::ReportGas {
+                    space,
+                    gases,
+                    note,
+                    signature: None,
+                },
+            ),
         };
         let body = self.command(actor, now, command).await?;
         Ok(match &body {
@@ -783,6 +804,8 @@ impl Executor for Recorded {
             | EventBody::IsolationLeft { outcome, .. }
             | EventBody::IsolationRemoved { outcome, .. }
             | EventBody::IsolationLost { outcome, .. }
+            | EventBody::GasTestRecorded { outcome, .. }
+            | EventBody::GasReported { outcome, .. }
             | EventBody::PermitOverridden { outcome, .. } => recorded_outcome(outcome, None),
             other => {
                 return Err(ScenarioError::Execution(format!(

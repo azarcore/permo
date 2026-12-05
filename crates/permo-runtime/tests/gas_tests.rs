@@ -943,3 +943,69 @@ fn resume_attaching_evidence_control_uses_a_valid_pass() {
     assert_eq!(state(&rt, "hot"), PermitState::Active);
     assert_eq!(gas_control(&rt, "hot").confirmed_at, Some(at(8, 20)));
 }
+
+/// Every permit, in id order.
+fn all_permits(rt: &SiteRuntime) -> Vec<permo_mod_permits::Permit> {
+    rt.permits.permits().cloned().collect()
+}
+
+#[test]
+fn refused_transition_leaves_state_unchanged() {
+    let mut rt = runtime();
+    active_and_overridden_until_ten(&mut rt);
+    approved(&mut rt, "far", HOT, far_away());
+    // At 10:00 both passes have expired: `cse` and `ovr` have lost their
+    // evidence, but no command has synced it yet.
+    let before = all_permits(&rt);
+    let activities: Vec<_> = rt.site.activities().cloned().collect();
+    // An unauthorised Issue, an invalid Complete, an Issue of a running
+    // permit and a refused override (`cse` is Active): each is refused
+    // and leaves every permit exactly as it was (ruling T3-c).
+    let refusals = [
+        rt.permit_transition(&alice(), &pid("far"), Transition::Issue, at(10, 0)),
+        rt.permit_transition(&alice(), &pid("far"), Transition::Complete, at(10, 0)),
+        rt.permit_transition(&ivan(), &pid("cse"), Transition::Issue, at(10, 0)),
+        override_(&mut rt, "cse", at(10, 0)),
+        override_(&mut rt, "far", at(10, 0)),
+    ];
+    for r in refusals {
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(all_permits(&rt), before);
+    }
+    assert!(rt.site.activities().cloned().eq(activities));
+    assert_eq!(state(&rt, "cse"), PermitState::Active);
+    // The next accepted command syncs it.
+    create(&mut rt, "next", HOT, far_away(), win(10, 12));
+    go(&mut rt, &alice(), "next", Transition::Request, at(10, 0));
+    assert_eq!(
+        suspended_reason(&rt, "cse"),
+        "gas test no longer valid: L2-plant-room"
+    );
+}
+
+#[test]
+fn signed_evidence_control_expiry_suspends_at_the_next_command() {
+    let mut rt = runtime_with(FACILITY_0_3);
+    let volume = space(&rt, PLANT);
+    approved(&mut rt, "cse", CONFINED, volume);
+    rt.confirm_control(&gus(), &pid("cse"), &gas_test(), at(7, 45))
+        .unwrap();
+    rt.activate_packs(packs(FACILITY), at(7, 50)).unwrap();
+    go(&mut rt, &ivan(), "cse", Transition::Issue, at(8, 0));
+    // The signature stands until 09:45; an unrelated command after that,
+    // before any tick, suspends the entry (no covering pass either).
+    create(&mut rt, "other", HOT, far_away(), win(10, 12));
+    go(&mut rt, &alice(), "other", Transition::Request, at(9, 40));
+    assert_eq!(state(&rt, "cse"), PermitState::Active);
+    create(&mut rt, "another", HOT, far_away(), win(10, 12));
+    go(&mut rt, &alice(), "another", Transition::Request, at(9, 45));
+    assert_eq!(
+        suspended_reason(&rt, "cse"),
+        "gas test no longer valid: L2-plant-room"
+    );
+    // The signature itself is kept, expired.
+    assert_eq!(
+        gas_control(&rt, "cse").confirmed_by,
+        Some(ActorId::new("gus"))
+    );
+}

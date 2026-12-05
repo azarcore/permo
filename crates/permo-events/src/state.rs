@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use chrono::Datelike;
 use permo_core::{
-    ActivityId, ActorId, CertificateId, ControlKindId, PermitId, PointId, RoleId, SiteId, SystemId,
-    TimeError, TimeWindow, Timestamp, WorkTypeId,
+    ActivityId, ActorId, CertificateId, ControlKindId, GasId, PermitId, PointId, RoleId, SiteId,
+    SpaceId, SystemId, TimeError, TimeWindow, Timestamp, WorkTypeId,
 };
 use permo_mod_permits::{ActorContext, PermitError, Transition};
 use permo_mod_zones::{SiteModel, ZonesError};
@@ -28,7 +28,7 @@ use crate::dto::{
     DecisionDto, OutcomeDto, PackPin, RecheckDto, SignatureDto, SystemDto, TransitionDto,
     WindowDto, error_name, state_name,
 };
-use crate::effects::{self, Before, Snapshot};
+use crate::effects::{self, Before, Effects, GasOutcomeRecord, Snapshot};
 use crate::encode::{EncodeError, decode, encode};
 use crate::hash::content_hash;
 use crate::roles::RoleBook;
@@ -143,11 +143,14 @@ impl ReplayError {
 }
 
 /// Whether refusing `command` could leave a hazard standing: stopping work,
-/// closing an area, expiring time-limited authority and withdrawing
-/// authority. The effects guard never refuses these (see
-/// [`SiteState::execute_guarded`]). Exhaustive on purpose: a new command or
-/// transition must be classified here.
-fn reduces_risk(command: &Command) -> bool {
+/// closing an area, expiring time-limited authority, withdrawing authority
+/// and recording bad air. The effects guard never refuses these (see
+/// [`SiteState::execute_guarded`]). `effects` are the command's recorded
+/// effects: a gas test is risk-reducing when it recorded a Fail or an
+/// Incomplete (a Pass clears a space and becomes evidence, so it goes
+/// through the guard). Exhaustive on purpose: a new command or transition
+/// must be classified here.
+fn reduces_risk(command: &Command, effects: Option<&Effects>) -> bool {
     match command {
         Command::Tick | Command::CloseArea { .. } | Command::RevokeRole { .. } => true,
         Command::Transition { transition, .. } => match transition {
@@ -166,6 +169,12 @@ fn reduces_risk(command: &Command) -> bool {
         },
         // Recording a lost isolation suspends the work relying on it.
         Command::ReportIsolationLost { .. } => true,
+        // Reporting gas, or a failed or incomplete test, makes spaces
+        // Unsafe (or changes nothing) and suspends the work they endanger.
+        Command::ReportGas { .. } => true,
+        Command::RecordGasTest { .. } => effects
+            .and_then(|fx| fx.gas_tests.first())
+            .is_some_and(|t| !matches!(t.outcome, GasOutcomeRecord::Pass)),
         Command::ActivatePacks { .. }
         | Command::GrantRole { .. }
         | Command::ReopenArea { .. }
@@ -452,7 +461,7 @@ fn check_window(window: &TimeWindow) -> Result<(), CommandRejected> {
     Ok(())
 }
 
-/// Longest free-text field of an isolation command, in characters.
+/// Longest free-text field of an isolation or gas command, in characters.
 pub const MAX_ISOLATION_TEXT_CHARS: usize = 200;
 
 /// An id or name: non-empty (after trimming) and at most
@@ -494,9 +503,11 @@ fn check_system_input(system: &SystemDto) -> Result<(), CommandRejected> {
 /// A `Check` volume only needs to be recordable: any other invalid geometry
 /// is answered Red `invalid-input` by the engine and recorded (spec §7.2,
 /// §15.8). `CreatePermit` and `CloseArea` volumes must fully validate.
-/// Isolation commands need non-empty ids and names and free text of at most
-/// [`MAX_ISOLATION_TEXT_CHARS`] characters (a loss report's reason is
-/// required); the domain rules (unknown ids, states) are recorded outcomes.
+/// Isolation and gas commands need non-empty ids and names and free text of
+/// at most [`MAX_ISOLATION_TEXT_CHARS`] characters (a loss report's reason
+/// is required); readings are typed, so always well formed. The domain
+/// rules (unknown ids, states, a gas report naming no gas) are recorded
+/// outcomes.
 fn validate_input(env: &CommandEnvelope) -> Result<(), CommandRejected> {
     check_time("command time", env.now)?;
     if let Some(sig) = env.command.signature() {
@@ -570,6 +581,27 @@ fn validate_input(env: &CommandEnvelope) -> Result<(), CommandRejected> {
         } => {
             certificate(c)?;
             check_name("reason", reason)
+        }
+        Command::RecordGasTest {
+            space,
+            readings,
+            instrument,
+            ..
+        } => {
+            check_name("space id", space.as_str())?;
+            for gas in readings.keys() {
+                check_name("gas id", gas.as_str())?;
+            }
+            check_text("instrument", instrument)
+        }
+        Command::ReportGas {
+            space, gases, note, ..
+        } => {
+            check_name("space id", space.as_str())?;
+            for gas in gases {
+                check_name("gas id", gas.as_str())?;
+            }
+            check_text("note", note)
         }
         _ => Ok(()),
     }
@@ -882,6 +914,45 @@ fn envelope_of(body: &EventBody, seq: i64) -> Result<CommandEnvelope, ReplayErro
                 signature: sig(signature),
             },
         ),
+        EventBody::GasTestRecorded {
+            by,
+            space,
+            readings,
+            instrument,
+            now,
+            signature,
+            ..
+        } => (
+            actor(by),
+            *now,
+            Command::RecordGasTest {
+                space: SpaceId::new(space.clone()),
+                readings: readings
+                    .iter()
+                    .map(|(g, r)| (GasId::new(g.clone()), *r))
+                    .collect(),
+                instrument: instrument.clone(),
+                signature: sig(signature),
+            },
+        ),
+        EventBody::GasReported {
+            by,
+            space,
+            gases,
+            note,
+            now,
+            signature,
+            ..
+        } => (
+            actor(by),
+            *now,
+            Command::ReportGas {
+                space: SpaceId::new(space.clone()),
+                gases: gases.iter().map(GasId::new).collect(),
+                note: note.clone(),
+                signature: sig(signature),
+            },
+        ),
         EventBody::CheckRecorded {
             by,
             work_type,
@@ -1012,9 +1083,9 @@ impl SiteState {
         }
         check_segment_engine(to)?;
         let mut state = SiteState::base(created, &checkpoint.packs, resolver, seq, to)?;
-        effects::fill_checkpoint(&mut state, checkpoint, resolver, seq)?;
         state.seq = seq;
         state.last_now = Some(*now);
+        effects::fill_checkpoint(&mut state, checkpoint, resolver, seq)?;
         Ok(state)
     }
 
@@ -1230,7 +1301,7 @@ impl SiteState {
                 self.engine
             )));
         }
-        let reducing = reduces_risk(&env.command);
+        let command = env.command.clone();
         let mut next = self.clone();
         let body = next
             .execute_inner(env, resolver, false)
@@ -1242,6 +1313,7 @@ impl SiteState {
                 },
             })?;
         ensure_recordable(&body)?;
+        let reducing = reduces_risk(&command, body.effects());
         let mut objection = None;
         if body.effects().is_some() {
             // The recorded effects alone must rebuild exactly this state,
@@ -1449,7 +1521,7 @@ impl SiteState {
 
     /// Whether two states are the same site state: pins, roles, permits,
     /// activities (with effects and reach), the isolation book and the
-    /// systems it holds, command time, `seq` and engine.
+    /// systems it holds, the gas book, command time, `seq` and engine.
     /// The engine, pack set and spatial index are derived from these.
     pub fn same_state(&self, other: &SiteState) -> bool {
         self.site == other.site
@@ -1472,6 +1544,7 @@ impl SiteState {
                 .eq(other.runtime.site.activities())
             && self.runtime.isolations == other.runtime.isolations
             && self.runtime.site.held_systems() == other.runtime.site.held_systems()
+            && self.runtime.gas == other.runtime.gas
     }
 
     fn rechecks(&mut self) -> Vec<RecheckDto> {
@@ -1866,6 +1939,76 @@ impl SiteState {
             | Command::ReportIsolationLost { .. }) => {
                 self.run_isolation(&by, now, command, unsigned)
             }
+            Command::RecordGasTest {
+                space,
+                readings,
+                instrument,
+                ..
+            } => {
+                let r = match unsigned {
+                    Some(e) => Err(error(e)),
+                    None => {
+                        let ctx = self.ctx(&by);
+                        self.runtime
+                            .record_gas_test(
+                                &ctx,
+                                &space,
+                                readings.clone(),
+                                instrument.clone(),
+                                now,
+                            )
+                            .map_err(|e| error(error_name(&e)))
+                    }
+                };
+                let (outcome, test) = match r {
+                    Ok(id) => (OutcomeDto::Ok, Some(id.as_str().to_string())),
+                    Err(o) => (o, None),
+                };
+                EventBody::GasTestRecorded {
+                    by: by_name,
+                    space: space.as_str().to_string(),
+                    readings: readings
+                        .iter()
+                        .map(|(g, r)| (g.as_str().to_string(), *r))
+                        .collect(),
+                    instrument,
+                    test,
+                    now,
+                    outcome,
+                    rechecks: self.rechecks(),
+                    signature: recorded,
+                    effects: None,
+                }
+            }
+            Command::ReportGas {
+                space, gases, note, ..
+            } => {
+                let r = match unsigned {
+                    Some(e) => Err(error(e)),
+                    None => {
+                        let ctx = self.ctx(&by);
+                        self.runtime
+                            .report_gas(&ctx, &space, gases.clone(), note.clone(), now)
+                            .map_err(|e| error(error_name(&e)))
+                    }
+                };
+                let (outcome, report) = match r {
+                    Ok(id) => (OutcomeDto::Ok, Some(id.as_str().to_string())),
+                    Err(o) => (o, None),
+                };
+                EventBody::GasReported {
+                    by: by_name,
+                    space: space.as_str().to_string(),
+                    gases: gases.iter().map(|g| g.as_str().to_string()).collect(),
+                    note,
+                    report,
+                    now,
+                    outcome,
+                    rechecks: self.rechecks(),
+                    signature: recorded,
+                    effects: None,
+                }
+            }
         }
     }
 
@@ -2027,7 +2170,9 @@ impl SiteState {
             | Command::ConfirmControl { .. }
             | Command::Override { .. }
             | Command::Tick
-            | Command::Check { .. } => unreachable!("not an isolation command"),
+            | Command::Check { .. }
+            | Command::RecordGasTest { .. }
+            | Command::ReportGas { .. } => unreachable!("not an isolation command"),
         }
     }
 }
@@ -2541,6 +2686,198 @@ mod tests {
 
     /// Isolation commands are refused without an event when an id or name
     /// is empty or a text field is longer than 200 characters.
+    #[test]
+    fn gas_events_round_trip() {
+        use crate::dto::PinRef;
+        use crate::effects::{
+            AtmosphereRecord, AtmosphereStateRecord, Effects, GasOutcomeRecord, GasReportRecord,
+            GasTestRecord,
+        };
+        let t = Utc.with_ymd_and_hms(2026, 11, 23, 9, 0, 0).unwrap();
+        let sig = |id: &str| {
+            Some(SignatureDto {
+                statement_id: id.into(),
+                statement_version: 1,
+                statement_hash: "ab".into(),
+                reauthenticated_at: t,
+            })
+        };
+        let r = |v: &str| v.parse::<permo_core::Reading>().unwrap();
+        let readings: BTreeMap<String, permo_core::Reading> = [
+            ("co".to_string(), r("0")),
+            ("lel".to_string(), r("14.25")),
+            ("o2".to_string(), r("20.9")),
+        ]
+        .into();
+        let test = GasTestRecord {
+            id: "GT-1".into(),
+            space: "L2-plant-room".into(),
+            readings: readings.clone(),
+            instrument: "PID-7".into(),
+            tested_by: "gus".into(),
+            tested_at: t,
+            pack: PinRef {
+                id: "facility-maintenance".into(),
+                version: "0.4.0".into(),
+            },
+            outcome: GasOutcomeRecord::Fail {
+                failed: vec!["lel".into()],
+            },
+            raised: vec!["flammable-atmosphere".into()],
+            valid_until: None,
+        };
+        let effects = Effects {
+            gas_tests: vec![test],
+            gas_reports: vec![GasReportRecord {
+                id: "GR-1".into(),
+                space: "L2".into(),
+                gases: vec!["h2s".into()],
+                note: "Smell".into(),
+                reported_by: "alice".into(),
+                reported_at: t,
+                leaves: vec!["L2-office".into(), "L2-plant-room".into()],
+                raised: vec!["toxic-atmosphere".into()],
+            }],
+            atmospheres: vec![
+                AtmosphereRecord {
+                    space: "L2-office".into(),
+                    state: AtmosphereStateRecord::Clear {
+                        test: "GT-2".into(),
+                        until: t,
+                    },
+                },
+                AtmosphereRecord {
+                    space: "L2-plant-room".into(),
+                    state: AtmosphereStateRecord::Unsafe {
+                        tags: vec!["flammable-atmosphere".into()],
+                        since: t,
+                        sources: vec!["GT-1".into()],
+                        label: "Flammable gas 14.25 % LEL in Level 2 plant room (test GT-1)".into(),
+                    },
+                },
+            ],
+            ..Effects::default()
+        };
+        let recorded = EventBody::GasTestRecorded {
+            by: "gus".into(),
+            space: "L2-plant-room".into(),
+            readings,
+            instrument: "PID-7".into(),
+            test: Some("GT-1".into()),
+            now: t,
+            outcome: OutcomeDto::Ok,
+            rechecks: vec![],
+            signature: sig("record-gas-test"),
+            effects: Some(effects.clone()),
+        };
+        let reported = EventBody::GasReported {
+            by: "alice".into(),
+            space: "L2".into(),
+            gases: vec!["h2s".into()],
+            note: "Smell".into(),
+            report: None,
+            now: t,
+            outcome: OutcomeDto::Error {
+                error: "UnknownSpace".into(),
+            },
+            rechecks: vec![],
+            signature: sig("report-gas"),
+            effects: Some(effects),
+        };
+        for (body, kind, by) in [
+            (&recorded, "gas_test_recorded", "gus"),
+            (&reported, "gas_reported", "alice"),
+        ] {
+            assert_eq!(body.kind(), kind);
+            assert_eq!(ensure_recordable(body), Ok(()), "{body:?}");
+            let text = encode(body).unwrap();
+            assert!(text.contains(&format!("\"kind\":\"{kind}\"")));
+            assert_eq!(decode(&text).unwrap(), *body);
+            assert_eq!(body.actor(), Some(by));
+            assert_eq!(body.now(), Some(t));
+            assert!(body.effects().is_some());
+        }
+        // Readings are decimal strings, never floats; a non-canonical one
+        // is refused.
+        let text = encode(&recorded).unwrap();
+        assert!(text.contains(r#""readings":{"co":"0","lel":"14.25","o2":"20.9"}"#));
+        assert!(decode(&text.replace(r#""lel":"14.25""#, r#""lel":"014.25""#)).is_err());
+        assert!(decode(&text.replace(r#""lel":"14.25""#, r#""lel":14.25"#)).is_err());
+        // The commands they record.
+        let env = envelope_of(&recorded, 2).unwrap();
+        assert_eq!(env.actor, Some(ActorId::new("gus")));
+        let Command::RecordGasTest {
+            space,
+            readings,
+            instrument,
+            signature,
+        } = env.command
+        else {
+            panic!("{:?}", env.command);
+        };
+        assert_eq!(space, SpaceId::new("L2-plant-room"));
+        assert_eq!(readings[&GasId::new("lel")], r("14.25"));
+        assert_eq!(instrument, "PID-7");
+        assert_eq!(signature.unwrap().statement_id, "record-gas-test");
+        let env = envelope_of(&reported, 2).unwrap();
+        assert_eq!(
+            env.command,
+            Command::ReportGas {
+                space: SpaceId::new("L2"),
+                gases: vec![GasId::new("h2s")],
+                note: "Smell".into(),
+                signature: Some(SignatureInput::from(&sig("report-gas").unwrap())),
+            }
+        );
+    }
+
+    #[test]
+    fn gas_input_validated() {
+        let t = Utc.with_ymd_and_hms(2026, 11, 23, 9, 0, 0).unwrap();
+        let env = |command| CommandEnvelope {
+            actor: Some(ActorId::new("gus")),
+            now: t,
+            command,
+        };
+        let test = |space: &str, gas: &str, instrument: String| {
+            env(Command::RecordGasTest {
+                space: SpaceId::new(space),
+                readings: [(GasId::new(gas), "1".parse().unwrap())].into(),
+                instrument,
+                signature: None,
+            })
+        };
+        let report = |space: &str, gases: Vec<&str>, note: String| {
+            env(Command::ReportGas {
+                space: SpaceId::new(space),
+                gases: gases.into_iter().map(GasId::new).collect(),
+                note,
+                signature: None,
+            })
+        };
+        let long = "x".repeat(MAX_ISOLATION_TEXT_CHARS + 1);
+        for bad in [
+            test(" ", "o2", "PID".into()),
+            test("tank", "", "PID".into()),
+            test("tank", "o2", long.clone()),
+            report("", vec!["o2"], String::new()),
+            report("L2", vec!["o2", " "], String::new()),
+            report("L2", vec!["o2"], long),
+        ] {
+            assert!(
+                matches!(
+                    validate_input(&bad),
+                    Err(CommandRejected::InvalidInput { .. })
+                ),
+                "{bad:?}"
+            );
+        }
+        // An empty instrument or note is fine, and so is a report naming no
+        // gas (recorded as `NoGasNamed`).
+        assert_eq!(validate_input(&test("tank", "o2", String::new())), Ok(()));
+        assert_eq!(validate_input(&report("L2", vec![], String::new())), Ok(()));
+    }
+
     #[test]
     fn isolation_input_validated() {
         let t = Utc.with_ymd_and_hms(2026, 11, 23, 9, 0, 0).unwrap();

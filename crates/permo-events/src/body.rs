@@ -1,7 +1,9 @@
 //! The event body: one variant per command kind, field order is part of the
 //! canonical encoding.
 
-use permo_core::{SystemNeed, Timestamp};
+use std::collections::BTreeMap;
+
+use permo_core::{Reading, SystemNeed, Timestamp};
 use permo_spatial::Shape;
 use serde::{Deserialize, Serialize};
 
@@ -11,7 +13,7 @@ use crate::dto::{
 use crate::effects::{Effects, Snapshot};
 
 /// `signature` (on `PacksActivated`, `PermitTransitioned`,
-/// `ControlConfirmed`, `PermitOverridden` and the isolation events) is the
+/// `ControlConfirmed`, `PermitOverridden`, the isolation and the gas events) is the
 /// signature presented with the command, recorded
 /// as given (also when the command failed because of it); `None` when none
 /// was presented (outcome `SignatureRequired`).
@@ -285,6 +287,41 @@ pub enum EventBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effects: Option<Effects>,
     },
+    /// A test of a leaf space's air (gas tests design §5.2): its inputs, and
+    /// `test`, the id the runtime assigned (`GT-<n>`; `None` when the
+    /// command failed). Engine 0.5.0 on.
+    GasTestRecorded {
+        by: String,
+        space: String,
+        /// Gas id to reading, as decimal strings.
+        readings: BTreeMap<String, Reading>,
+        instrument: String,
+        test: Option<String>,
+        now: Timestamp,
+        outcome: OutcomeDto,
+        rechecks: Vec<RecheckDto>,
+        signature: Option<SignatureDto>,
+        /// The state this event produced. See [`Effects`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effects: Option<Effects>,
+    },
+    /// Gas reported in a space: its inputs, and `report`, the id the
+    /// runtime assigned (`GR-<n>`; `None` when the command failed). `note`
+    /// is free text. Engine 0.5.0 on.
+    GasReported {
+        by: String,
+        space: String,
+        gases: Vec<String>,
+        note: String,
+        report: Option<String>,
+        now: Timestamp,
+        outcome: OutcomeDto,
+        rechecks: Vec<RecheckDto>,
+        signature: Option<SignatureDto>,
+        /// The state this event produced. See [`Effects`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effects: Option<Effects>,
+    },
     /// The site moved from engine `from` to the newer engine `to`. System
     /// event (no actor, no signature) like `Ticked`: `rechecks` are the
     /// re-check results of every live permit under the new engine.
@@ -324,7 +361,9 @@ macro_rules! with_effects_slot {
             | EventBody::IsolationJoined { effects: $slot, .. }
             | EventBody::IsolationLeft { effects: $slot, .. }
             | EventBody::IsolationRemoved { effects: $slot, .. }
-            | EventBody::IsolationLost { effects: $slot, .. } => $some,
+            | EventBody::IsolationLost { effects: $slot, .. }
+            | EventBody::GasTestRecorded { effects: $slot, .. }
+            | EventBody::GasReported { effects: $slot, .. } => $some,
             EventBody::SiteCreated { .. }
             | EventBody::CheckRecorded { .. }
             | EventBody::EngineUpgraded { .. } => None,
@@ -358,6 +397,8 @@ impl EventBody {
             EventBody::IsolationLeft { .. } => "isolation_left",
             EventBody::IsolationRemoved { .. } => "isolation_removed",
             EventBody::IsolationLost { .. } => "isolation_lost",
+            EventBody::GasTestRecorded { .. } => "gas_test_recorded",
+            EventBody::GasReported { .. } => "gas_reported",
         }
     }
 
@@ -399,7 +440,9 @@ impl EventBody {
             | EventBody::IsolationJoined { by, .. }
             | EventBody::IsolationLeft { by, .. }
             | EventBody::IsolationRemoved { by, .. }
-            | EventBody::IsolationLost { by, .. } => Some(by),
+            | EventBody::IsolationLost { by, .. }
+            | EventBody::GasTestRecorded { by, .. }
+            | EventBody::GasReported { by, .. } => Some(by),
             EventBody::SiteCreated { .. }
             | EventBody::Ticked { .. }
             | EventBody::EngineUpgraded { .. } => None,
@@ -430,7 +473,9 @@ impl EventBody {
             | EventBody::IsolationJoined { now, .. }
             | EventBody::IsolationLeft { now, .. }
             | EventBody::IsolationRemoved { now, .. }
-            | EventBody::IsolationLost { now, .. } => Some(*now),
+            | EventBody::IsolationLost { now, .. }
+            | EventBody::GasTestRecorded { now, .. }
+            | EventBody::GasReported { now, .. } => Some(*now),
         }
     }
 }

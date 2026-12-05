@@ -309,7 +309,7 @@ impl SiteRuntime {
     /// `SiteState::upgrade` does.
     pub fn recheck_all(&mut self, now: Timestamp) -> Vec<RecheckOutcome> {
         let outcomes = self.recheck_everything(now);
-        self.sync_evidence(now);
+        self.sync_evidence(now, None);
         outcomes
     }
 
@@ -335,7 +335,7 @@ impl SiteRuntime {
             .ok_or(RuntimeError::UnknownArea(id))?
             .reach_bounds;
         let outcomes = self.recheck_over(&bounds, now);
-        self.sync_evidence(now);
+        self.sync_evidence(now, None);
         Ok(outcomes)
     }
 
@@ -365,7 +365,7 @@ impl SiteRuntime {
             .reach_bounds;
         self.site.remove_activity(id);
         let outcomes = self.recheck_over(&bounds, now);
-        self.sync_evidence(now);
+        self.sync_evidence(now, None);
         Ok(outcomes)
     }
 
@@ -433,12 +433,18 @@ impl SiteRuntime {
         t: Transition,
         now: Timestamp,
     ) -> Result<TransitionOutcome, RuntimeError> {
-        // Evidence is synced for `now` before the gate reads the controls,
-        // including the controls Issue or Resume itself would attach.
-        if matches!(t, Transition::Issue | Transition::Resume) {
-            self.attach_gate_controls(actor, id, t.name(), now);
+        // Before an Issue or Resume the actor may apply, the permit's own
+        // evidence is synced for `now`, including the controls the
+        // transition itself would attach, so the gate reads fresh evidence.
+        // Nothing else changes before the book's role and validity checks:
+        // a refused transition leaves every other permit as it was (ruling
+        // T3-c); every permit is synced after a successful one.
+        if matches!(t, Transition::Issue | Transition::Resume)
+            && self.allowed_transitions(actor, id, now).contains(&t.name())
+        {
+            self.attach_gate_controls(id, now);
+            self.sync_evidence(now, Some(id));
         }
-        self.sync_evidence(now);
         let activity = permit_activity_id(id);
         let before = self.site.activity(&activity).cloned();
         let gate = self.isolation_gate(id);
@@ -561,13 +567,17 @@ impl SiteRuntime {
         let rules = self.site.packs().override_rules().ok_or_else(|| {
             PermitError::InvalidOverride("the active packs define no override rules".into())
         })?;
-        self.sync_evidence(now);
+        // The permit's own evidence is synced for `now` before the rules
+        // read it; a refused override restores it (ruling T3-c: a refused
+        // command changes nothing). Every permit is synced after success.
+        let before = self.permits.clone();
+        self.sync_evidence(now, Some(id));
         let gate = self.isolation_gate(id);
         let gas_missing = self
             .gas_evidence(id, now)
             .map(|e| e.missing)
             .unwrap_or_default();
-        let state = self.permits.override_permit(
+        let overridden = self.permits.override_permit(
             &mut self.site,
             &self.engine,
             actor,
@@ -579,7 +589,14 @@ impl SiteRuntime {
             now,
             gate,
             &gas_missing,
-        )?;
+        );
+        let state = match overridden {
+            Ok(state) => state,
+            Err(e) => {
+                self.permits = before;
+                return Err(e.into());
+            }
+        };
         let bounds = self
             .site
             .activity(&permit_activity_id(id))
@@ -622,7 +639,7 @@ impl SiteRuntime {
         }
         self.site.set_held_systems(held);
         let outcomes = self.recheck_everything(now);
-        self.sync_evidence(now);
+        self.sync_evidence(now, None);
         outcomes
     }
 
@@ -982,26 +999,19 @@ impl SiteRuntime {
         } else {
             Vec::new()
         };
-        self.sync_evidence(now);
+        self.sync_evidence(now, None);
         Ok(outcomes)
     }
 
-    /// Before an Issue or Resume that `actor` may apply: attaches the
-    /// controls the permit's current decision requires (as the book's gate
-    /// would), so their evidence is synced before the gate reads them.
-    fn attach_gate_controls(
-        &mut self,
-        actor: &ActorContext,
-        id: &PermitId,
-        name: TransitionName,
-        now: Timestamp,
-    ) {
+    /// Before an Issue or Resume the actor may apply: attaches the controls
+    /// permit `id`'s current decision requires (as the book's gate would),
+    /// so their evidence is synced before the gate reads them. Nothing for
+    /// a blocked permit or a Red decision (the gate refuses those first).
+    fn attach_gate_controls(&mut self, id: &PermitId, now: Timestamp) {
         let Some(permit) = self.permits.get(id) else {
             return;
         };
-        if matches!(permit.state, PermitState::Approved { blocked: true })
-            || !self.allowed_transitions(actor, id, now).contains(&name)
-        {
+        if matches!(permit.state, PermitState::Approved { blocked: true }) {
             return;
         }
         let d = self.engine.check(&self.site, &check_request(permit), now);
@@ -1021,20 +1031,29 @@ impl SiteRuntime {
         })
     }
 
-    /// Writes the gas-test evidence of every permit still taking it into
-    /// its evidence-linked controls: when every leaf space of its work has a
-    /// valid pass, the control is confirmed as by the earliest-expiring of
-    /// them (its tester and time); otherwise a confirmation by a test is
-    /// cleared. A signature made under packs without the evidence link is
-    /// kept (the tick suspends work when it expires). An Active or
-    /// ActiveOverridden permit with an evidence-linked control and no
-    /// covering pass at `now` is suspended by the system, whatever the
-    /// control's previous state: "gas test no longer valid: {spaces}".
-    fn sync_evidence(&mut self, now: Timestamp) {
+    /// Writes the gas-test evidence of every permit still taking it (only
+    /// permit `only`, when given) into its evidence-linked controls: when
+    /// every leaf space of its work has a valid pass, the control is
+    /// confirmed as by the earliest-expiring of them (its tester and time);
+    /// otherwise a confirmation by a test is cleared. A signature made
+    /// under packs without the evidence link is kept, and stands until it
+    /// expires. An Active or ActiveOverridden permit with an
+    /// evidence-linked control that neither a covering pass at `now` nor a
+    /// still-valid signature confirms is suspended by the system, whatever
+    /// the control's previous state: "gas test no longer valid: {spaces}".
+    fn sync_evidence(&mut self, now: Timestamp, only: Option<&PermitId>) {
         let packs = self.site.packs();
-        let mut changes = Vec::new();
+        // (permit, kind, the evidence to write or None to keep the
+        // signature, the uncovered spaces when running work is suspended)
+        type Change = (
+            PermitId,
+            ControlKindId,
+            Option<Option<(ActorId, Timestamp, Timestamp)>>,
+            Option<Vec<SpaceId>>,
+        );
+        let mut changes: Vec<Change> = Vec::new();
         for p in self.permits.permits() {
-            if !takes_evidence(&p.state) {
+            if !takes_evidence(&p.state) || only.is_some_and(|id| *id != p.id) {
                 continue;
             }
             let kinds: BTreeSet<&ControlKindId> = p
@@ -1059,6 +1078,13 @@ impl SiteRuntime {
             } else {
                 None
             };
+            // Whatever the control's previous state (confirmed, expired,
+            // never confirmed): running work without a covering pass or a
+            // valid signature is suspended.
+            let running = matches!(
+                p.state,
+                PermitState::Active | PermitState::ActiveOverridden { .. }
+            );
             for kind in kinds {
                 let attached: Vec<&AttachedControl> = p
                     .controls
@@ -1068,28 +1094,24 @@ impl SiteRuntime {
                 let signed = attached
                     .iter()
                     .any(|c| c.confirmed_by.is_some() && !self.confirmed_by_test(c));
+                let lost = || running.then(|| evidence.missing.clone());
                 if pass.is_none() && signed {
+                    if !attached.iter().all(|c| c.is_confirmed_at(now))
+                        && let Some(missing) = lost()
+                    {
+                        changes.push((p.id.clone(), kind.clone(), None, Some(missing)));
+                    }
                     continue;
                 }
-                // Whatever the control's previous state (confirmed, expired,
-                // never confirmed): running work without a covering pass is
-                // suspended.
-                let running = matches!(
-                    p.state,
-                    PermitState::Active | PermitState::ActiveOverridden { .. }
-                );
-                let lost = running && pass.is_none();
-                changes.push((
-                    p.id.clone(),
-                    kind.clone(),
-                    pass.clone(),
-                    lost.then(|| evidence.missing.clone()),
-                ));
+                let lost = if pass.is_none() { lost() } else { None };
+                changes.push((p.id.clone(), kind.clone(), Some(pass.clone()), lost));
             }
         }
         for (id, kind, pass, lost) in changes {
-            // The permit and its controls were just read.
-            let _ = self.permits.set_evidence(&id, &kind, pass);
+            if let Some(pass) = pass {
+                // The permit and its controls were just read.
+                let _ = self.permits.set_evidence(&id, &kind, pass);
+            }
             if let Some(missing) = lost {
                 let spaces = if missing.is_empty() {
                     "the work is in no space that can be tested".to_string()
@@ -1109,11 +1131,11 @@ impl SiteRuntime {
 
 #[cfg(all(feature = "test-engine-variant", not(debug_assertions)))]
 compile_error!(
-    "the `test-engine-variant` feature (test-only engine variant 0.4.1-test) must never be in a release build"
+    "the `test-engine-variant` feature (test-only engine variant 0.5.1-test) must never be in a release build"
 );
 
 /// **Test-only** (feature `test-engine-variant`, enabled through
-/// `permo-events/test-engine-variant`): the extra rule of engine `0.4.1-test`. It
+/// `permo-events/test-engine-variant`): the extra rule of engine `0.5.1-test`. It
 /// refuses (Red) every check of work type
 /// `facility-maintenance/gas-line-work`, which engine 0.3.0 allows when
 /// nothing conflicts, so a permit 0.3.0 made Active is suspended by the
@@ -1167,7 +1189,7 @@ pub mod test_variant {
                         constraint: CONSTRAINT_ID.into(),
                     },
                     source: CONSTRAINT_ID.into(),
-                    message: "engine 0.4.1-test refuses gas-line work".into(),
+                    message: "engine 0.5.1-test refuses gas-line work".into(),
                     related: vec![],
                 }],
             })

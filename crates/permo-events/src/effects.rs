@@ -8,8 +8,9 @@
 //! every activity added or replaced (the activity and its reach bounds),
 //! every activity removed, the role grants and revocations, the areas closed
 //! and reopened, every system and isolation certificate defined or changed
-//! (engine 0.4.0 on; whole values), the active packs and the signer's
-//! resolved role.
+//! (engine 0.4.0 on; whole values), every gas test and gas report recorded
+//! and every leaf space whose atmosphere state changed (engine 0.5.0 on;
+//! whole values), the active packs and the signer's resolved role.
 //!
 //! **Rebuilt, not recorded:** an activity's hazard effect volumes, its reach
 //! bounds and the site's spatial index are derived deterministically from
@@ -39,24 +40,36 @@
 //! state) or, for a permit reaching Closed, Cancelled or Rejected, by
 //! leaving exactly the certificates its event lists; the isolation-authority
 //! changes come with that role (or site admin); a permit joined to a
-//! certificate reported lost may be suspended by the system.
+//! certificate reported lost may be suspended by the system; a gas test or
+//! report is recorded only by a successful gas command, with the next id,
+//! the command's inputs, actor and time, in a known space, a test judged
+//! under the active gas pack with the outcome, tags and expiry its readings
+//! give, and exactly the atmospheres the state rule changes; an
+//! ActiveOverridden permit may be suspended by the system when a re-check
+//! reports unsafe air or its gas-test evidence is lost; after every event
+//! the gas book is well formed and agrees with the site's atmosphere
+//! activities, no ActiveOverridden permit's decision carries
+//! `AtmosphereUnsafe`, and after an evidence-syncing event no running
+//! permit lacks valid gas-test evidence.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use permo_core::{
-    ActivityId, ActorId, CertificateId, Control, ControlKindId, Decision, HazardTag, ModuleId,
-    Need, PackRef, PermitId, PointId, Reason, ReasonCode, RoleId, SpaceId, SystemId, SystemNeed,
-    TimeWindow, Timestamp, Verdict, WorkTypeId,
+    ActivityId, ActorId, CertificateId, Control, ControlKindId, Decision, GasId, GasReportId,
+    GasTestId, HazardTag, ModuleId, Need, PackRef, PermitId, PointId, Reading, Reason, ReasonCode,
+    RoleId, SpaceId, SystemId, SystemNeed, TimeWindow, Timestamp, Verdict, WorkTypeId,
 };
 use permo_engine::{Activity, IndexedActivity};
+use permo_mod_gas_tests::{Atmosphere, GasBook, GasReport, GasTest, Outcome, leaf_spaces};
 use permo_mod_isolations::{
     Certificate, CertificateState, IsolationBook, IsolationPoint, PointLock, System,
 };
 use permo_mod_permits::{
     AttachedControl, Override, OverrideOrigin, PendingHandover, Permit, PermitState, Signature,
-    Transition, transition_allowed,
+    Transition, transition_allowed, unconfirmed_evidence,
 };
-use permo_pack::{IsolationRule, Pack, TransitionName};
+use permo_pack::{GasTestRule, IsolationRule, Pack, TransitionName};
+use permo_runtime::GAS_TESTER;
 use permo_spatial::{Aabb, Shape};
 use serde::{Deserialize, Serialize};
 
@@ -104,6 +117,16 @@ pub struct Effects {
     /// its whole value (engine 0.4.0 on).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub certificates: Vec<CertificateRecord>,
+    /// The gas tests the event recorded, whole (engine 0.5.0 on).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gas_tests: Vec<GasTestRecord>,
+    /// The gas reports the event recorded, whole (engine 0.5.0 on).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gas_reports: Vec<GasReportRecord>,
+    /// Every leaf space whose atmosphere state the event changed, in space
+    /// id order, with its new state (engine 0.5.0 on).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub atmospheres: Vec<AtmosphereRecord>,
     /// The active pack pins after the event.
     pub packs: Vec<PackPin>,
     /// The role the acting actor was authorised by, when the command
@@ -162,6 +185,11 @@ pub struct PermitOrigin {
     /// type (ruling R15; engine 0.4.0 on, omitted when false).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub isolation_required: bool,
+    /// Whether the creating pack version required a gas test for the
+    /// permit type (gas tests design §5.3; engine 0.5.0 on, omitted when
+    /// false).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gas_test_required: bool,
 }
 
 /// A system after the event (isolations design §5.1).
@@ -228,6 +256,101 @@ pub struct IsolationsRecord {
 impl IsolationsRecord {
     pub fn is_empty(&self) -> bool {
         self.systems.is_empty() && self.certificates.is_empty()
+    }
+}
+
+/// A gas test's outcome (gas tests design §5.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "name", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GasOutcomeRecord {
+    Pass,
+    /// Gases outside a limit, in pack order.
+    Fail {
+        failed: Vec<String>,
+    },
+    /// Gases with no reading, in pack order.
+    Incomplete {
+        missing: Vec<String>,
+    },
+}
+
+/// A recorded gas test, whole.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GasTestRecord {
+    pub id: String,
+    pub space: String,
+    pub readings: BTreeMap<String, Reading>,
+    pub instrument: String,
+    pub tested_by: String,
+    pub tested_at: Timestamp,
+    /// The pack whose limits judged the readings.
+    pub pack: PinRef,
+    pub outcome: GasOutcomeRecord,
+    /// Tags of the failed limits, in tag order.
+    pub raised: Vec<String>,
+    /// Until when a pass is evidence; `None` unless the outcome is Pass.
+    pub valid_until: Option<Timestamp>,
+}
+
+/// A recorded gas report, whole.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GasReportRecord {
+    pub id: String,
+    pub space: String,
+    pub gases: Vec<String>,
+    pub note: String,
+    pub reported_by: String,
+    pub reported_at: Timestamp,
+    /// The leaf spaces it marks Unsafe, in id order.
+    pub leaves: Vec<String>,
+    /// Every tag either limit of a reported gas raises, in tag order.
+    pub raised: Vec<String>,
+}
+
+/// A leaf space's atmosphere state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "name", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AtmosphereStateRecord {
+    NeverTested,
+    Clear {
+        test: String,
+        until: Timestamp,
+    },
+    Unsafe {
+        tags: Vec<String>,
+        since: Timestamp,
+        sources: Vec<String>,
+        label: String,
+    },
+}
+
+/// A leaf space and its atmosphere state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AtmosphereRecord {
+    pub space: String,
+    pub state: AtmosphereStateRecord,
+}
+
+/// Every gas test and report (in log order) and every leaf space with an
+/// atmosphere state (in space id order): a checkpoint's gas book; omitted
+/// from a checkpoint when all are empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GasRecord {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tests: Vec<GasTestRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reports: Vec<GasReportRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub atmospheres: Vec<AtmosphereRecord>,
+}
+
+impl GasRecord {
+    pub fn is_empty(&self) -> bool {
+        self.tests.is_empty() && self.reports.is_empty() && self.atmospheres.is_empty()
     }
 }
 
@@ -350,6 +473,10 @@ pub struct Snapshot {
     /// when there are none).
     #[serde(default, skip_serializing_if = "IsolationsRecord::is_empty")]
     pub isolations: IsolationsRecord,
+    /// Every gas test, gas report and atmosphere state (engine 0.5.0 on;
+    /// omitted when there are none).
+    #[serde(default, skip_serializing_if = "GasRecord::is_empty")]
+    pub gas: GasRecord,
 }
 
 // ---- conversions ----
@@ -559,6 +686,197 @@ impl CertificateRecord {
     }
 }
 
+fn tag_names(tags: &BTreeSet<HazardTag>) -> Vec<String> {
+    tags.iter().map(|t| t.as_str().to_string()).collect()
+}
+
+fn tag_set(names: &[String]) -> Result<BTreeSet<HazardTag>, String> {
+    let tags: BTreeSet<HazardTag> = names.iter().map(HazardTag::new).collect();
+    if tags.len() == names.len() && ordered(names.iter().map(String::as_str)) {
+        Ok(tags)
+    } else {
+        Err("hazard tags repeat or are out of order".into())
+    }
+}
+
+fn gas_names(gases: &[GasId]) -> Vec<String> {
+    gases.iter().map(|g| g.as_str().to_string()).collect()
+}
+
+impl From<&GasTest> for GasTestRecord {
+    fn from(t: &GasTest) -> GasTestRecord {
+        GasTestRecord {
+            id: t.id.as_str().to_string(),
+            space: t.space.as_str().to_string(),
+            readings: t
+                .readings
+                .iter()
+                .map(|(g, r)| (g.as_str().to_string(), *r))
+                .collect(),
+            instrument: t.instrument.clone(),
+            tested_by: t.tested_by.as_str().to_string(),
+            tested_at: t.tested_at,
+            pack: PinRef::from(&t.pack),
+            outcome: match &t.outcome {
+                Outcome::Pass => GasOutcomeRecord::Pass,
+                Outcome::Fail { failed } => GasOutcomeRecord::Fail {
+                    failed: gas_names(failed),
+                },
+                Outcome::Incomplete { missing } => GasOutcomeRecord::Incomplete {
+                    missing: gas_names(missing),
+                },
+            },
+            raised: tag_names(&t.raised),
+            valid_until: t.valid_until,
+        }
+    }
+}
+
+impl GasTestRecord {
+    fn to_test(&self) -> Result<GasTest, String> {
+        let gases = |names: &[String]| names.iter().map(GasId::new).collect::<Vec<_>>();
+        Ok(GasTest {
+            id: GasTestId::new(self.id.clone()),
+            space: SpaceId::new(self.space.clone()),
+            readings: self
+                .readings
+                .iter()
+                .map(|(g, r)| (GasId::new(g.clone()), *r))
+                .collect(),
+            instrument: self.instrument.clone(),
+            tested_by: ActorId::new(self.tested_by.clone()),
+            tested_at: self.tested_at,
+            pack: pin_ref(&self.pack)?,
+            outcome: match &self.outcome {
+                GasOutcomeRecord::Pass => Outcome::Pass,
+                GasOutcomeRecord::Fail { failed } => Outcome::Fail {
+                    failed: gases(failed),
+                },
+                GasOutcomeRecord::Incomplete { missing } => Outcome::Incomplete {
+                    missing: gases(missing),
+                },
+            },
+            raised: tag_set(&self.raised).map_err(|e| format!("gas test {}: {e}", self.id))?,
+            valid_until: self.valid_until,
+        })
+    }
+}
+
+impl From<&GasReport> for GasReportRecord {
+    fn from(r: &GasReport) -> GasReportRecord {
+        GasReportRecord {
+            id: r.id.as_str().to_string(),
+            space: r.space.as_str().to_string(),
+            gases: gas_names(&r.gases),
+            note: r.note.clone(),
+            reported_by: r.reported_by.as_str().to_string(),
+            reported_at: r.reported_at,
+            leaves: r.leaves.iter().map(|l| l.as_str().to_string()).collect(),
+            raised: tag_names(&r.raised),
+        }
+    }
+}
+
+impl GasReportRecord {
+    fn to_report(&self) -> Result<GasReport, String> {
+        Ok(GasReport {
+            id: GasReportId::new(self.id.clone()),
+            space: SpaceId::new(self.space.clone()),
+            gases: self.gases.iter().map(GasId::new).collect(),
+            note: self.note.clone(),
+            reported_by: ActorId::new(self.reported_by.clone()),
+            reported_at: self.reported_at,
+            leaves: self.leaves.iter().map(SpaceId::new).collect(),
+            raised: tag_set(&self.raised).map_err(|e| format!("gas report {}: {e}", self.id))?,
+        })
+    }
+}
+
+impl AtmosphereRecord {
+    fn of(space: &SpaceId, a: &Atmosphere) -> AtmosphereRecord {
+        AtmosphereRecord {
+            space: space.as_str().to_string(),
+            state: match a {
+                Atmosphere::NeverTested => AtmosphereStateRecord::NeverTested,
+                Atmosphere::Clear { test, until } => AtmosphereStateRecord::Clear {
+                    test: test.as_str().to_string(),
+                    until: *until,
+                },
+                Atmosphere::Unsafe {
+                    tags,
+                    since,
+                    sources,
+                    label,
+                } => AtmosphereStateRecord::Unsafe {
+                    tags: tag_names(tags),
+                    since: *since,
+                    sources: sources.clone(),
+                    label: label.clone(),
+                },
+            },
+        }
+    }
+
+    fn to_atmosphere(&self) -> Result<(SpaceId, Atmosphere), String> {
+        let state = match &self.state {
+            AtmosphereStateRecord::NeverTested => Atmosphere::NeverTested,
+            AtmosphereStateRecord::Clear { test, until } => Atmosphere::Clear {
+                test: GasTestId::new(test.clone()),
+                until: *until,
+            },
+            AtmosphereStateRecord::Unsafe {
+                tags,
+                since,
+                sources,
+                label,
+            } => Atmosphere::Unsafe {
+                tags: tag_set(tags).map_err(|e| format!("atmosphere of {}: {e}", self.space))?,
+                since: *since,
+                sources: sources.clone(),
+                label: label.clone(),
+            },
+        };
+        Ok((SpaceId::new(self.space.clone()), state))
+    }
+}
+
+impl GasRecord {
+    /// The record of a whole gas book.
+    fn of(book: &GasBook) -> GasRecord {
+        GasRecord {
+            tests: book.tests().iter().map(GasTestRecord::from).collect(),
+            reports: book.reports().iter().map(GasReportRecord::from).collect(),
+            atmospheres: book
+                .atmospheres()
+                .iter()
+                .map(|(space, a)| AtmosphereRecord::of(space, a))
+                .collect(),
+        }
+    }
+
+    /// The gas book it describes, restored as recorded (atmospheres are
+    /// never re-derived from the tests and reports).
+    fn to_book(&self) -> Result<GasBook, String> {
+        if !ordered(self.atmospheres.iter().map(|a| a.space.as_str())) {
+            return Err("atmospheres list a space twice or out of order".into());
+        }
+        Ok(GasBook::from_parts(
+            self.tests
+                .iter()
+                .map(GasTestRecord::to_test)
+                .collect::<Result<_, _>>()?,
+            self.reports
+                .iter()
+                .map(GasReportRecord::to_report)
+                .collect::<Result<_, _>>()?,
+            self.atmospheres
+                .iter()
+                .map(AtmosphereRecord::to_atmosphere)
+                .collect::<Result<_, _>>()?,
+        ))
+    }
+}
+
 fn pin_ref(p: &PinRef) -> Result<PackRef, String> {
     let version = semver::Version::parse(&p.version)
         .map_err(|e| format!("pack {}@{}: {e}", p.id, p.version))?;
@@ -674,6 +992,7 @@ impl PermitRecord {
                 window: WindowDto::from(&p.window),
                 systems: p.systems.clone(),
                 isolation_required: p.isolation_required,
+                gas_test_required: p.gas_test_required,
             }),
             state: PermitStateRecord::from(&p.state),
             approved: p.approved,
@@ -702,7 +1021,7 @@ impl PermitRecord {
     /// The permit this record describes; fixed fields come from `prior`, or
     /// from `created` for a new permit.
     fn to_permit(&self, prior: Option<&Permit>) -> Result<Permit, String> {
-        let (permit_type, work_type, volume, window, pack, systems, isolation_required) =
+        let (permit_type, work_type, volume, window, pack, systems, required) =
             match (prior, &self.created) {
                 (None, Some(o)) => (
                     o.permit_type.clone(),
@@ -712,7 +1031,7 @@ impl PermitRecord {
                         .map_err(|e| format!("permit {}: {e}", self.id))?,
                     pin_ref(&o.pack)?,
                     o.systems.clone(),
-                    o.isolation_required,
+                    (o.isolation_required, o.gas_test_required),
                 ),
                 (Some(p), None) => (
                     p.permit_type.clone(),
@@ -721,11 +1040,12 @@ impl PermitRecord {
                     p.window,
                     p.pack.clone(),
                     p.systems.clone(),
-                    p.isolation_required,
+                    (p.isolation_required, p.gas_test_required),
                 ),
                 (None, None) => return Err(format!("permit {} does not exist", self.id)),
                 (Some(_), Some(_)) => return Err(format!("permit {} already exists", self.id)),
             };
+        let (isolation_required, gas_test_required) = required;
         Ok(Permit {
             id: PermitId::new(self.id.clone()),
             permit_type,
@@ -756,9 +1076,7 @@ impl PermitRecord {
             last_decision: self.decision.as_ref().map(decision_of).transpose()?,
             systems,
             isolation_required,
-            // Not recorded before engine 0.5.0 (gas tests Task 4): kept from
-            // the prior permit, false for a new one.
-            gas_test_required: prior.is_some_and(|p| p.gas_test_required),
+            gas_test_required,
         })
     }
 }
@@ -814,6 +1132,7 @@ pub(crate) struct Before {
     activities: BTreeMap<ActivityId, IndexedActivity>,
     roles: RoleBook,
     isolations: IsolationBook,
+    gas: GasBook,
 }
 
 impl Before {
@@ -833,6 +1152,7 @@ impl Before {
                 .collect(),
             roles: state.roles.clone(),
             isolations: state.runtime.isolations.clone(),
+            gas: state.runtime.gas.clone(),
         }
     }
 }
@@ -857,7 +1177,9 @@ fn outcome_of(body: &EventBody) -> Option<&OutcomeDto> {
         | EventBody::IsolationJoined { outcome, .. }
         | EventBody::IsolationLeft { outcome, .. }
         | EventBody::IsolationRemoved { outcome, .. }
-        | EventBody::IsolationLost { outcome, .. } => Some(outcome),
+        | EventBody::IsolationLost { outcome, .. }
+        | EventBody::GasTestRecorded { outcome, .. }
+        | EventBody::GasReported { outcome, .. } => Some(outcome),
         EventBody::SiteCreated { .. }
         | EventBody::CheckRecorded { .. }
         | EventBody::EngineUpgraded { .. } => None,
@@ -889,14 +1211,18 @@ fn rechecks_of(body: &EventBody) -> &[RecheckDto] {
         | EventBody::IsolationJoined { rechecks, .. }
         | EventBody::IsolationLeft { rechecks, .. }
         | EventBody::IsolationRemoved { rechecks, .. }
-        | EventBody::IsolationLost { rechecks, .. } => rechecks,
+        | EventBody::IsolationLost { rechecks, .. }
+        | EventBody::GasTestRecorded { rechecks, .. }
+        | EventBody::GasReported { rechecks, .. } => rechecks,
         _ => &[],
     }
 }
 
 /// Events that re-check (and may so change permits other than their own):
 /// the isolation events that can change which systems are held (a first
-/// lock, a removal, a loss) re-check every gated activity.
+/// lock, a removal, a loss) re-check every gated activity, and the gas
+/// events re-check it when an atmosphere changes and sync every permit's
+/// gas-test evidence.
 fn rechecking(body: &EventBody) -> bool {
     matches!(
         body,
@@ -909,7 +1235,28 @@ fn rechecking(body: &EventBody) -> bool {
             | EventBody::PointLocked { .. }
             | EventBody::IsolationRemoved { .. }
             | EventBody::IsolationLost { .. }
+            | EventBody::GasTestRecorded { .. }
+            | EventBody::GasReported { .. }
     )
+}
+
+/// Events after which the runtime has synced every permit's gas-test
+/// evidence at the command time (successful activations, area changes,
+/// transitions, overrides, ticks and gas commands), so the gas invariants
+/// hold at that time (see [`check_gas_invariants`]).
+fn syncs_evidence(body: &EventBody) -> bool {
+    succeeded(body)
+        && matches!(
+            body,
+            EventBody::PacksActivated { .. }
+                | EventBody::AreaClosed { .. }
+                | EventBody::AreaReopened { .. }
+                | EventBody::PermitTransitioned { .. }
+                | EventBody::PermitOverridden { .. }
+                | EventBody::Ticked { .. }
+                | EventBody::GasTestRecorded { .. }
+                | EventBody::GasReported { .. }
+        )
 }
 
 /// The role an isolation-authority command (define, retire, plan, lock,
@@ -967,6 +1314,13 @@ fn signer_role(before: &Before, after: &SiteState, body: &EventBody) -> Option<S
         | EventBody::PointLocked { by, .. }
         | EventBody::IsolationVerified { by, .. }
         | EventBody::IsolationRemoved { by, .. } => Some(isolation_signer(&before.roles, by)),
+        EventBody::GasTestRecorded { by, .. } => {
+            if before.roles.has(&ActorId::new(by.clone()), SITE_ADMIN) {
+                Some(SITE_ADMIN.to_string())
+            } else {
+                Some(GAS_TESTER.to_string())
+            }
+        }
         // The holder leaves without a role; anyone else needs one.
         EventBody::IsolationLeft { by, permit, .. } => {
             let holder = before
@@ -1041,6 +1395,25 @@ pub(crate) fn compute(before: &Before, after: &SiteState, body: &EventBody) -> E
         .filter(|c| before.isolations.certificate(&c.id) != Some(*c))
         .map(CertificateRecord::from)
         .collect();
+    let gas = &after.runtime.gas;
+    let gas_tests = gas
+        .tests()
+        .iter()
+        .skip(before.gas.tests().len())
+        .map(GasTestRecord::from)
+        .collect();
+    let gas_reports = gas
+        .reports()
+        .iter()
+        .skip(before.gas.reports().len())
+        .map(GasReportRecord::from)
+        .collect();
+    let atmospheres = gas
+        .atmospheres()
+        .iter()
+        .filter(|(space, a)| before.gas.atmospheres().get(*space) != Some(*a))
+        .map(|(space, a)| AtmosphereRecord::of(space, a))
+        .collect();
     Effects {
         permits,
         activities_added,
@@ -1051,6 +1424,9 @@ pub(crate) fn compute(before: &Before, after: &SiteState, body: &EventBody) -> E
         areas_reopened,
         systems,
         certificates,
+        gas_tests,
+        gas_reports,
+        atmospheres,
         packs: after.packs.clone(),
         signer_role: signer_role(before, after, body),
     }
@@ -1102,6 +1478,7 @@ pub(crate) fn snapshot(state: &SiteState) -> Snapshot {
                 .map(CertificateRecord::from)
                 .collect(),
         },
+        gas: GasRecord::of(&state.runtime.gas),
     }
 }
 
@@ -1161,7 +1538,120 @@ pub(crate) fn check_state(state: &SiteState) -> Result<(), String> {
         return Err("no site admin remains".into());
     }
     check_isolations(state)?;
+    check_gas(state)?;
+    // A checkpoint is taken right after the upgrade's re-check synced every
+    // permit's evidence.
+    check_gas_invariants(state, state.last_now, true)?;
     check_permit_activities(state)
+}
+
+/// The gas book is well formed (gas tests design §5.2): tests and reports
+/// numbered `GT-1…` and `GR-1…` in log order, tests of leaf spaces and
+/// reports of known spaces; every atmosphere state is a leaf's, a Clear
+/// one names a pass of that space valid until the same time, an Unsafe one
+/// names only recorded tests and reports; and the site's atmosphere
+/// activities are exactly the book's.
+fn check_gas(state: &SiteState) -> Result<(), String> {
+    let book = &state.runtime.gas;
+    let model = &state.runtime.model;
+    let leaves = leaf_spaces(model);
+    for (i, t) in book.tests().iter().enumerate() {
+        if t.id.as_str() != format!("GT-{}", i + 1) {
+            return Err(format!("gas test {} is out of sequence", t.id));
+        }
+        if !leaves.contains(&t.space) {
+            return Err(format!("gas test {}: unknown space {}", t.id, t.space));
+        }
+    }
+    for (i, r) in book.reports().iter().enumerate() {
+        if r.id.as_str() != format!("GR-{}", i + 1) {
+            return Err(format!("gas report {} is out of sequence", r.id));
+        }
+        if !model.spaces.contains_key(&r.space) {
+            return Err(format!("gas report {}: unknown space {}", r.id, r.space));
+        }
+    }
+    let recorded = |id: &str| {
+        book.tests().iter().any(|t| t.id.as_str() == id)
+            || book.reports().iter().any(|r| r.id.as_str() == id)
+    };
+    for (space, a) in book.atmospheres() {
+        if !leaves.contains(space) {
+            return Err(format!("atmosphere of unknown space {space}"));
+        }
+        let fine = match a {
+            Atmosphere::NeverTested => true,
+            Atmosphere::Clear { test, until } => book.tests().iter().any(|t| {
+                &t.id == test
+                    && &t.space == space
+                    && t.outcome == Outcome::Pass
+                    && t.valid_until == Some(*until)
+            }),
+            Atmosphere::Unsafe { tags, sources, .. } => {
+                !tags.is_empty() && !sources.is_empty() && sources.iter().all(|s| recorded(s))
+            }
+        };
+        if !fine {
+            return Err(format!(
+                "the atmosphere of {space} names no matching test or report"
+            ));
+        }
+    }
+    let on_site: Vec<&Activity> = state
+        .runtime
+        .site
+        .activities()
+        .map(|ia| &ia.activity)
+        .filter(|a| a.source.as_str() == permo_mod_gas_tests::MODULE_ID)
+        .collect();
+    if !on_site.into_iter().eq(book.activities(model).iter()) {
+        return Err("the site's atmosphere activities differ from the gas book's".into());
+    }
+    Ok(())
+}
+
+/// The gas invariants of running work (gas tests design §5.3): no
+/// ActiveOverridden permit whose decision carries `AtmosphereUnsafe` (an
+/// override never covers unsafe air); and, when `synced` (the runtime has
+/// just synced every permit's evidence at `now`), no Active or
+/// ActiveOverridden permit with an evidence-linked control that is not
+/// confirmed and valid at `now`. Between syncs, time alone may expire a
+/// control: the next tick or syncing command suspends that work.
+fn check_gas_invariants(
+    state: &SiteState,
+    now: Option<Timestamp>,
+    synced: bool,
+) -> Result<(), String> {
+    let packs = state.runtime.site.packs();
+    for p in state.runtime.permits.permits() {
+        let id = &p.id;
+        if let PermitState::ActiveOverridden { .. } = p.state {
+            let unsafe_air = p.last_decision.as_ref().is_some_and(|d| {
+                d.reasons
+                    .iter()
+                    .any(|r| matches!(r.code, ReasonCode::AtmosphereUnsafe { .. }))
+            });
+            if unsafe_air {
+                return Err(format!(
+                    "permit {id} is active_overridden in unsafe air (atmosphere-unsafe)"
+                ));
+            }
+        }
+        let running = matches!(
+            p.state,
+            PermitState::Active | PermitState::ActiveOverridden { .. }
+        );
+        if let (true, true, Some(now)) = (synced, running, now) {
+            let missing = unconfirmed_evidence(packs, p, now);
+            if !missing.is_empty() {
+                return Err(format!(
+                    "permit {id} is {} without valid gas-test evidence",
+                    state_name(&p.state)
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The isolation book is well formed: every certificate names defined
@@ -1312,8 +1802,9 @@ pub(crate) fn fill_checkpoint(
         signing.extend(signing_of(&pack));
         history.push(pack);
     }
-    // A permit's `isolation_required` is its creating pack's rule (ruling
-    // R15), checked against that pack where the history has it.
+    // A permit's `isolation_required` and `gas_test_required` are its
+    // creating pack's rules (ruling R15, gas tests design §5.3), checked
+    // against that pack where the history has it.
     for record in &cp.permits {
         let Some(o) = &record.created else { continue };
         let Some((pack_id, local)) = o.permit_type.split_once('/') else {
@@ -1330,6 +1821,12 @@ pub(crate) fn fill_checkpoint(
         if o.isolation_required != (pt.isolation == IsolationRule::Required) {
             return Err(fail(format!(
                 "permit {}: isolation_required differs from its pack's rule",
+                record.id
+            )));
+        }
+        if o.gas_test_required != (pt.gas_test == GasTestRule::Required) {
+            return Err(fail(format!(
+                "permit {}: gas_test_required differs from its pack's rule",
                 record.id
             )));
         }
@@ -1376,6 +1873,7 @@ fn fill_state(state: &mut SiteState, cp: &Snapshot) -> Result<(), String> {
     }
     let held = state.runtime.isolations.held();
     state.runtime.site.set_held_systems(held);
+    state.runtime.gas = cp.gas.to_book()?;
     for record in &cp.activities {
         let activity = record.to_activity()?;
         let id = activity.id.clone();
@@ -1499,11 +1997,30 @@ fn rechecked_locked_out(body: &EventBody, id: &str) -> bool {
     })
 }
 
+/// Whether the event's re-check of permit `id`'s activity reports unsafe
+/// air (an `atmosphere-unsafe:` reason).
+fn rechecked_unsafe_air(body: &EventBody, id: &str) -> bool {
+    let activity = permo_mod_permits::permit_activity_id(&PermitId::new(id));
+    rechecks_of(body).iter().any(|r| {
+        r.activity == activity.as_str()
+            && r.decision
+                .reasons
+                .iter()
+                .any(|x| x.code.starts_with("atmosphere-unsafe:"))
+    })
+}
+
 /// Checks a recorded permit change against the lifecycle. `lost_joined`:
 /// the event reports lost an isolation certificate this permit is joined
 /// to, which suspends it by the system from Active or ActiveOverridden.
 /// `required`: whether the active packs require isolation for the type of
 /// a permit this event creates (its recorded `isolation_required`).
+/// `gas_required`: whether they require a gas test for it (its recorded
+/// `gas_test_required`). `gas_lost`: the permit has, after the event, an
+/// evidence-linked control not confirmed and valid at the event's time,
+/// which the event's evidence sync suspends it by the system for from
+/// Active or ActiveOverridden.
+#[allow(clippy::too_many_arguments)]
 fn check_permit(
     prior: Option<&Permit>,
     after: &Permit,
@@ -1511,6 +2028,8 @@ fn check_permit(
     signer: Option<&str>,
     lost_joined: bool,
     required: bool,
+    gas_required: bool,
+    gas_lost: bool,
 ) -> Result<(), String> {
     let id = after.id.as_str();
     let Some(prior) = prior else {
@@ -1535,6 +2054,7 @@ fn check_permit(
             && WindowDto::from(&after.window) == *window
             && after.systems == *systems
             && after.isolation_required == required
+            && after.gas_test_required == gas_required
             && after.signatures.is_empty()
             && after.overrides.is_empty();
         return if origin_ok {
@@ -1593,7 +2113,18 @@ fn check_permit(
     let locked_out = rechecking(body)
         && (mid, to) == ("active_overridden", "suspended_system")
         && rechecked_locked_out(body, id);
-    if mid != to && !lost && !locked_out && !(rechecking(body) && system_change(mid, to, tick)) {
+    // Nor does it cover unsafe air or missing gas evidence (gas tests
+    // design §5.3): a re-check reporting unsafe air, or the evidence sync
+    // finding no valid gas test, suspends it by the system.
+    let unsafe_air = rechecking(body)
+        && (mid, to) == ("active_overridden", "suspended_system")
+        && (rechecked_unsafe_air(body, id) || gas_lost);
+    if mid != to
+        && !lost
+        && !locked_out
+        && !unsafe_air
+        && !(rechecking(body) && system_change(mid, to, tick))
+    {
         return Err(format!(
             "permit {id}: {mid} -> {to} is not a lifecycle change"
         ));
@@ -2029,6 +2560,182 @@ fn apply_isolations(
     Ok(())
 }
 
+/// Applies the recorded gas test, gas report and atmosphere changes of
+/// `body`, checking them against the command (gas tests design §5.2): only
+/// a successful gas command records any, exactly one test or report with
+/// the next id (`GT-<n>` or `GR-<n>`, as the event names it), in a known
+/// space (a leaf for a test), carrying the command's inputs, actor and
+/// time; a test by the gas-tester role (or site admin), judged under the
+/// active gas pack, its outcome, raised tags and expiry those the recorded
+/// readings give under that pack; a report by an actor holding a site
+/// role. The atmospheres recorded must be exactly the leaves the state
+/// rule changes, to the states it gives.
+fn apply_gas(
+    state: &mut SiteState,
+    body: &EventBody,
+    effects: &Effects,
+    ok: bool,
+    signer: Option<&str>,
+) -> Result<(), String> {
+    let changed = !effects.gas_tests.is_empty()
+        || !effects.gas_reports.is_empty()
+        || !effects.atmospheres.is_empty();
+    let gas_event = matches!(
+        body,
+        EventBody::GasTestRecorded { .. } | EventBody::GasReported { .. }
+    );
+    if !(ok && gas_event) {
+        return if changed {
+            Err("gas tests or atmospheres changed without a gas command".into())
+        } else {
+            Ok(())
+        };
+    }
+    let rt = &state.runtime;
+    let mut probe = rt.gas.clone();
+    match body {
+        EventBody::GasTestRecorded {
+            by,
+            space,
+            readings,
+            instrument,
+            test,
+            now,
+            ..
+        } => {
+            if !matches!(signer, Some(SITE_ADMIN | GAS_TESTER)) {
+                return Err("a gas test without the gas tester role".into());
+            }
+            let ([record], []) = (effects.gas_tests.as_slice(), effects.gas_reports.as_slice())
+            else {
+                return Err("a gas test records exactly one test".into());
+            };
+            let next = format!("GT-{}", rt.gas.tests().len() + 1);
+            if record.id != next || test.as_deref() != Some(next.as_str()) {
+                return Err(format!(
+                    "gas test {} is not the next test {next}",
+                    record.id
+                ));
+            }
+            let space_id = SpaceId::new(space.clone());
+            if !leaf_spaces(&rt.model).contains(&space_id) {
+                return Err(format!("gas test of unknown space {space}"));
+            }
+            let inputs_ok = record.space == *space
+                && record.readings == *readings
+                && record.instrument == *instrument
+                && record.tested_by == *by
+                && record.tested_at == *now;
+            if !inputs_ok {
+                return Err(format!(
+                    "gas test {} is not the one the command recorded",
+                    record.id
+                ));
+            }
+            let packs = rt.site.packs();
+            let Some((pack_ref, pack)) = packs.gas_pack() else {
+                return Err("a gas test while no active pack defines gases".into());
+            };
+            let recorded = record.to_test()?;
+            if recorded.pack != *pack_ref {
+                return Err(format!(
+                    "gas test {} is judged under a pack that is not the active gas pack",
+                    record.id
+                ));
+            }
+            let readings: BTreeMap<GasId, Reading> = readings
+                .iter()
+                .map(|(g, r)| (GasId::new(g.clone()), *r))
+                .collect();
+            let judged = GasBook::evaluate(&pack.gases, &readings)
+                .map_err(|e| format!("gas test {}: {e}", record.id))?;
+            if (recorded.outcome.clone(), recorded.raised.clone()) != judged {
+                return Err(format!(
+                    "gas test {}: the recorded outcome contradicts its readings",
+                    record.id
+                ));
+            }
+            let by = ActorId::new(by.clone());
+            let expected = probe
+                .record_test(
+                    &rt.model,
+                    packs,
+                    &space_id,
+                    readings,
+                    instrument.clone(),
+                    &by,
+                    *now,
+                )
+                .map_err(|e| format!("gas test {}: {e}", record.id))?;
+            if *expected != recorded {
+                return Err(format!(
+                    "gas test {}: the recorded expiry contradicts the pack",
+                    record.id
+                ));
+            }
+        }
+        EventBody::GasReported {
+            by,
+            space,
+            gases,
+            note,
+            report,
+            now,
+            ..
+        } => {
+            if state.roles.roles_of(&ActorId::new(by.clone())).is_empty() {
+                return Err(format!("actor {by} holds no role at the site"));
+            }
+            let ([], [record]) = (effects.gas_tests.as_slice(), effects.gas_reports.as_slice())
+            else {
+                return Err("a gas report records exactly one report".into());
+            };
+            let next = format!("GR-{}", rt.gas.reports().len() + 1);
+            if record.id != next || report.as_deref() != Some(next.as_str()) {
+                return Err(format!(
+                    "gas report {} is not the next report {next}",
+                    record.id
+                ));
+            }
+            let space_id = SpaceId::new(space.clone());
+            if !rt.model.spaces.contains_key(&space_id) {
+                return Err(format!("gas report of unknown space {space}"));
+            }
+            let by = ActorId::new(by.clone());
+            let expected = probe
+                .report(
+                    &rt.model,
+                    rt.site.packs(),
+                    &space_id,
+                    gases.iter().map(GasId::new).collect(),
+                    note.clone(),
+                    &by,
+                    *now,
+                )
+                .map_err(|e| format!("gas report {}: {e}", record.id))?;
+            if *expected != record.to_report()? {
+                return Err(format!(
+                    "gas report {} is not the one the command recorded",
+                    record.id
+                ));
+            }
+        }
+        _ => unreachable!("not a gas event"),
+    }
+    // The atmospheres the state rule changes, to the states it gives.
+    let expected: Vec<AtmosphereRecord> = probe
+        .atmospheres()
+        .iter()
+        .filter(|(space, a)| rt.gas.atmospheres().get(*space) != Some(*a))
+        .map(|(space, a)| AtmosphereRecord::of(space, a))
+        .collect();
+    if expected != effects.atmospheres {
+        return Err("the recorded atmospheres contradict the state rule".into());
+    }
+    state.runtime.gas = probe;
+    Ok(())
+}
+
 /// Applies `effects` of `body` (event `seq`) to `state`, checking that the
 /// event is consistent with the state it applies to. Never runs the
 /// engine's decision logic, the permit lifecycle or the re-checks. On error
@@ -2213,6 +2920,8 @@ pub(crate) fn apply(
         _ => BTreeSet::new(),
     };
     apply_isolations(state, body, effects, ok, signer).map_err(fail)?;
+    apply_gas(state, body, effects, ok, signer).map_err(fail)?;
+    let now = body.now();
 
     // Permits.
     for record in &effects.permits {
@@ -2229,7 +2938,26 @@ pub(crate) fn apply(
             .packs()
             .permit_type(&permit.permit_type)
             .is_some_and(|(_, pt)| pt.isolation == IsolationRule::Required);
-        check_permit(prior.as_ref(), &permit, body, signer, lost, required).map_err(fail)?;
+        let gas_required = state
+            .runtime
+            .site
+            .packs()
+            .permit_type(&permit.permit_type)
+            .is_some_and(|(_, pt)| pt.gas_test == GasTestRule::Required);
+        let gas_lost = now.is_some_and(|now| {
+            !unconfirmed_evidence(state.runtime.site.packs(), &permit, now).is_empty()
+        });
+        check_permit(
+            prior.as_ref(),
+            &permit,
+            body,
+            signer,
+            lost,
+            required,
+            gas_required,
+            gas_lost,
+        )
+        .map_err(fail)?;
         let signed_before = prior.as_ref().map_or(0, |p| p.signatures.len());
         if let Some(sig) = permit.signatures.get(signed_before) {
             // Signed under the packs active now: their approvals decide.
@@ -2326,6 +3054,8 @@ pub(crate) fn apply(
     // Permits and their activities agree; every re-checked activity exists.
     check_permit_activities(state).map_err(fail)?;
     check_isolations(state).map_err(fail)?;
+    check_gas(state).map_err(fail)?;
+    check_gas_invariants(state, now, syncs_evidence(body)).map_err(fail)?;
     for r in rechecks_of(body) {
         if state
             .runtime

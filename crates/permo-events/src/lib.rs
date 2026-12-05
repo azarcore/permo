@@ -30,10 +30,11 @@ pub use dto::{
     SignatureDto, SystemDto, TransitionDto, WindowDto,
 };
 pub use effects::{
-    ActivityRecord, CertificateRecord, CertificateStateRecord, ControlRecord, Effects,
-    HandoverRecord, IsolationsRecord, OverrideOriginRecord, OverrideRecord, PermitOrigin,
-    PermitRecord, PermitStateRecord, PointLockRecord, RoleRecord, SignatureRecord, SigningRecord,
-    Snapshot, SystemRecord,
+    ActivityRecord, AtmosphereRecord, AtmosphereStateRecord, CertificateRecord,
+    CertificateStateRecord, ControlRecord, Effects, GasOutcomeRecord, GasRecord, GasReportRecord,
+    GasTestRecord, HandoverRecord, IsolationsRecord, OverrideOriginRecord, OverrideRecord,
+    PermitOrigin, PermitRecord, PermitStateRecord, PointLockRecord, RoleRecord, SignatureRecord,
+    SigningRecord, Snapshot, SystemRecord,
 };
 pub use encode::{EncodeError, decode, encode};
 pub use hash::{chain_hash, content_hash, text_hash, truncate_micros};
@@ -51,10 +52,13 @@ pub const SCHEMA_VERSION: i32 = 1;
 /// override, approval provenance; 0.3.0: the engine-upgrade machinery, no
 /// decision change; 0.4.0: isolations — systems, certificates, the
 /// isolation gate and live-need conflicts, new commands only, so 0.3.0
-/// segments replay exactly) and append the previous version to
-/// [`ENGINE_HISTORY`]. The fields 0.4.0 added to `Effects`, `Snapshot`,
+/// segments replay exactly; 0.5.0: gas tests — gas tests and reports,
+/// atmospheres, gas-test evidence and its gate, new commands and an
+/// evidence sync that no pre-0.5.0 pack can trigger, so 0.4.0 segments
+/// replay exactly) and append the previous version to [`ENGINE_HISTORY`].
+/// The fields 0.4.0 and 0.5.0 added to `Effects`, `Snapshot`,
 /// `PermitOrigin`, `ActivityRecord` and the permit events are omitted when
-/// empty, which they always are in a 0.3.0 segment.
+/// empty, which they always are in an older segment.
 ///
 /// The shape of `Effects` and of the `EngineUpgraded` checkpoint
 /// (`Snapshot`) is part of command semantics: a change to either must be
@@ -62,16 +66,16 @@ pub const SCHEMA_VERSION: i32 = 1;
 /// effects at all), so re-executed older segments still reproduce their
 /// bytes, or the new engine must declare the older ones `Breaking`.
 #[cfg(not(feature = "test-engine-variant"))]
-pub const ENGINE_VERSION: &str = "0.4.0";
-/// **Test-only** (feature `test-engine-variant`): the engine variant `0.4.1-test`.
+pub const ENGINE_VERSION: &str = "0.5.0";
+/// **Test-only** (feature `test-engine-variant`): the engine variant `0.5.1-test`.
 /// It declares 0.2.0 and 0.3.0 breaking and refuses all gas-line work
-/// (`permo_runtime::test_variant`), which 0.3.0 and 0.4.0 allow.
+/// (`permo_runtime::test_variant`), which 0.3.0, 0.4.0 and 0.5.0 allow.
 #[cfg(feature = "test-engine-variant")]
-pub const ENGINE_VERSION: &str = "0.4.1-test";
+pub const ENGINE_VERSION: &str = "0.5.1-test";
 
 #[cfg(all(feature = "test-engine-variant", not(debug_assertions)))]
 compile_error!(
-    "the `test-engine-variant` feature (test-only engine variant 0.4.1-test) must never be in a release build"
+    "the `test-engine-variant` feature (test-only engine variant 0.5.1-test) must never be in a release build"
 );
 
 /// The first engine that records `effects` on its events.
@@ -92,7 +96,8 @@ pub enum Replay {
 /// Every engine version this binary knows, oldest first, with how the
 /// running engine replays a segment recorded by it. Ends with
 /// [`ENGINE_VERSION`], marked [`Replay::Current`]. 0.3.0 changed no decision,
-/// so 0.2.0 logs replay exactly; 0.4.0 only added commands, so 0.3.0 logs
+/// so 0.2.0 logs replay exactly; 0.4.0 and 0.5.0 only added commands (and
+/// rules only packs of their own era trigger), so 0.3.0 and 0.4.0 logs
 /// replay exactly too.
 ///
 /// For future engine authors:
@@ -112,21 +117,23 @@ pub enum Replay {
 pub const ENGINE_HISTORY: &[(&str, Replay)] = &[
     ("0.2.0", Replay::Exact),
     ("0.3.0", Replay::Exact),
-    ("0.4.0", Replay::Current),
+    ("0.4.0", Replay::Exact),
+    ("0.5.0", Replay::Current),
 ];
 /// **Test-only** (feature `test-engine-variant`): 0.2.0 and 0.3.0 are
 /// breaking (0.3.0 segments are applied from their effects; 0.2.0 ones have
 /// none, so they are only reachable through a later checkpoint).
 /// `0.3.1-exact-test` is a made-up engine the variant replays exactly, for
-/// logs with an exact hop (recorded with `SiteState::upgrade_to`); 0.4.0 is
-/// replayed exactly as well.
+/// logs with an exact hop (recorded with `SiteState::upgrade_to`); 0.4.0 and
+/// 0.5.0 are replayed exactly as well.
 #[cfg(feature = "test-engine-variant")]
 pub const ENGINE_HISTORY: &[(&str, Replay)] = &[
     ("0.2.0", Replay::Breaking),
     ("0.3.0", Replay::Breaking),
     ("0.3.1-exact-test", Replay::Exact),
     ("0.4.0", Replay::Exact),
-    ("0.4.1-test", Replay::Current),
+    ("0.5.0", Replay::Exact),
+    ("0.5.1-test", Replay::Current),
 ];
 
 /// The oldest version that understands `engine_upgraded` events and drains
@@ -147,8 +154,8 @@ pub fn engine_order(a: &str, b: &str) -> Option<std::cmp::Ordering> {
 
 /// Whether `v` names an engine strictly newer than this build's own: after
 /// [`ENGINE_VERSION`] in [`ENGINE_HISTORY`], or not in it and a semantic
-/// version (pre-release and build suffixes allowed: `0.4.1-test` is newer
-/// than `0.4.0`) greater than [`ENGINE_VERSION`]. A made-up, unparseable,
+/// version (pre-release and build suffixes allowed: `0.5.1-test` is newer
+/// than `0.5.0`) greater than [`ENGINE_VERSION`]. A made-up, unparseable,
 /// older or equal-but-unknown version is not newer: it is corrupt or foreign
 /// and stays an error.
 pub fn engine_newer_than_running(v: &str) -> bool {

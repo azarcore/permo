@@ -1,4 +1,4 @@
-use crate::{Aabb, LevelTable, Shape, Vec3};
+use crate::{Aabb, LevelTable, Shape, UNBOUNDED_EXTENT, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// How far an activity's effect reaches beyond its work area (metres / storeys).
@@ -22,17 +22,21 @@ pub struct Reach {
 /// rounding on touching shapes can only produce a false positive.
 const ROUND_SLACK: f64 = 1e-9;
 
-/// Negative distances mean "no reach"; NaN is unknown and treated as unbounded.
+/// Negative distances mean "no reach"; NaN is unknown and treated as
+/// unbounded. Unbounded is capped at [`UNBOUNDED_EXTENT`], so adding it to a
+/// finite coordinate can never overflow to infinity.
 fn sanitize(d: f64) -> f64 {
     if d.is_nan() {
-        f64::INFINITY
+        UNBOUNDED_EXTENT
     } else {
-        d.max(0.0)
+        d.clamp(0.0, UNBOUNDED_EXTENT)
     }
 }
 
 /// The effect region of `shape` under `reach`. Always contains `shape`; may be
-/// larger (conservative). Infinite z bounds are allowed in the result.
+/// larger (conservative). Finite for a finite `shape`: "every floor below /
+/// above" and unknown reach stop at [`UNBOUNDED_EXTENT`] beyond the shape or
+/// the building, so the region stays recordable.
 #[must_use]
 pub fn inflate(shape: &Shape, reach: &Reach, levels: &LevelTable) -> Shape {
     let h = sanitize(reach.horizontal);
@@ -277,7 +281,7 @@ mod tests {
         assert_eq!(
             out,
             Shape::Box(Aabb {
-                min: v(-2.0, -2.0, f64::NEG_INFINITY),
+                min: v(-2.0, -2.0, -UNBOUNDED_EXTENT),
                 max: v(2.0, 2.0, 3.5)
             })
         );
@@ -296,7 +300,7 @@ mod tests {
             }
             other => panic!("expected union, got {other:?}"),
         }
-        // Infinite z bounds still intersect anything below.
+        // "Every floor below" still intersects anything below.
         let below = Shape::Box(Aabb {
             min: v(0.0, 0.0, -1000.0),
             max: v(1.0, 1.0, -999.0),
@@ -315,8 +319,60 @@ mod tests {
         let out = inflate(&unit_cube(), &reach, &levels());
         let bb = out.aabb();
         assert!(bb.contains_aabb(&unit_cube().aabb()));
-        assert_eq!(bb.min.x, f64::NEG_INFINITY);
+        assert_eq!(bb.min.x, -UNBOUNDED_EXTENT);
         assert_eq!(bb.max.z, 1.0);
+    }
+
+    /// Every coordinate of `shape`'s bounding box, plus a cylinder's radius.
+    fn all_finite(shape: &Shape) -> bool {
+        let bb = shape.aabb();
+        let radius_ok = match shape {
+            Shape::Cylinder { radius, .. } => radius.is_finite(),
+            Shape::Union { parts } => parts.iter().all(all_finite),
+            _ => true,
+        };
+        radius_ok
+            && [bb.min.x, bb.min.y, bb.min.z, bb.max.x, bb.max.y, bb.max.z]
+                .iter()
+                .all(|v| v.is_finite())
+    }
+
+    #[test]
+    fn inflate_of_finite_shape_is_finite() {
+        // Unknown (NaN), huge and floors-beyond-the-building reaches all
+        // give a finite, recordable effect region that contains the shape.
+        let big = Shape::Box(Aabb {
+            min: v(-f64::MAX, -f64::MAX, -f64::MAX),
+            max: v(f64::MAX, f64::MAX, f64::MAX),
+        });
+        let cylinder = Shape::Cylinder {
+            center: [0.0, 0.0],
+            radius: f64::MAX,
+            z_min: 0.0,
+            z_max: 1.0,
+        };
+        for reach in [
+            Reach {
+                horizontal: f64::NAN,
+                up: f64::NAN,
+                down: f64::NAN,
+                floors_up: 1,
+                floors_down: 1,
+            },
+            Reach {
+                horizontal: f64::MAX,
+                up: f64::MAX,
+                down: f64::MAX,
+                floors_up: u32::MAX,
+                floors_down: u32::MAX,
+            },
+        ] {
+            for shape in [unit_cube(), big.clone(), cylinder.clone()] {
+                let out = inflate(&shape, &reach, &levels());
+                assert!(all_finite(&out), "{shape:?} under {reach:?}: {out:?}");
+                assert!(out.aabb().contains_aabb(&shape.aabb()));
+            }
+        }
     }
 
     #[test]

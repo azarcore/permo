@@ -4146,3 +4146,75 @@ fn sr_gas_009_invariants_pin_recorded_logs() {
         "{e:?}"
     );
 }
+
+/// Hazards whose reach runs floors below (sparks, flammable and toxic
+/// atmosphere) on L1, the lowest level, reach "every floor below": the
+/// recorded reach must stay finite, or the event cannot be encoded and the
+/// command is refused as unrecordable (Task 7a). Hot work on L1 is
+/// approved, then a failing LEL test in the L1 plant room and a gas report
+/// on all of L1 record, and the day replays exactly.
+#[test]
+fn floors_down_hazard_on_lowest_level_is_recordable() {
+    let mut log = Log::new();
+    for (actor, role) in [
+        ("alice", "requester"),
+        ("bob", "area-authority"),
+        ("gus", "gas-tester"),
+    ] {
+        log.grant(at(7, 0), actor, role);
+    }
+    let l1_corner = Shape::Box(Aabb {
+        min: Vec3 {
+            x: 50.0,
+            y: 20.0,
+            z: 0.0,
+        },
+        max: Vec3 {
+            x: 52.0,
+            y: 22.0,
+            z: 4.0,
+        },
+    });
+    log.create_with(at(7, 5), "HOT1", "hot-work", l1_corner, vec![]);
+    log.transition(at(7, 6), "alice", "HOT1", Transition::Request);
+    let approved = log.transition(at(7, 7), "bob", "HOT1", Transition::Approve);
+    assert_eq!(outcome(&approved), state("approved"));
+
+    let fail = [("o2", "20.9"), ("lel", "14"), ("h2s", "0"), ("co", "0")];
+    let failed = log.gas_test(at(7, 10), "L1-plant-room", &fail);
+    assert_eq!(outcome_any(&failed), OutcomeDto::Ok);
+    let reported = log.report_gas(at(7, 11), "alice", "L1", &["h2s"]);
+    assert_eq!(outcome_any(&reported), OutcomeDto::Ok);
+
+    // Every recorded reach is finite; the floors-down ones stop at the
+    // sentinel below the building.
+    let reaches: Vec<Aabb> = log
+        .bodies
+        .iter()
+        .filter_map(EventBody::effects)
+        .flat_map(|fx| fx.activities_added.iter().map(|a| a.reach))
+        .collect();
+    assert!(reaches.len() >= 3, "{reaches:?}");
+    for r in &reaches {
+        assert!(
+            [r.min.x, r.min.y, r.min.z, r.max.x, r.max.y, r.max.z]
+                .iter()
+                .all(|v| v.is_finite()),
+            "{r:?}"
+        );
+    }
+    assert!(
+        reaches
+            .iter()
+            .any(|r| r.min.z == -permo_spatial::UNBOUNDED_EXTENT),
+        "{reaches:?}"
+    );
+
+    for body in &log.bodies {
+        assert_eq!(decode(&encode(body).unwrap()).unwrap(), *body);
+    }
+    let replayed = replay(&log.bodies, &log.resolver).unwrap();
+    assert!(replayed.same_state(&log.state));
+    let rebuilt = recorded(&log.bodies, &log.resolver).unwrap();
+    assert!(rebuilt.same_state(&log.state));
+}

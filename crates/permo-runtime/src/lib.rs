@@ -237,9 +237,11 @@ impl SiteRuntime {
     /// (competency design §5.3): a granted role is usable when every course
     /// it requires in the active packs is current; the site admin is always
     /// usable, and also acts in every pack role whose requirements are
-    /// non-empty and all current. `held` is every granted role; `lapsed`
-    /// names the missing courses of each held role that is not usable (and,
-    /// for the admin, of each pack role with requirements not all current).
+    /// non-empty and all current. `held` is every granted role and, for the
+    /// admin, every pack role with requirements, current or not: the admin
+    /// does a role's job like anyone else, so can always stop work done in
+    /// it. `lapsed` names the missing courses of each held role that is not
+    /// usable.
     pub fn actor_context(
         &self,
         id: &ActorId,
@@ -250,14 +252,17 @@ impl SiteRuntime {
         let admin = granted.iter().any(|r| r.as_str() == SITE_ADMIN);
         // Each granted role, then (for the admin) each pack role with
         // requirements as an acting role.
-        let acting = packs
+        let acting: Vec<RoleId> = packs
             .role_ids()
             .into_iter()
             .filter(|r| admin && !granted.contains(r) && r.as_str() != SITE_ADMIN)
-            .filter(|r| !packs.role_requires(r).is_empty());
+            .filter(|r| !packs.role_requires(r).is_empty())
+            .collect();
+        let mut held = granted;
+        held.extend(acting);
         let mut roles = BTreeSet::new();
         let mut lapsed = BTreeMap::new();
-        for role in granted.iter().cloned().chain(acting) {
+        for role in held.iter().cloned() {
             let missing = if role.as_str() == SITE_ADMIN {
                 BTreeSet::new()
             } else {
@@ -273,7 +278,7 @@ impl SiteRuntime {
         ActorContext {
             id: id.clone(),
             roles,
-            held: granted,
+            held,
             lapsed,
         }
     }

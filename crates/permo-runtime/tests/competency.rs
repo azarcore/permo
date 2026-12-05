@@ -402,6 +402,11 @@ fn sr_cmp_004_admin_needs_role_training() {
     // An admin who also holds gas-tester, with no gas-testing course.
     let ada = who(&rt, "ada", &["site-admin", "gas-tester"], at(9, 0));
     assert!(ada.roles.contains(&role("site-admin")));
+    // The admin holds every pack role with requirements, current or not.
+    let plain = who(&rt, "ada", &["site-admin"], at(9, 0));
+    assert!(plain.held.contains(&role("issuer")));
+    assert!(!plain.roles.contains(&role("issuer")));
+    assert!(!plain.held.contains(&role("requester")));
     let before = rt.gas.clone();
     let r = rt.record_gas_test(&ada, &sp(PLANT), clean(), "PID-7".into(), at(9, 0));
     assert_eq!(
@@ -423,7 +428,7 @@ fn sr_cmp_004_admin_needs_role_training() {
     current(&mut rt, "ada", "gas-testing");
     let admin = who(&rt, "ada", &["site-admin"], at(9, 30));
     assert!(admin.roles.contains(&role("gas-tester")));
-    assert!(!admin.held.contains(&role("gas-tester")));
+    assert!(admin.held.contains(&role("gas-tester")));
     rt.record_gas_test(&admin, &sp(OFFICE), clean(), "PID-7".into(), at(9, 30))
         .unwrap();
 }
@@ -706,5 +711,45 @@ fn signed_actions_stand_after_lapse() {
         rt.gas_evidence(&pid("cse"), next_day(0, 30))
             .unwrap()
             .satisfied()
+    );
+}
+
+#[test]
+fn acting_admin_can_always_stop_the_work() {
+    let mut rt = runtime();
+    // ada (admin, no issuer grant) holds permit-issuer through 2026-11-23.
+    train(
+        &mut rt,
+        "ada",
+        "permit-issuer",
+        day(2025, 1, 10),
+        Some(day(2026, 11, 23)),
+    );
+    let office = space(&rt, OFFICE);
+    let night = TimeWindow::new(at(20, 0), Some(next_day(7, 0))).unwrap();
+    create(&mut rt, "gm", GENERAL, "alice", office, night);
+    let alice = who(&rt, "alice", &["requester"], at(19, 0));
+    let bob = who(&rt, "bob", &["area-authority"], at(19, 30));
+    go(&mut rt, &alice, "gm", Transition::Request, at(19, 0)).unwrap();
+    go(&mut rt, &bob, "gm", Transition::Approve, at(19, 30)).unwrap();
+
+    let ada = |rt: &SiteRuntime, now| who(rt, "ada", &["site-admin"], now);
+    let suspend = || Transition::Suspend {
+        reason: "check".into(),
+    };
+    let a = ada(&rt, at(20, 0));
+    go(&mut rt, &a, "gm", Transition::Issue, at(20, 0)).unwrap();
+    let a = ada(&rt, at(20, 30));
+    go(&mut rt, &a, "gm", suspend(), at(20, 30)).unwrap();
+    go(&mut rt, &a, "gm", Transition::Resume, at(20, 40)).unwrap();
+
+    // After the training lapses, the admin still stops the work but cannot
+    // resume it.
+    let a = ada(&rt, next_day(0, 40));
+    go(&mut rt, &a, "gm", suspend(), next_day(0, 40)).unwrap();
+    let r = go(&mut rt, &a, "gm", Transition::Resume, next_day(0, 50));
+    assert_eq!(
+        refused(r),
+        training_not_current("issuer", &["permit-issuer"])
     );
 }

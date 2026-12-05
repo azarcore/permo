@@ -233,7 +233,8 @@ pub struct ActorContext {
     /// site admin, and the admin's acting roles. Risk-increasing actions
     /// check these.
     pub roles: BTreeSet<RoleId>,
-    /// Every granted role, training current or not. Actions that make the
+    /// Every granted role, training current or not (and, for the site
+    /// admin, every pack role with requirements). Actions that make the
     /// site safer check these.
     pub held: BTreeSet<RoleId>,
     /// For each role held (or, for the admin, each pack role with

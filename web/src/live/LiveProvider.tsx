@@ -189,18 +189,25 @@ function affectedBy(site: string, kind: string): (readonly unknown[])[] | "all" 
     return [keys.permits(site), keys.verdictMap(site), keys.overrides(site), keys.siteEvents(site), keys.isolations(site)];
   }
   // Gas events change the air of spaces and the tests and reports, re-check
-  // sensitive permits and may suspend those that lose their gas evidence.
+  // sensitive permits and may suspend those that lose their gas evidence
+  // (overridden ones too, which changes the overrides report).
   if (GAS_KINDS.has(kind)) {
-    return [keys.gas(site), keys.permits(site), keys.verdictMap(site), keys.siteEvents(site)];
+    return [keys.gas(site), keys.permits(site), keys.verdictMap(site), keys.overrides(site), keys.siteEvents(site)];
   }
   // Isolation events change systems and certificates, re-check live-need
-  // permits and (a lost isolation) suspend joined ones.
+  // permits and (a lost isolation) suspend joined ones, overridden included.
   if (ISOLATION_KINDS.has(kind)) {
-    return [keys.isolations(site), keys.permits(site), keys.verdictMap(site), keys.siteEvents(site)];
+    return [
+      keys.isolations(site),
+      keys.permits(site),
+      keys.verdictMap(site),
+      keys.overrides(site),
+      keys.siteEvents(site),
+    ];
   }
-  // Re-checks in an area event can suspend permits.
+  // Re-checks in an area event can suspend permits, overridden included.
   if (kind.startsWith("area_")) {
-    return [keys.areas(site), keys.verdictMap(site), keys.permits(site), keys.siteEvents(site)];
+    return [keys.areas(site), keys.verdictMap(site), keys.permits(site), keys.overrides(site), keys.siteEvents(site)];
   }
   // role_*, packs_activated, and any kind this client does not know.
   return "all";

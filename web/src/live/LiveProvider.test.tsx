@@ -494,9 +494,11 @@ describe("live site stream", () => {
       "permit",
       "verdict",
     ]);
-    // An area closure re-checks permits too (they may be suspended).
+    // An area closure re-checks permits too (they may be suspended, and an
+    // overridden one leaves the overrides report's current list).
     expect(await refetchedAfter(event(4, "area_closed"))).toEqual([
       "areas",
+      "overrides",
       "permits",
       "permit",
       "verdict",
@@ -517,10 +519,29 @@ describe("live site stream", () => {
     expect(await refetchedAfter(event(6, "packs_activated"))).toHaveLength(11);
     expect(await refetchedAfter(event(7, "check_recorded"))).toEqual([]);
     // An isolation event re-checks live-need permits and may suspend joined ones.
-    expect(await refetchedAfter(event(8, "isolation_lost"))).toEqual(["isolations", "permits", "permit", "verdict"]);
-    // A gas event changes the air and may suspend permits that lose their evidence.
-    expect(await refetchedAfter(event(9, "gas_test_recorded"))).toEqual(["gas", "permits", "permit", "verdict"]);
-    expect(await refetchedAfter(event(10, "gas_reported"))).toEqual(["gas", "permits", "permit", "verdict"]);
+    expect(await refetchedAfter(event(8, "isolation_lost"))).toEqual([
+      "overrides",
+      "isolations",
+      "permits",
+      "permit",
+      "verdict",
+    ]);
+    // A gas event changes the air and may suspend permits that lose their
+    // evidence, overridden ones included.
+    expect(await refetchedAfter(event(9, "gas_test_recorded"))).toEqual([
+      "overrides",
+      "gas",
+      "permits",
+      "permit",
+      "verdict",
+    ]);
+    expect(await refetchedAfter(event(10, "gas_reported"))).toEqual([
+      "overrides",
+      "gas",
+      "permits",
+      "permit",
+      "verdict",
+    ]);
     expect(live()).toBe("live|true|10");
   });
 

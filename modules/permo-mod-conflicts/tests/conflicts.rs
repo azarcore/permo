@@ -563,3 +563,28 @@ fn atmosphere_spaces_are_sorted() {
         ]
     );
 }
+
+#[test]
+fn required_controls_named_when_another_pair_is_forbidden() {
+    let p = facility();
+    let hot = work(&p, "hot-1", HOT, bx(0.0, 2.0, L1.0, L1.1));
+    let gas = work(&p, "gas-1", GAS, bx(12.0, 14.0, L1.0, L1.1));
+    let engine = engine(&p);
+    let mut site = Site::new(SiteId::new("s1"), p, levels());
+    site.add_activity(hot).unwrap();
+    site.add_activity(gas).unwrap();
+    let req = request(HOT, bx(7.0, 9.0, L1.0, L1.1));
+    // Forbidden beside the gas line work: Red, so the decision names no
+    // controls; the fire watch the other pair needs is still required.
+    let d = engine.check(&site, &req, ts(1));
+    assert!(d.verdict.is_red(), "{d:?}");
+    assert!(codes(&d).contains(&ReasonCode::MatrixConditional));
+    let fire_watch = Control {
+        kind: ControlKindId::new("fire-watch"),
+        params: Default::default(),
+    };
+    assert_eq!(
+        engine.required_controls(&site, &req, ts(1)),
+        BTreeSet::from([fire_watch])
+    );
+}

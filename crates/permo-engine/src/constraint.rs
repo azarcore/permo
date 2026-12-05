@@ -1,8 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use permo_core::{
-    ActivityId, CertificateId, HazardTag, Reason, SystemId, TimeWindow, Timestamp, Verdict,
-    WorkTypeId,
+    ActivityId, CertificateId, Control, HazardTag, Reason, SystemId, TimeWindow, Timestamp,
+    Verdict, WorkTypeId,
 };
 use permo_pack::{PackSet, WorkTypeDef};
 use permo_spatial::Shape;
@@ -52,4 +52,20 @@ pub struct ConstraintError {
 pub trait Constraint: Send + Sync {
     fn id(&self) -> &str;
     fn evaluate(&self, ctx: &EvalContext<'_>) -> Result<ConstraintResult, ConstraintError>;
+
+    /// Every control this constraint's conditional rules require for the
+    /// request, whatever the verdict: a rule joined into Red by another rule
+    /// still names its controls here (gas tests ruling F2: an override must
+    /// still meet the evidence-linked ones). Never recorded in a decision.
+    /// The default is the controls of a Conditional verdict; a constraint
+    /// that joins several rules overrides it.
+    fn required_controls(
+        &self,
+        ctx: &EvalContext<'_>,
+    ) -> Result<BTreeSet<Control>, ConstraintError> {
+        Ok(match self.evaluate(ctx)?.verdict {
+            Verdict::Conditional(controls) => controls,
+            Verdict::Green | Verdict::Red => BTreeSet::new(),
+        })
+    }
 }

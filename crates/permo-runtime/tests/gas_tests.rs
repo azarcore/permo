@@ -532,6 +532,74 @@ fn sr_gas_006_override_refused_in_unsafe_air() {
     assert_eq!(state(&rt, "hot"), PermitState::Requested);
 }
 
+/// A slab inside the L2 office at x 20..21: hot work there throws sparks
+/// 11 m, into the L2 plant room (x 0..10).
+fn office_by_plant_room() -> Shape {
+    Shape::Box(Aabb {
+        min: Vec3 {
+            x: 20.0,
+            y: 0.0,
+            z: 4.0,
+        },
+        max: Vec3 {
+            x: 21.0,
+            y: 10.0,
+            z: 8.0,
+        },
+    })
+}
+
+#[test]
+fn sr_gas_006_override_refused_for_matrix_gas_test_when_red() {
+    let mut rt = runtime();
+    // A confined-space entry Active in the plant room, with its pass.
+    pass(&mut rt, PLANT, at(7, 0));
+    let volume = space(&rt, PLANT);
+    approved(&mut rt, "cse", CONFINED, volume);
+    go(&mut rt, &ivan(), "cse", Transition::Issue, at(8, 0));
+    // Hot work beside it in the never-tested office: the matrix makes it
+    // conditional on a gas test, and a closure of the office makes it Red,
+    // so the decision carries no controls.
+    create(&mut rt, "hot", HOT, office_by_plant_room(), win(8, 12));
+    go(&mut rt, &alice(), "hot", Transition::Request, at(8, 5));
+    let office = space(&rt, OFFICE);
+    closure(&mut rt, "closed", office, at(8, 6));
+    assert!(
+        rt.permits
+            .get(&pid("hot"))
+            .unwrap()
+            .controls
+            .iter()
+            .all(|c| c.control.kind != gas_test())
+    );
+    let before = rt.permits.get(&pid("hot")).unwrap().clone();
+
+    // The override still needs the gas test the matrix requires.
+    assert!(!rt.can_override(&oscar(), &pid("hot"), at(8, 10)));
+    assert_eq!(
+        rt.override_blocked(&oscar(), &pid("hot"), at(8, 10))
+            .as_deref(),
+        Some("No passing gas test covers Level 2 office")
+    );
+    assert_eq!(
+        override_(&mut rt, "hot", at(8, 10)),
+        Err(RuntimeError::Permit(PermitError::GasEvidenceMissing {
+            spaces: vec![sp(OFFICE)]
+        }))
+    );
+    // A refused override changes nothing, the attachment included.
+    assert_eq!(rt.permits.get(&pid("hot")).unwrap(), &before);
+
+    // With a covering pass of the office, the override is granted, and the
+    // control stays attached, confirmed by that pass.
+    pass(&mut rt, OFFICE, at(8, 20));
+    assert!(rt.can_override(&oscar(), &pid("hot"), at(8, 30)));
+    assert_eq!(rt.override_blocked(&oscar(), &pid("hot"), at(8, 30)), None);
+    let s = override_(&mut rt, "hot", at(8, 30)).unwrap();
+    assert!(matches!(s, PermitState::ActiveOverridden { .. }), "{s:?}");
+    assert_eq!(gas_control(&rt, "hot").confirmed_at, Some(at(8, 20)));
+}
+
 #[test]
 fn sr_gas_006_fail_suspends_overridden_work() {
     let mut rt = runtime();
@@ -830,9 +898,8 @@ fn far_away() -> Shape {
 #[test]
 fn overridden_work_gaining_an_evidence_control_is_suspended() {
     let mut rt = runtime();
-    // A confined-space entry Active in the office, with its pass.
+    // A pass of the office until 09:00.
     pass(&mut rt, OFFICE, at(7, 0));
-    let office = space(&rt, OFFICE);
     let entry = Shape::Box(Aabb {
         min: Vec3 {
             x: 20.0,
@@ -845,10 +912,9 @@ fn overridden_work_gaining_an_evidence_control_is_suspended() {
             z: 8.0,
         },
     });
-    approved(&mut rt, "cse", CONFINED, entry);
-    go(&mut rt, &ivan(), "cse", Transition::Issue, at(8, 0));
-    // Hot work elsewhere in the office (no pass needed while Red), overridden
-    // past a closure of the whole office.
+    // Hot work elsewhere in the office, overridden past a closure of its
+    // own area before any entry is planned: nothing then requires a gas
+    // test.
     let hot = Shape::Box(Aabb {
         min: Vec3 {
             x: 30.0,
@@ -861,10 +927,24 @@ fn overridden_work_gaining_an_evidence_control_is_suspended() {
             z: 8.0,
         },
     });
-    create(&mut rt, "hot", HOT, hot, win(8, 12));
+    create(&mut rt, "hot", HOT, hot.clone(), win(8, 12));
     go(&mut rt, &alice(), "hot", Transition::Request, at(8, 5));
-    closure(&mut rt, "closed", office, at(8, 6));
+    closure(&mut rt, "closed", hot, at(8, 6));
     override_(&mut rt, "hot", at(8, 10)).unwrap();
+    assert!(
+        rt.permits
+            .get(&pid("hot"))
+            .unwrap()
+            .controls
+            .iter()
+            .all(|c| c.control.kind != gas_test())
+    );
+    // A confined-space entry starts beside it; the hot work's re-checks
+    // are still Red, so nothing is attached.
+    create(&mut rt, "cse", CONFINED, entry, win(8, 12));
+    go(&mut rt, &alice(), "cse", Transition::Request, at(8, 11));
+    go(&mut rt, &bob(), "cse", Transition::Approve, at(8, 12));
+    go(&mut rt, &ivan(), "cse", Transition::Issue, at(8, 15));
     // The office pass expires at 09:00; then reopening clears the Red, and
     // the re-check attaches gas-test (hot work beside the entry) to the
     // overridden hot work, with no covering pass.

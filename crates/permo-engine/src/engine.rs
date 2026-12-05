@@ -1,8 +1,9 @@
+use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use permo_core::{
-    ActivityId, Decision, PackRef, Reason, ReasonCode, TimeWindow, Timestamp, Verdict,
+    ActivityId, Control, Decision, Reason, ReasonCode, TimeWindow, Timestamp, Verdict,
 };
 
 use permo_spatial::Aabb;
@@ -70,32 +71,82 @@ impl Engine {
     }
 
     pub fn check(&self, site: &Site, req: &CheckRequest, now: Timestamp) -> Decision {
-        let packs: Vec<PackRef> = site.packs.refs();
+        match self.with_context(site, req, now, |ctx| self.evaluate_all(ctx)) {
+            Ok((verdict, reasons)) => Decision {
+                verdict,
+                reasons,
+                evaluated_at: now,
+                packs: site.packs.refs(),
+            },
+            Err(red) => red,
+        }
+    }
+
+    /// Every control the constraints' conditional rules require for `req`
+    /// at `now`, whatever the overall verdict (gas tests ruling F2): a Red
+    /// decision carries no controls, but an override must still meet the
+    /// evidence-linked ones. Not part of any [`Decision`], so nothing
+    /// recorded changes. Empty for a request [`Self::check`] refuses as
+    /// invalid; a constraint that errors or panics adds nothing here (its
+    /// Red stands in the decision).
+    pub fn required_controls(
+        &self,
+        site: &Site,
+        req: &CheckRequest,
+        now: Timestamp,
+    ) -> BTreeSet<Control> {
+        self.with_context(site, req, now, |ctx| {
+            let mut controls = BTreeSet::new();
+            for c in &self.constraints {
+                if let Ok(Ok(cs)) = catch_unwind(AssertUnwindSafe(|| c.required_controls(ctx))) {
+                    controls.extend(cs);
+                }
+            }
+            controls
+        })
+        .unwrap_or_default()
+    }
+
+    /// Validates `req` and selects its candidates, then runs `f` on the
+    /// evaluation context; a fail-closed Red decision for invalid input.
+    fn with_context<R>(
+        &self,
+        site: &Site,
+        req: &CheckRequest,
+        now: Timestamp,
+        f: impl FnOnce(&EvalContext<'_>) -> R,
+    ) -> Result<R, Decision> {
         let red = |code: ReasonCode, message: String| {
-            Decision::red(engine_reason(code, message), now, packs.clone())
+            Decision::red(engine_reason(code, message), now, site.packs.refs())
         };
 
         // 1. Validate.
         let Some(work_type) = site.packs.work_type(&req.work_type) else {
-            return red(
+            return Err(red(
                 ReasonCode::UnknownWorkType,
                 format!("unknown work type {}", req.work_type),
-            );
+            ));
         };
         if let Err(e) = req.volume.validate() {
-            return red(ReasonCode::InvalidInput, format!("invalid volume: {e}"));
+            return Err(red(
+                ReasonCode::InvalidInput,
+                format!("invalid volume: {e}"),
+            ));
         }
         if let Err(e) = TimeWindow::new(req.window.start, req.window.end) {
-            return red(ReasonCode::InvalidInput, format!("invalid window: {e}"));
+            return Err(red(
+                ReasonCode::InvalidInput,
+                format!("invalid window: {e}"),
+            ));
         }
         let request_effects =
             match effect_volumes(&req.volume, &work_type.creates, &site.packs, &site.levels) {
                 Ok(e) => e,
                 Err(code) => {
-                    return red(
+                    return Err(red(
                         code,
                         format!("work type {} creates an undefined hazard", req.work_type),
-                    );
+                    ));
                 }
             };
 
@@ -107,10 +158,10 @@ impl Engine {
                 continue;
             }
             let Some(c) = site.activities.get(&id) else {
-                return red(
+                return Err(red(
                     ReasonCode::InvalidInput,
                     format!("site index references missing activity {id}"),
-                );
+                ));
             };
             if effective_window(&c.activity, now).overlaps(&req.window) {
                 candidates.push(c);
@@ -126,13 +177,17 @@ impl Engine {
             now,
             held_systems: &site.held_systems,
         };
+        Ok(f(&ctx))
+    }
 
-        // 3. Evaluate every constraint, isolating errors and panics.
+    /// Evaluates every constraint, isolating errors and panics, and joins
+    /// their verdicts; reasons in deterministic order.
+    fn evaluate_all(&self, ctx: &EvalContext<'_>) -> (Verdict, Vec<Reason>) {
         let mut verdict = Verdict::Green;
         let mut reasons = Vec::new();
         for c in &self.constraints {
             let (id, outcome) = match catch_unwind(AssertUnwindSafe(|| c.id().to_string())) {
-                Ok(id) => (id, catch_unwind(AssertUnwindSafe(|| c.evaluate(&ctx)))),
+                Ok(id) => (id, catch_unwind(AssertUnwindSafe(|| c.evaluate(ctx)))),
                 // A constraint that cannot even name itself is broken: Red.
                 Err(_) => (UNKNOWN_CONSTRAINT.to_string(), Err(Box::new(()) as _)),
             };
@@ -152,16 +207,10 @@ impl Engine {
             ));
         }
 
-        // 4. Deterministic output.
         reasons.sort_by(|a, b| {
             (&a.code, &a.source, &a.related).cmp(&(&b.code, &b.source, &b.related))
         });
-        Decision {
-            verdict,
-            reasons,
-            evaluated_at: now,
-            packs,
-        }
+        (verdict, reasons)
     }
 
     /// Re-checks every gated activity whose reach intersects `changed`.

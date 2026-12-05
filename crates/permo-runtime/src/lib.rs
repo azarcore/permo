@@ -14,9 +14,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use permo_core::{
-    ATMOSPHERE_ACTIVITY_PREFIX, ActivityId, ActorId, CertificateId, ControlKindId, Decision, GasId,
-    GasReportId, GasTestId, ModuleId, Need, PermitId, PointId, Reading, RoleId, SpaceId, SystemId,
-    SystemNeed, TimeWindow, Timestamp, WorkTypeId,
+    ATMOSPHERE_ACTIVITY_PREFIX, ActivityId, ActorId, CertificateId, Control, ControlKindId,
+    Decision, GasId, GasReportId, GasTestId, ModuleId, Need, PermitId, PointId, Reading, RoleId,
+    SpaceId, SystemId, SystemNeed, TimeWindow, Timestamp, WorkTypeId,
 };
 use permo_engine::{Activity, CheckRequest, Engine, EngineError, RecheckOutcome, Site, SiteError};
 use permo_mod_conflicts::ConflictsModule;
@@ -498,7 +498,9 @@ impl SiteRuntime {
     /// never skips isolation nor covers live work on a locked-out system,
     /// ruling R14): what [`Self::override_permit`] would refuse whatever the
     /// request. Nor does an override ever cover gas (gas tests design
-    /// §5.3): every evidence-linked control must be confirmed and valid, and
+    /// §5.3): every evidence-linked control must be confirmed and valid
+    /// (those attached, and those the conditional rules require even when
+    /// the verdict is Red, ruling F2), and
     /// the permit's work must not be Red because of unsafe air (checked
     /// against the engine now). Reason, category, duration and a Red
     /// verdict are checked on execution.
@@ -569,8 +571,9 @@ impl SiteRuntime {
                 .join(", ")
         };
         let evidence = self.gas.evidence(&self.model, &permit.volume, now);
-        if !unconfirmed_evidence(self.site.packs(), permit, now).is_empty() && !evidence.satisfied()
-        {
+        let needs_evidence = !unconfirmed_evidence(self.site.packs(), permit, now).is_empty()
+            || !self.unattached_evidence_controls(id, now).is_empty();
+        if needs_evidence && !evidence.satisfied() {
             return Some(if evidence.missing.is_empty() {
                 "No passing gas test covers the work area".to_string()
             } else {
@@ -618,7 +621,11 @@ impl SiteRuntime {
 
     /// Emergency override of permit `id` (spec §15.9) under the active packs'
     /// override rules (`InvalidOverride` when they define none). The engine's
-    /// verdict is unchanged; every gated activity within the permit's reach
+    /// verdict is unchanged. The evidence-linked controls the conditional
+    /// rules require are attached first, even under a Red verdict (ruling
+    /// F2), so the override is refused (`GasEvidenceMissing`) without a
+    /// covering pass; on refusal they are not kept. Every gated activity
+    /// within the permit's reach
     /// is re-checked, so conflicting Active neighbours are suspended by the
     /// system with the override named in their reason.
     pub fn override_permit(
@@ -636,7 +643,12 @@ impl SiteRuntime {
         // The permit's own evidence is synced for `now` before the rules
         // read it; a refused override restores it (ruling T3-c: a refused
         // command changes nothing). Every permit is synced after success.
+        // The evidence-linked controls the conditional rules require are
+        // attached first, even when the verdict is Red (ruling F2): a Red
+        // decision names no controls, but an override never covers gas.
         let before = self.permits.clone();
+        let required = self.unattached_evidence_controls(id, now);
+        self.permits.attach_unconfirmed(id, &required);
         self.sync_evidence(now, Some(id));
         let gate = self.isolation_gate(id);
         let gas_missing = self
@@ -1084,6 +1096,22 @@ impl SiteRuntime {
         if !d.verdict.is_red() {
             self.permits.attach_decision_controls(id, &d);
         }
+    }
+
+    /// The evidence-linked controls the engine's conditional rules require
+    /// for permit `id`'s work at `now`, whatever the verdict
+    /// ([`Engine::required_controls`]), that are not attached to it yet.
+    fn unattached_evidence_controls(&self, id: &PermitId, now: Timestamp) -> Vec<Control> {
+        let Some(permit) = self.permits.get(id) else {
+            return Vec::new();
+        };
+        let packs = self.site.packs();
+        self.engine
+            .required_controls(&self.site, &check_request(permit), now)
+            .into_iter()
+            .filter(|c| evidence_linked(packs, &c.kind))
+            .filter(|c| !permit.controls.iter().any(|a| &a.control == c))
+            .collect()
     }
 
     /// Whether control `c` is confirmed by a recorded pass (its tester, time

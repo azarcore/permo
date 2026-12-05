@@ -816,3 +816,29 @@ fn replace_packs_refreshes_work_typed_hazard_tags() {
     assert_eq!(plain.activity.creates, tags(&["y-hazard"]));
     assert!(plain.activity.sensitive_to.is_empty());
 }
+
+#[test]
+fn required_controls_survive_a_red_join() {
+    let control = |kind: &str| permo_core::Control {
+        kind: permo_core::ControlKindId::new(kind),
+        params: std::collections::BTreeMap::new(),
+    };
+    let engine = Engine::new(vec![
+        fixed("needs", Verdict::Conditional([control("gas-test")].into())),
+        fixed("red", Verdict::Red),
+        Box::new(Failing),
+        Box::new(Panicking),
+    ])
+    .unwrap();
+    let req = request("mini/a", 0.0);
+    // The decision is Red and names no controls, but the controls the
+    // conditional rule requires are still reported, outside the decision.
+    assert!(engine.check(&site(), &req, ts(0)).verdict.is_red());
+    assert_eq!(
+        engine.required_controls(&site(), &req, ts(0)),
+        BTreeSet::from([control("gas-test")])
+    );
+    // A request the engine refuses as invalid requires nothing.
+    let bad = request("mini/nope", 0.0);
+    assert!(engine.required_controls(&site(), &bad, ts(0)).is_empty());
+}

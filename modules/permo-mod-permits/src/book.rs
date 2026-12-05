@@ -805,6 +805,20 @@ impl PermitBook {
         }
     }
 
+    /// Attaches each of `controls` not already attached to permit `id`
+    /// (unconfirmed); nothing for an unknown permit.
+    pub fn attach_unconfirmed(&mut self, id: &PermitId, controls: &[Control]) {
+        if let Some(permit) = self.permits.get_mut(id) {
+            for c in controls {
+                if !permit.controls.iter().any(|a| &a.control == c) {
+                    permit
+                        .controls
+                        .push(AttachedControl::unconfirmed(c.clone()));
+                }
+            }
+        }
+    }
+
     /// Sets the gas-test evidence of every attached control of `kind` on
     /// permit `id`: `Some((tester, tested_at, valid_until))` confirms it as
     /// by that pass, `None` makes it unconfirmed. Attaches nothing.

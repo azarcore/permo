@@ -25,7 +25,16 @@ pub enum ZonesError {
     MissingParent { space: SpaceId, parent: SpaceId },
     #[error("parent cycle involving space {0:?}")]
     ParentCycle(SpaceId),
+    /// A new site's space id contains a character the log reserves
+    /// (see [`SiteModel::check_new_site`]).
+    #[error("space id {space:?} contains {ch:?}, which space ids of a new site may not contain")]
+    ReservedCharacter { space: SpaceId, ch: char },
 }
+
+/// Characters a new site's space ids may not contain: recorded reason codes
+/// join space ids with ',' after ':'-separated fields
+/// (`atmosphere-unsafe:<tag>:<spaces>`).
+pub const RESERVED_SPACE_ID_CHARS: [char; 2] = [',', ':'];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Space {
@@ -120,6 +129,25 @@ impl SiteModel {
             name: file.site.name,
             spaces,
         })
+    }
+
+    /// The rules only a new site's model must meet, checked when a site is
+    /// created, never on replay (a recorded site keeps loading): no space
+    /// id contains a [`RESERVED_SPACE_ID_CHARS`] character.
+    pub fn check_new_site(&self) -> Result<(), ZonesError> {
+        for id in self.spaces.keys() {
+            if let Some(ch) = id
+                .as_str()
+                .chars()
+                .find(|c| RESERVED_SPACE_ID_CHARS.contains(c))
+            {
+                return Err(ZonesError::ReservedCharacter {
+                    space: id.clone(),
+                    ch,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Parses and validates a site model from TOML text. `name` (for example

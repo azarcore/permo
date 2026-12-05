@@ -18,7 +18,7 @@ use permo_module::{Module, ModuleManifest};
 use permo_pack::PackSet;
 
 pub use closure::closure_activity;
-pub use site_model::{SiteModel, Space, ZonesError, load_site_model};
+pub use site_model::{RESERVED_SPACE_ID_CHARS, SiteModel, Space, ZonesError, load_site_model};
 
 /// Module id; also the `source` of every closure activity.
 pub const MODULE_ID: &str = "zones";

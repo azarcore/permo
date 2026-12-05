@@ -15,7 +15,9 @@ use chrono::{TimeZone, Utc};
 use permo_core::{
     ActorId, Clock, ManualClock, PermitId, RoleId, SiteId, SpaceId, TimeWindow, Timestamp,
 };
-use permo_events::{Command, CommandEnvelope, EventBody, OutcomeDto, PackPin, SignatureDto, dto};
+use permo_events::{
+    Command, CommandEnvelope, EventBody, OutcomeDto, PackPin, SignatureDto, SiteState, dto,
+};
 use permo_mod_permits::Transition;
 use permo_mod_zones::SiteModel;
 use permo_pack::{PackSources, read_pack_sources};
@@ -1893,4 +1895,53 @@ async fn an_upgrade_past_this_engine_is_refused_and_nothing_is_written(pool: PgP
     // Not applied, nothing written.
     assert_eq!(svc.state().seq, 1);
     assert_eq!(events().await, 2);
+}
+
+/// A comma or colon in a space id would corrupt the recorded
+/// `atmosphere-unsafe:<tag>:<spaces>` reason code (spaces joined by
+/// commas), so a new site refuses both; nothing is written. Logs recorded
+/// before keep replaying (`SiteState::create` is unchanged).
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn new_site_refuses_comma_and_colon_in_space_ids(pool: PgPool) {
+    let store = store_of(pool).await;
+    let pin = publish(&store).await;
+    for bad in ["L2,office", "L2:office"] {
+        let text = model_text().replace("id = \"L2-office\"", &format!("id = {bad:?}"));
+        assert_ne!(text, model_text());
+        let r = SiteService::create(
+            store.clone(),
+            clock(),
+            site(),
+            text.clone(),
+            std::fs::read_to_string(VOCAB).unwrap(),
+            vec![pin.clone()],
+            vec![ActorId::new("root")],
+        )
+        .await;
+        assert!(
+            matches!(
+                &r,
+                Err(ServiceError::Replay(permo_events::ReplayError::Zones(
+                    permo_mod_zones::ZonesError::ReservedCharacter { .. }
+                )))
+            ),
+            "{bad}: {:?}",
+            r.err()
+        );
+        assert!(store.list_sites().await.unwrap().is_empty());
+        // Replaying a recorded site with such an id is unchanged.
+        let body = EventBody::SiteCreated {
+            site: site().as_str().to_string(),
+            engine_version: permo_events::ENGINE_VERSION.to_string(),
+            site_model_toml: text,
+            vocabulary_toml: std::fs::read_to_string(VOCAB).unwrap(),
+            packs: vec![pin.clone()],
+            admins: vec!["root".into()],
+        };
+        let resolver = store
+            .resolver_for(std::slice::from_ref(&body))
+            .await
+            .unwrap();
+        assert!(SiteState::create(&body, &resolver).is_ok(), "{bad}");
+    }
 }

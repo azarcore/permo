@@ -1020,6 +1020,19 @@ impl SiteState {
         Ok(state)
     }
 
+    /// [`SiteState::create`] for a site being created now, not replayed:
+    /// its site model must also meet the rules only new sites must
+    /// ([`SiteModel::check_new_site`]: no ',' or ':' in a space id, which
+    /// would corrupt recorded `atmosphere-unsafe` reason codes).
+    pub fn create_new(
+        body: &EventBody,
+        resolver: &dyn SourceResolver,
+    ) -> Result<SiteState, ReplayError> {
+        let state = SiteState::create(body, resolver)?;
+        state.runtime.model.check_new_site()?;
+        Ok(state)
+    }
+
     /// The state described by `SiteCreated` (`body`) with pack set `pins`
     /// (resolved as event `seq`), engine `engine`, no roles and nothing on
     /// site.

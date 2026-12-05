@@ -268,7 +268,7 @@ pub struct SiteService {
 
 impl SiteService {
     /// Creates `site`. The `SiteCreated` body is checked with
-    /// `SiteState::create` before anything is written.
+    /// `SiteState::create_new` before anything is written.
     pub async fn create(
         store: Store,
         clock: Arc<dyn Clock>,
@@ -298,7 +298,7 @@ impl SiteService {
             admins: admins.iter().map(|a| a.as_str().to_string()).collect(),
         };
         let resolver = store.resolver_for(std::slice::from_ref(&body)).await?;
-        let state = SiteState::create(&body, &resolver)?;
+        let state = SiteState::create_new(&body, &resolver)?;
         let first = store
             .create_site(
                 &site,

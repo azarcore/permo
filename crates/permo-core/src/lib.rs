@@ -28,6 +28,9 @@ pub const AREA_CLOSED: &str = "area-closed";
 /// Module id of the activities gas tests create in the map.
 pub const GAS_TESTS_MODULE: &str = "gas-tests";
 
+/// Prefix of an atmosphere activity's id; the rest is its space id.
+pub const ATMOSPHERE_ACTIVITY_PREFIX: &str = "atmosphere:";
+
 /// Hazard tag raised by an oxygen-rich atmosphere.
 pub const OXYGEN_ENRICHMENT: &str = "oxygen-enrichment";
 

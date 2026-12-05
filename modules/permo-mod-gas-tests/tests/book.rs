@@ -199,6 +199,7 @@ fn fail_marks_unsafe_with_failed_tags() {
             tags: tags(&["flammable-atmosphere"]),
             since: ts(0),
             sources: vec!["GT-1".into()],
+            label: "Flammable gas 14 % LEL in Level 2 plant room (test GT-1)".into(),
         }
     );
     let o2 = record(&mut book, "L2-office", clean_with(&[("o2", "25")]), ts(1));
@@ -220,6 +221,7 @@ fn fail_marks_unsafe_with_failed_tags() {
             tags: tags(&["flammable-atmosphere", "oxygen-enrichment"]),
             since: ts(0),
             sources: vec!["GT-1".into(), "GT-3".into()],
+            label: "Oxygen 25 % vol in Level 2 plant room (test GT-3)".into(),
         }
     );
 }
@@ -349,6 +351,7 @@ fn sr_gas_008_level_report_marks_every_leaf() {
                 tags: tags(&["flammable-atmosphere"]),
                 since: ts(0),
                 sources: vec!["GR-1".into()],
+                label: "Gas reported in Level 2 (report GR-1)".into(),
             }
         );
     }
@@ -551,4 +554,46 @@ fn activities_one_per_unsafe_leaf() {
         "Oxygen 25 % vol in Level 2 plant room (test GT-3)"
     );
     assert_eq!(acts[1].window.start, ts(0));
+}
+
+#[test]
+fn book_rebuilt_from_parts_equals_the_original() {
+    let m = model();
+    let mut book = GasBook::new();
+    record(
+        &mut book,
+        "L2-plant-room",
+        clean_with(&[("lel", "14")]),
+        ts(0),
+    );
+    book.report(
+        &m,
+        &packs(),
+        &sp("L2"),
+        vec![gid("h2s")],
+        "Smell by the lifts".into(),
+        &tester(),
+        ts(1),
+    )
+    .unwrap();
+    record(&mut book, "L1-plant-room", clean(), ts(2));
+    record(&mut book, "L2-office", clean(), ts(3));
+    let rebuilt = GasBook::from_parts(
+        book.tests().to_vec(),
+        book.reports().to_vec(),
+        book.atmospheres().clone(),
+    );
+    assert_eq!(rebuilt, book);
+    assert_eq!(rebuilt.activities(&m), book.activities(&m));
+    assert_eq!(
+        rebuilt.activities(&m)[0].label,
+        "Gas reported in Level 2 (report GR-1)"
+    );
+    // The parts are taken as given, never re-derived: the office's pass
+    // came after the report, so it is Clear.
+    assert!(matches!(
+        rebuilt.atmosphere(&sp("L2-office")),
+        Atmosphere::Clear { .. }
+    ));
+    assert_eq!(rebuilt.atmospheres().len(), 3);
 }

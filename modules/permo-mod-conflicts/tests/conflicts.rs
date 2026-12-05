@@ -525,3 +525,41 @@ fn normal_activity_keeps_hazard_conflict() {
         }
     }
 }
+
+#[test]
+fn atmosphere_spaces_are_sorted() {
+    let p = facility();
+    let wt = p.work_type(&WorkTypeId::new(GENERAL)).unwrap();
+    let indexed = |space: &str, label: &str, volume: Shape| IndexedActivity {
+        activity: atmosphere(space, "toxic-atmosphere", label, volume.clone()),
+        effects: vec![(HazardTag::new("toxic-atmosphere"), volume.clone())],
+        reach_bounds: volume.aabb(),
+    };
+    let plant = indexed("L2-plant-room", "plant", bx(0.0, 10.0, L2.0, L2.1));
+    let office = indexed("L2-office", "office", bx(8.0, 22.0, L2.0, L2.1));
+    let req = request(GENERAL, bx(9.0, 9.5, L2.0, L2.1));
+    let ctx = EvalContext {
+        request: &req,
+        work_type: wt,
+        request_effects: &[],
+        candidates: vec![&plant, &office],
+        packs: &p,
+        now: ts(1),
+        held_systems: &BTreeMap::new(),
+    };
+    let out = HazardConstraint.evaluate(&ctx).unwrap();
+    assert_eq!(out.reasons.len(), 1, "{out:?}");
+    let r = &out.reasons[0];
+    assert_eq!(
+        r.code,
+        atmosphere_unsafe("toxic-atmosphere", &["L2-office", "L2-plant-room"])
+    );
+    assert_eq!(r.message, "office; plant");
+    assert_eq!(
+        r.related,
+        vec![
+            ActivityId::new("atmosphere:L2-office"),
+            ActivityId::new("atmosphere:L2-plant-room")
+        ]
+    );
+}

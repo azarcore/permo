@@ -65,6 +65,10 @@ pub enum Atmosphere {
         since: Timestamp,
         /// Test and report ids, oldest first.
         sources: Vec<String>,
+        /// The newest source's text, built when it was recorded: "{Gas
+        /// name} {value} {unit} in {space name} (test {id})" or "Gas
+        /// reported in {space name} (report {id})".
+        label: String,
     },
 }
 

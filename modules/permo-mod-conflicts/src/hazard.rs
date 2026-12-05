@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use permo_core::{
-    AREA_CLOSED, ActivityId, GAS_TESTS_MODULE, HazardTag, Reason, ReasonCode, SpaceId, Verdict,
+    AREA_CLOSED, ATMOSPHERE_ACTIVITY_PREFIX, ActivityId, GAS_TESTS_MODULE, HazardTag, Reason,
+    ReasonCode, SpaceId, Verdict,
 };
 use permo_engine::{Constraint, ConstraintError, ConstraintResult, EvalContext};
 use permo_spatial::intersects;
@@ -16,9 +17,6 @@ const ID: &str = "conflicts.hazard";
 /// `HazardConflict` (or `AreaClosed`) reason per activity and tag.
 pub struct HazardConstraint;
 
-/// Prefix of an atmosphere activity's id; the rest is its space.
-const ATMOSPHERE_PREFIX: &str = "atmosphere:";
-
 impl Constraint for HazardConstraint {
     fn id(&self) -> &str {
         ID
@@ -27,8 +25,7 @@ impl Constraint for HazardConstraint {
     fn evaluate(&self, ctx: &EvalContext<'_>) -> Result<ConstraintResult, ConstraintError> {
         let mut verdict = Verdict::Green;
         let mut reasons = Vec::new();
-        // Atmosphere activities reaching the request, per tag, in candidate
-        // order.
+        // Atmosphere activities reaching the request, per tag.
         let mut atmospheres: BTreeMap<&HazardTag, Vec<(&ActivityId, &str)>> = BTreeMap::new();
         for c in &ctx.candidates {
             let a = &c.activity;
@@ -65,13 +62,12 @@ impl Constraint for HazardConstraint {
                 }
             }
         }
-        for (tag, activities) in atmospheres {
-            let spaces = activities
+        for (tag, mut activities) in atmospheres {
+            // Sorted by space, so spaces, labels and related agree.
+            activities.sort_by(|a, b| space_of(a.0).cmp(space_of(b.0)));
+            let spaces: Vec<SpaceId> = activities
                 .iter()
-                .map(|(id, _)| {
-                    let id = id.as_str();
-                    SpaceId::new(id.strip_prefix(ATMOSPHERE_PREFIX).unwrap_or(id))
-                })
+                .map(|(id, _)| SpaceId::new(space_of(id)))
                 .collect();
             let labels: Vec<&str> = activities.iter().map(|(_, label)| *label).collect();
             let related = activities.iter().map(|(id, _)| (*id).clone()).collect();
@@ -84,6 +80,12 @@ impl Constraint for HazardConstraint {
         }
         Ok(ConstraintResult { verdict, reasons })
     }
+}
+
+/// The space of an atmosphere activity: its id after the prefix.
+fn space_of(id: &ActivityId) -> &str {
+    let id = id.as_str();
+    id.strip_prefix(ATMOSPHERE_ACTIVITY_PREFIX).unwrap_or(id)
 }
 
 fn hazard_code(tag: &HazardTag) -> ReasonCode {

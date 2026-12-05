@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use permo_core::{
-    ActivityId, ActorId, GasId, GasReportId, GasTestId, HazardTag, ModuleId, Reading, SpaceId,
-    TimeWindow, Timestamp,
+    ATMOSPHERE_ACTIVITY_PREFIX, ActivityId, ActorId, GasId, GasReportId, GasTestId, HazardTag,
+    ModuleId, Reading, SpaceId, TimeWindow, Timestamp,
 };
 use permo_engine::Activity;
 use permo_mod_zones::SiteModel;
@@ -23,14 +23,27 @@ pub struct GasBook {
     tests: Vec<GasTest>,
     reports: Vec<GasReport>,
     atmospheres: BTreeMap<SpaceId, Atmosphere>,
-    /// The activity label of each test or report that made a space Unsafe,
-    /// by its id: built when recorded, from the pack and model of the time.
-    labels: BTreeMap<String, String>,
 }
 
 impl GasBook {
     pub fn new() -> GasBook {
         GasBook::default()
+    }
+
+    /// Restores a book from recorded parts, as given: the atmospheres are
+    /// never re-derived from the tests and reports (that would lose their
+    /// interleaving and the labels of the time). Only for rebuilding a site
+    /// from recorded effects or a checkpoint.
+    pub fn from_parts(
+        tests: Vec<GasTest>,
+        reports: Vec<GasReport>,
+        atmospheres: BTreeMap<SpaceId, Atmosphere>,
+    ) -> GasBook {
+        GasBook {
+            tests,
+            reports,
+            atmospheres,
+        }
     }
 
     /// Judges `readings` against the pack's `gases`. Failed gases and
@@ -111,8 +124,7 @@ impl GasBook {
             }
             (Outcome::Fail { failed }, _) => {
                 let label = test_label(model, &pack.gases, space, &readings, failed, &id);
-                self.labels.insert(id.to_string(), label);
-                self.mark_unsafe(space, &raised, now, id.as_str());
+                self.mark_unsafe(space, &raised, now, id.as_str(), &label);
             }
             _ => {}
         }
@@ -173,12 +185,9 @@ impl GasBook {
         }
         let leaves = leaves_under(model, space);
         let id = GasReportId::new(format!("GR-{}", self.reports.len() + 1));
-        self.labels.insert(
-            id.to_string(),
-            format!("Gas reported in {} (report {id})", reported.name),
-        );
+        let label = format!("Gas reported in {} (report {id})", reported.name);
         for leaf in &leaves {
-            self.mark_unsafe(leaf, &raised, now, id.as_str());
+            self.mark_unsafe(leaf, &raised, now, id.as_str(), &label);
         }
         self.reports.push(GasReport {
             id,
@@ -194,13 +203,15 @@ impl GasBook {
     }
 
     /// Makes `leaf` Unsafe with `tags` from `now`, or adds them to its
-    /// existing Unsafe state (keeping its `since`).
+    /// existing Unsafe state (keeping its `since`); `label` becomes its
+    /// text.
     fn mark_unsafe(
         &mut self,
         leaf: &SpaceId,
         tags: &BTreeSet<HazardTag>,
         now: Timestamp,
         source: &str,
+        label: &str,
     ) {
         let state = self
             .atmospheres
@@ -210,16 +221,19 @@ impl GasBook {
             Atmosphere::Unsafe {
                 tags: existing,
                 sources,
+                label: text,
                 ..
             } => {
                 existing.extend(tags.iter().cloned());
                 sources.push(source.to_string());
+                *text = label.to_string();
             }
             _ => {
                 *state = Atmosphere::Unsafe {
                     tags: tags.clone(),
                     since: now,
                     sources: vec![source.to_string()],
+                    label: label.to_string(),
                 };
             }
         }
@@ -238,23 +252,15 @@ impl GasBook {
             .iter()
             .filter_map(|(space, state)| {
                 let Atmosphere::Unsafe {
-                    tags,
-                    since,
-                    sources,
+                    tags, since, label, ..
                 } = state
                 else {
                     return None;
                 };
                 let volume = model.space_shape(space)?.clone();
-                let newest = sources.last().map(String::as_str).unwrap_or_default();
-                let label = self
-                    .labels
-                    .get(newest)
-                    .cloned()
-                    .unwrap_or_else(|| format!("Unsafe air in {space} ({newest})"));
                 Some(Activity {
-                    id: ActivityId::new(format!("atmosphere:{space}")),
-                    label,
+                    id: ActivityId::new(format!("{ATMOSPHERE_ACTIVITY_PREFIX}{space}")),
+                    label: label.clone(),
                     work_type: None,
                     volume,
                     window: TimeWindow {
@@ -286,6 +292,12 @@ impl GasBook {
             }
         }
         Evidence { covered, missing }
+    }
+
+    /// Every leaf space with a state, in id order (NeverTested leaves are
+    /// absent).
+    pub fn atmospheres(&self) -> &BTreeMap<SpaceId, Atmosphere> {
+        &self.atmospheres
     }
 
     /// Every test, in log order.

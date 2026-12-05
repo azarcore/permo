@@ -240,7 +240,10 @@ when and the tests and reports behind it), and the latest test; then the gas
 tests, newest first (id, room, Pass, Fail or Incomplete in words, the gases
 out of limit or not read, every reading, when, who and the instrument, and
 "Clear until" for a pass); the reports of gas; and the gases with their safe
-limits ("at least 19.5 and at most 23.5 % vol", "below 10 % LEL"). Gas
+limits ("at least 19.5 and at most 23.5 % vol", "below 10 % LEL"). A room
+the server said was clear shows "Test expired at <time>" once that time has
+passed on the device's clock (re-read every 15 seconds; no event comes when
+only time passes), here and in "Air here" on Check here. Gas
 testers (and site admins) also get "Record gas test": the room, the
 instrument and a reading per gas (empty means not read, so the test is
 incomplete). A reading outside its gas's limits is flagged as it is typed
@@ -254,10 +257,15 @@ in words with weight, never a verdict colour.
 On a **permit** with a gas-test control (confined-space entry, or work the
 matrix allows only after a gas test), the Controls card lists each room of the
 work covered by a passing test ("Level 2 office: clear until 16:35 (GT-1)")
-and the rooms no pass covers ("No passing gas test: Level 2 plant room");
-evidence the server could not give is never shown as covered. While Issue or Resume is offered and a
-room is not covered, the Waiting on panel says the step will be refused until a
-passing gas test covers every space of the work, naming them (SR-GAS-012).
+and the rooms no pass covers ("No passing gas test: Level 2 plant room"); a
+room whose pass has run out on the device's clock moves to the second list.
+Work partly outside the mapped rooms says so ("Part of the work is outside the
+mapped rooms: no gas test can cover it."). Evidence the server could not give
+is never shown as covered. While Issue or Resume is offered and a room is not
+covered, the Waiting on panel says the step will be refused until a passing
+gas test covers every space of the work, naming them (SR-GAS-012), or, for
+work outside the rooms, that it is refused and the permit must be created
+again inside the rooms.
 
 **Unsafe-air marking on the map.** A room whose air is unsafe (a failed test or
 a report, until a passing test) is marked: on the plans a gas symbol and wavy

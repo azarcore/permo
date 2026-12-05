@@ -409,14 +409,37 @@ confirms it by signature (`EvidenceLinked`). The control holds while every room
 the work overlaps is clear with a pass still valid; Issue and Resume are
 refused until then (`ControlsNotConfirmed`), and the permit view lists each
 room's test and the rooms no pass covers. A permit spanning two rooms needs a
-pass of each, and its control lasts until the earlier one ends. Work outside
-every room of the model can never be covered. The emergency override needs the
-same evidence (`GasEvidenceMissing`).
+pass of each, and its control lasts until the earlier one ends. Work any part
+of which is outside the rooms of the model (a corridor or open floor the model
+does not map as a room) can never be covered: the permit view says "Part of the
+work is outside the mapped rooms" and Issue explains why it is refused.
+
+The emergency override needs the same evidence (`GasEvidenceMissing`), and not
+only for a `gas-test` control already on the permit: when the matrix makes the
+work conditional on a gas test (hot work beside a confined-space entry, for
+example), the override needs that test too, even when the work is Red for
+another reason (an area closure, say) and so lists no controls. The override
+attaches the control and is refused, naming the rooms no pass covers, until a
+gas tester records a pass of each; a refused override changes nothing.
+
+When work outside the rooms gains a `gas-test` control (it is created as a
+confined-space entry, or a confined-space entry starts beside it), it can never
+be issued, resumed or overridden, and running work is suspended ("gas test no
+longer valid: part of the work is outside the mapped rooms"). Cancel the permit
+and create it again with its volume drawn inside the rooms (or have the site
+model extended to map the area as a room); then test the rooms it covers.
 
 When the pass stops counting (at its "clear until" time; a pass ending exactly
-now no longer counts), the site clock suspends every permit relying on it,
-overridden ones included ("control expired: gas-test"). Test again, then the
-issuer resumes the work. Plan retests before the 120 minutes run out.
+now no longer counts), every permit relying on it is suspended, overridden ones
+included ("control expired: gas-test" or "gas test no longer valid: ..."): by
+the site clock's tick, or earlier by the first command after that time that
+syncs gas evidence (a successful permit transition, an override, a gas test or
+report, pack activation, closing or reopening an area, an isolation command
+that changes what is locked out). Confirming a control, creating a permit, a
+check and granting or revoking a role do not. Test again, then the issuer
+resumes the work. Plan retests before the 120 minutes run out. The web app
+shows a pass as expired, and a room as not covered, once its time has passed
+on the device's clock, without waiting for the server.
 
 ### Reporting gas
 
@@ -431,7 +454,12 @@ authority.
 
 A report may name a level or the whole site: every room beneath it becomes
 unsafe, each to be cleared by its own test. A reported gas raises the hazards
-of both its limits (a report of oxygen raises deficiency and enrichment).
+of both its limits (a report of oxygen raises deficiency and enrichment). Only
+the rooms are marked: parts of the level the model does not map as rooms
+(corridors, open floor) are not, so work there is not stopped by a reported
+lack of oxygen (which reaches only the room itself), and a toxic or flammable
+report reaches only as far as the rooms' reach (H27 residual). Report on the
+nearest room, or have the area mapped as a room.
 
 ### Unsafe air
 
@@ -455,6 +483,12 @@ not how gas spreads: ventilation, drains and ducts can carry it further.
 The map marks an unsafe room with a gas symbol and wavy lines (never a verdict
 colour) and says "Unsafe air" in the list of spaces; the Gas tests screen lists
 every room's air.
+
+An unsafe room's air is held on the site under the id `atmosphere:<room>`, so
+area ids starting `atmosphere:` are reserved: closing an area under such an id
+is refused (`400`, nothing recorded). For the same reason a new site's model
+may not use ',' or ':' in a space id (site creation is refused with `400`);
+sites created before this rule keep loading.
 
 ### Clearing unsafe air
 

@@ -146,6 +146,23 @@ test("sr_web_002_map_shows_red_with_reasons", async ({ page }) => {
   await expect(panel.locator(".answer__reasons")).toContainText("gas-line-work");
   await expect(panel.locator(".answer__reasons")).toContainText("permit:GAS-1");
   await expect(panel.getByRole("link", { name: /GAS-1/ })).toBeVisible();
+
+  // Green: 12 hours from now the seed's permits (11-hour windows) are over,
+  // and nothing else reaches the roof access, so hot work there needs
+  // nothing at all.
+  await page.locator(".ask__pick").nth(1).click();
+  const time = page.getByRole("group", { name: "Time" });
+  await time.getByRole("radio", { name: "At a time" }).click();
+  const later = await page.evaluate(() => {
+    const d = new Date(Date.now() + 12 * 3_600_000);
+    const p = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+  });
+  await time.getByLabel("Date and time").fill(later);
+  await page.keyboard.press("Escape");
+  await expect(room(page, "L3-roof-access")).toHaveClass(/room--green/);
+  await expect(room(page, "L3-roof-access")).toHaveAttribute("aria-label", "Level 3 roof access, Allowed");
+  await expect(plantRoom).toHaveClass(/room--red/);
 });
 
 test("full_permit_life_with_signing", async ({ browser }) => {

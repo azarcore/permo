@@ -1335,8 +1335,8 @@ export interface components {
             override?: null | components["schemas"]["OverrideView"];
             /**
              * @description Why the caller, who holds the override role, still cannot override
-             *     the permit now: a plain-language reason from the gas or lockout
-             *     rules ("No passing gas test covers Level 2 office", "The air in
+             *     the permit now: a plain-language reason from the isolation, gas or
+             *     lockout rules ("The isolation is not verified", "No passing gas test covers Level 2 office", "The air in
              *     Level 2 plant room is unsafe", "LV board 2 is locked out"); null
              *     when the caller can override, lacks the role or is refused for
              *     another reason.

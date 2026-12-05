@@ -649,4 +649,42 @@ async fn permit_view_explains_blocked_override(_pool: PgPoolOptions, opts: PgCon
         view("alice", "MAINT").await["override_blocked"],
         Value::Null
     );
+
+    // Work that needs an isolation no Verified certificate gives.
+    ok(
+        &w,
+        &server,
+        "ian",
+        &format!("{SITE}/systems"),
+        json!({"system": {
+            "id": "feed",
+            "name": "Feeder",
+            "kind": "electrical",
+            "serves": ["L3-roof-access"],
+            "points": [{"id": "f1", "name": "Feeder breaker", "space": "L3-roof-access", "method": "Open, lock and tag"}],
+        }}),
+    )
+    .await;
+    create_permit(
+        &w,
+        &server,
+        "ELEC",
+        "electrical-work",
+        boxed([45.0, 20.0, 8.0], [46.0, 21.0, 9.0]),
+        json!([{"system": "feed", "need": "isolated"}]),
+    )
+    .await;
+    assert_eq!(
+        transition(&w, &server, "alice", "ELEC", "request").await,
+        json!({"result": "state", "state": "requested"})
+    );
+    let elec = view("oscar", "ELEC").await;
+    assert_eq!(elec["can_override"], false, "{elec}");
+    assert_eq!(
+        elec["override_blocked"], "The isolation is not verified",
+        "{elec}"
+    );
+    for who in ["alice", "ivan"] {
+        assert_eq!(view(who, "ELEC").await["override_blocked"], Value::Null);
+    }
 }

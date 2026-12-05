@@ -26,7 +26,6 @@ use permo_core::{
 use permo_events::WindowDto;
 use permo_events::dto::DecisionDto;
 use permo_events::{AREA_AUTHORITY, Command, RoleBook, SITE_ADMIN, SignatureInput, decode};
-use permo_mod_gas_tests::Evidence;
 use permo_mod_permits::{ActorContext, Permit, evidence_linked};
 use permo_service::SiteService;
 use permo_store::throttle::{LoginAttempt, UNKNOWN_IP};
@@ -1390,10 +1389,7 @@ fn permit_view(
                 .filter(|k| evidence_linked(runtime.site.packs(), k))
                 .cloned()
                 .collect(),
-            evidence: runtime.gas_evidence(&p.id, now).unwrap_or(Evidence {
-                covered: Vec::new(),
-                missing: Vec::new(),
-            }),
+            evidence: runtime.gas_evidence(&p.id, now),
         },
     )
 }

@@ -688,8 +688,8 @@ pub struct PermitView {
     #[schema(value_type = Vec<String>)]
     pub can_leave: Vec<CertificateId>,
     /// Why the caller, who holds the override role, still cannot override
-    /// the permit now: a plain-language reason from the gas or lockout
-    /// rules ("No passing gas test covers Level 2 office", "The air in
+    /// the permit now: a plain-language reason from the isolation, gas or
+    /// lockout rules ("The isolation is not verified", "No passing gas test covers Level 2 office", "The air in
     /// Level 2 plant room is unsafe", "LV board 2 is locked out"); null
     /// when the caller can override, lacks the role or is refused for
     /// another reason.
@@ -900,8 +900,9 @@ pub struct PermitAbilities {
     pub override_blocked: Option<String>,
     /// The control kinds the packs confirm by gas-test evidence.
     pub evidence_kinds: BTreeSet<ControlKindId>,
-    /// The gas-test evidence of the permit's volume now.
-    pub evidence: Evidence,
+    /// The gas-test evidence of the permit's volume now; `None` when the
+    /// runtime cannot say (shown as no evidence, never as satisfied).
+    pub evidence: Option<Evidence>,
 }
 
 /// `d` as a client reads it: a `SystemLockedOut` reason names the system
@@ -952,9 +953,10 @@ impl PermitView {
                     kind: c.control.kind.as_str().to_string(),
                     confirmed_by: c.confirmed_by.clone(),
                     valid_until: c.valid_until,
-                    evidence: evidence_kinds
-                        .contains(&c.control.kind)
-                        .then(|| ControlEvidenceView::from(&evidence)),
+                    evidence: evidence
+                        .as_ref()
+                        .filter(|_| evidence_kinds.contains(&c.control.kind))
+                        .map(ControlEvidenceView::from),
                 })
                 .collect(),
             last_decision: p.last_decision.as_ref().map(|d| decision_view(d, book)),

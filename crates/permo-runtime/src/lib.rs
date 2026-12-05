@@ -503,14 +503,13 @@ impl SiteRuntime {
     /// against the engine now). Reason, category, duration and a Red
     /// verdict are checked on execution.
     pub fn can_override(&self, actor: &ActorContext, id: &PermitId, now: Timestamp) -> bool {
-        self.permits.can_override(actor, id, now)
-            && self.isolation_gate(id).is_ok()
-            && self.override_blocker(id, now).is_none()
+        self.permits.can_override(actor, id, now) && self.override_blocker(id, now).is_none()
     }
 
     /// Why an actor who may otherwise override permit `id` (role, state and
     /// window pass, [`PermitBook::can_override`]) is still refused by the
-    /// lockout or gas rules, in plain language: "{system} is locked out",
+    /// isolation, lockout or gas rules, in plain language: "The isolation
+    /// is not verified", "{system} is locked out",
     /// "No passing gas test covers {spaces}" or "The air in {spaces} is
     /// unsafe". `None` when the actor cannot override for other reasons, or
     /// the rules allow it. Uses the same checks as [`Self::can_override`].
@@ -526,13 +525,22 @@ impl SiteRuntime {
         self.override_blocker(id, now)
     }
 
-    /// The lockout and gas rules that refuse an override of permit `id`
-    /// whoever asks (ruling R14 and gas tests design §5.3), first match:
-    /// a system the work needs live is locked out; an evidence-linked
+    /// The isolation, lockout and gas rules that refuse an override of
+    /// permit `id` whoever asks (rulings R14, T5-a and gas tests design
+    /// §5.3), first match: the isolation gate fails; a system the work needs live is locked out; an evidence-linked
     /// control is unmet with spaces lacking a passing test; the work is Red
     /// because of unsafe air (checked against the engine now).
     fn override_blocker(&self, id: &PermitId, now: Timestamp) -> Option<String> {
         let permit = self.permits.get(id)?;
+        match self.isolation_gate(id) {
+            Ok(()) => {}
+            Err(permo_mod_isolations::IsolationGateError::IsolationNotVerified { .. }) => {
+                return Some("The isolation is not verified".to_string());
+            }
+            Err(permo_mod_isolations::IsolationGateError::JoinedToLostIsolation { .. }) => {
+                return Some("The permit is joined to a lost isolation".to_string());
+            }
+        }
         let held = self.site.held_systems();
         let locked_out: Vec<String> = permit
             .systems_needing(Need::Live)

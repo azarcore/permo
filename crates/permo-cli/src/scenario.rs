@@ -18,9 +18,9 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use permo_core::{
-    ActivityId, ActorId, CertificateId, Clock, ControlKindId, Decision, ManualClock, Need,
-    PermitId, PointId, RoleId, SiteId, SpaceId, SystemId, SystemNeed, TimeWindow, Timestamp,
-    Verdict, WorkTypeId,
+    ActivityId, ActorId, CertificateId, Clock, ControlKindId, Decision, GasId, ManualClock, Need,
+    PermitId, PointId, Reading, RoleId, SiteId, SpaceId, SystemId, SystemNeed, TimeWindow,
+    Timestamp, Verdict, WorkTypeId,
 };
 use permo_events::dto::{error_name, reason_code_short, state_name};
 use permo_events::{
@@ -136,6 +136,11 @@ enum Action {
     /// Emergency override of a permit (spec §15.9): `reason`, `category`,
     /// `minutes`.
     Override,
+    /// A gas test of a leaf space: `space`, `readings` (gas id to decimal
+    /// string), `instrument`.
+    RecordGasTest,
+    /// A report of gas in any space: `space`, `gases`, `note`.
+    ReportGas,
 }
 
 /// One isolation point of a `define_system` step.
@@ -202,6 +207,14 @@ struct Step {
     category: Option<String>,
     /// Duration of an `override`, in minutes.
     minutes: Option<u32>,
+    /// Readings of a `record_gas_test`: gas id to decimal string.
+    readings: Option<BTreeMap<String, String>>,
+    /// Instrument of a `record_gas_test`.
+    instrument: Option<String>,
+    /// Gases of a `report_gas`.
+    gases: Option<Vec<String>>,
+    /// Note of a `report_gas`.
+    note: Option<String>,
     expect: Option<String>,
     expect_reason: Option<String>,
 }
@@ -314,6 +327,18 @@ enum Op {
     },
     ReopenArea {
         area: ActivityId,
+    },
+    RecordGasTest {
+        actor: ActorContext,
+        space: SpaceId,
+        readings: BTreeMap<GasId, Reading>,
+        instrument: String,
+    },
+    ReportGas {
+        actor: ActorContext,
+        space: SpaceId,
+        gases: Vec<GasId>,
+        note: String,
     },
 }
 
@@ -533,6 +558,21 @@ impl Executor for Memory {
                 done(rt.close_area(area, label, volume, window, now), |_| None)
             }
             Op::ReopenArea { area } => done(rt.reopen_area(&area, now), |_| None),
+            Op::RecordGasTest {
+                actor,
+                space,
+                readings,
+                instrument,
+            } => done(
+                rt.record_gas_test(&actor, &space, readings, instrument, now),
+                |_| None,
+            ),
+            Op::ReportGas {
+                actor,
+                space,
+                gases,
+                note,
+            } => done(rt.report_gas(&actor, &space, gases, note, now), |_| None),
         })
     }
 }
@@ -712,6 +752,13 @@ impl Executor for Recorded {
                 },
             ),
             Op::ReopenArea { area } => (admin, Command::ReopenArea { area }),
+            // Gas commands and events come with engine 0.5.0 (gas tests
+            // Task 4); until then gas scenarios run in memory only.
+            Op::RecordGasTest { .. } | Op::ReportGas { .. } => {
+                return Err(ScenarioError::Execution(
+                    "gas tests cannot be recorded before engine 0.5.0".into(),
+                ));
+            }
         };
         let body = self.command(actor, now, command).await?;
         Ok(match &body {
@@ -921,6 +968,35 @@ impl<E: Executor> Runner<'_, E> {
                         reason: need(index, "reason", step.reason.as_ref())?.clone(),
                         category: need(index, "category", step.category.as_ref())?.clone(),
                         minutes: *need(index, "minutes", step.minutes.as_ref())?,
+                    },
+                    Action::RecordGasTest => {
+                        let readings = need(index, "readings", step.readings.as_ref())?
+                            .iter()
+                            .map(|(gas, value)| {
+                                let reading = value.parse::<Reading>().map_err(|e| {
+                                    invalid(index, format!("reading {gas} = {value:?}: {e}"))
+                                })?;
+                                Ok((GasId::new(gas.as_str()), reading))
+                            })
+                            .collect::<Result<_, ScenarioError>>()?;
+                        Op::RecordGasTest {
+                            actor: self.actor(index, step)?,
+                            space: SpaceId::new(
+                                need(index, "space", step.space.as_ref())?.as_str(),
+                            ),
+                            readings,
+                            instrument: need(index, "instrument", step.instrument.as_ref())?
+                                .clone(),
+                        }
+                    }
+                    Action::ReportGas => Op::ReportGas {
+                        actor: self.actor(index, step)?,
+                        space: SpaceId::new(need(index, "space", step.space.as_ref())?.as_str()),
+                        gases: need(index, "gases", step.gases.as_ref())?
+                            .iter()
+                            .map(|g| GasId::new(g.as_str()))
+                            .collect(),
+                        note: step.note.clone().unwrap_or_default(),
                     },
                     Action::Check | Action::ExpectState => {
                         return Err(invalid(index, "unreachable action"));

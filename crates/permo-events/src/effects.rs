@@ -756,6 +756,9 @@ impl PermitRecord {
             last_decision: self.decision.as_ref().map(decision_of).transpose()?,
             systems,
             isolation_required,
+            // Not recorded before engine 0.5.0 (gas tests Task 4): kept from
+            // the prior permit, false for a new one.
+            gas_test_required: prior.is_some_and(|p| p.gas_test_required),
         })
     }
 }

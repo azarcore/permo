@@ -1,0 +1,100 @@
+# Gas tests §1 failure 3: a bad atmosphere is never forgotten. A fail does
+# not clear with time, nor with an incomplete test; only a later complete
+# passing test of the same space clears it.
+[scenario]
+name = "gas only pass clears"
+site = "sites/demo-building.toml"
+packs = ["../packs/facility-maintenance"]
+vocabulary = "../packs/_vocabulary/hazards.toml"
+start = "2026-11-23T07:00:00Z"
+
+[[actor]]
+id = "alice"
+roles = ["requester"]
+
+[[actor]]
+id = "bob"
+roles = ["area-authority"]
+
+[[actor]]
+id = "ivan"
+roles = ["issuer"]
+
+[[actor]]
+id = "gus"
+roles = ["gas-tester"]
+
+[[step]]
+action = "record_gas_test"
+actor = "gus"
+space = "L2-office"
+readings = { o2 = "20.9", lel = "14", h2s = "0", co = "0" }
+instrument = "PID-7"
+
+[[step]]
+action = "check"
+work_type = "facility-maintenance/hot-work"
+space = "L2-office"
+from = "2026-11-23T07:00:00Z"
+to = "2026-11-23T08:00:00Z"
+expect = "red"
+expect_reason = "atmosphere-unsafe:flammable-atmosphere:L2-office"
+
+# Hours later, still unsafe.
+[[step]]
+at = "2026-11-23T15:00:00Z"
+action = "check"
+work_type = "facility-maintenance/hot-work"
+space = "L2-office"
+from = "2026-11-23T15:00:00Z"
+to = "2026-11-23T16:00:00Z"
+expect = "red"
+expect_reason = "atmosphere-unsafe:flammable-atmosphere:L2-office"
+
+# An incomplete test (no hydrogen sulphide or CO reading) changes nothing.
+[[step]]
+action = "record_gas_test"
+actor = "gus"
+space = "L2-office"
+readings = { o2 = "20.9", lel = "0" }
+instrument = "PID-7"
+
+[[step]]
+action = "check"
+work_type = "facility-maintenance/hot-work"
+space = "L2-office"
+from = "2026-11-23T15:00:00Z"
+to = "2026-11-23T16:00:00Z"
+expect = "red"
+expect_reason = "atmosphere-unsafe:flammable-atmosphere:L2-office"
+
+# A pass of another room changes nothing either.
+[[step]]
+action = "record_gas_test"
+actor = "gus"
+space = "L2-plant-room"
+readings = { o2 = "20.9", lel = "0", h2s = "0", co = "0" }
+instrument = "PID-7"
+
+[[step]]
+action = "check"
+work_type = "facility-maintenance/hot-work"
+space = "L2-office"
+from = "2026-11-23T15:00:00Z"
+to = "2026-11-23T16:00:00Z"
+expect = "red"
+
+[[step]]
+action = "record_gas_test"
+actor = "gus"
+space = "L2-office"
+readings = { o2 = "20.9", lel = "0", h2s = "0", co = "0" }
+instrument = "PID-7"
+
+[[step]]
+action = "check"
+work_type = "facility-maintenance/hot-work"
+space = "L2-office"
+from = "2026-11-23T15:00:00Z"
+to = "2026-11-23T16:00:00Z"
+expect = "green"

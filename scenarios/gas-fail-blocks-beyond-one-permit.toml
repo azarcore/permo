@@ -1,0 +1,114 @@
+# Gas tests §1 failure 2, owner decision 1: a known bad reading blocks more
+# than the permit it was taken for. Hydrogen sulphide found for one
+# confined-space entry makes the space unsafe for every sensitive work type
+# there and nearby, and blocks approved work from being issued.
+[scenario]
+name = "gas fail blocks beyond one permit"
+site = "sites/demo-building.toml"
+packs = ["../packs/facility-maintenance"]
+vocabulary = "../packs/_vocabulary/hazards.toml"
+start = "2026-11-23T07:00:00Z"
+
+[[actor]]
+id = "alice"
+roles = ["requester"]
+
+[[actor]]
+id = "bob"
+roles = ["area-authority"]
+
+[[actor]]
+id = "ivan"
+roles = ["issuer"]
+
+[[actor]]
+id = "gus"
+roles = ["gas-tester"]
+
+[[step]]
+action = "create_permit"
+permit = "CSE"
+permit_type = "facility-maintenance/confined-space-entry"
+holder = "alice"
+space = "L2-plant-room"
+from = "2026-11-23T08:00:00Z"
+to = "2026-11-23T16:00:00Z"
+
+[[step]]
+action = "create_permit"
+permit = "GM"
+permit_type = "facility-maintenance/general-maintenance"
+holder = "alice"
+shape = { type = "box", min = { x = 12, y = 0, z = 4 }, max = { x = 14, y = 10, z = 8 } }
+from = "2026-11-23T08:00:00Z"
+to = "2026-11-23T16:00:00Z"
+
+[[step]]
+action = "transition"
+permit = "CSE"
+transition = "request"
+actor = "alice"
+expect = "requested"
+
+[[step]]
+action = "transition"
+permit = "GM"
+transition = "request"
+actor = "alice"
+expect = "requested"
+
+[[step]]
+action = "transition"
+permit = "GM"
+transition = "approve"
+actor = "bob"
+expect = "approved"
+
+[[step]]
+action = "record_gas_test"
+actor = "gus"
+space = "L2-plant-room"
+readings = { o2 = "20.9", lel = "0", h2s = "8", co = "0" }
+instrument = "PID-7"
+
+# The entry the test was taken for cannot be approved...
+[[step]]
+action = "transition"
+permit = "CSE"
+transition = "approve"
+actor = "bob"
+expect = "error:Blocked"
+expect_reason = "atmosphere-unsafe:toxic-atmosphere:L2-plant-room"
+
+# ...and general maintenance 2 m outside the room is blocked too.
+[[step]]
+action = "expect_state"
+permit = "GM"
+state = "approved_blocked"
+expect_reason = "atmosphere-unsafe:toxic-atmosphere:L2-plant-room"
+
+[[step]]
+at = "2026-11-23T08:00:00Z"
+action = "transition"
+permit = "GM"
+transition = "issue"
+actor = "ivan"
+expect = "error:Blocked"
+
+[[step]]
+action = "check"
+work_type = "facility-maintenance/work-at-height"
+space = "L2-plant-room"
+from = "2026-11-23T09:00:00Z"
+to = "2026-11-23T10:00:00Z"
+expect = "red"
+expect_reason = "atmosphere-unsafe:toxic-atmosphere:L2-plant-room"
+
+# Work far away is unaffected.
+[[step]]
+action = "check"
+work_type = "facility-maintenance/general-maintenance"
+space = "L3-roof-access"
+from = "2026-11-23T09:00:00Z"
+to = "2026-11-23T10:00:00Z"
+expect = "green"

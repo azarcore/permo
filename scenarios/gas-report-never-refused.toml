@@ -1,0 +1,125 @@
+# Gas tests §1, anti-goal 5: a gas report, and a failing test, are never
+# refused except for malformed input or an unknown space. Anyone with a site
+# role may report gas on a whole level; every room on it becomes unsafe and
+# active work there is suspended.
+[scenario]
+name = "gas report never refused"
+site = "sites/demo-building.toml"
+packs = ["../packs/facility-maintenance"]
+vocabulary = "../packs/_vocabulary/hazards.toml"
+start = "2026-11-23T07:00:00Z"
+
+[[actor]]
+id = "alice"
+roles = ["requester"]
+
+[[actor]]
+id = "bob"
+roles = ["area-authority"]
+
+[[actor]]
+id = "ivan"
+roles = ["issuer"]
+
+[[actor]]
+id = "gus"
+roles = ["gas-tester"]
+
+[[actor]]
+id = "carol"
+roles = ["requester"]
+
+[[actor]]
+id = "nobody"
+roles = []
+
+[[step]]
+action = "create_permit"
+permit = "HOT"
+permit_type = "facility-maintenance/hot-work"
+holder = "alice"
+shape = { type = "box", min = { x = 20, y = 0, z = 4 }, max = { x = 21, y = 10, z = 8 } }
+from = "2026-11-23T08:00:00Z"
+to = "2026-11-23T16:00:00Z"
+
+[[step]]
+action = "transition"
+permit = "HOT"
+transition = "request"
+actor = "alice"
+expect = "requested"
+
+[[step]]
+action = "transition"
+permit = "HOT"
+transition = "approve"
+actor = "bob"
+expect = "approved"
+
+[[step]]
+at = "2026-11-23T08:00:00Z"
+action = "transition"
+permit = "HOT"
+transition = "issue"
+actor = "ivan"
+expect = "active"
+
+[[step]]
+at = "2026-11-23T09:00:00Z"
+action = "report_gas"
+actor = "carol"
+space = "L2"
+gases = ["lel"]
+note = "Smell of gas by the lift"
+
+[[step]]
+action = "expect_state"
+permit = "HOT"
+state = "suspended_system"
+expect_reason = "atmosphere-unsafe:flammable-atmosphere:L2-office,L2-plant-room"
+
+# A failing test while the work is suspended is recorded too.
+[[step]]
+action = "record_gas_test"
+actor = "gus"
+space = "L2-office"
+readings = { o2 = "20.9", lel = "14", h2s = "0", co = "0" }
+instrument = "PID-7"
+
+# Refused: no site role, an unknown space, an unknown gas, no gas.
+[[step]]
+action = "report_gas"
+actor = "nobody"
+space = "L2"
+gases = ["lel"]
+expect = "error:NoSiteRole"
+
+[[step]]
+action = "report_gas"
+actor = "carol"
+space = "L9"
+gases = ["lel"]
+expect = "error:UnknownSpace"
+
+[[step]]
+action = "report_gas"
+actor = "carol"
+space = "L2"
+gases = ["chlorine"]
+expect = "error:UnknownGas"
+
+[[step]]
+action = "report_gas"
+actor = "carol"
+space = "L2"
+gases = []
+expect = "error:NoGasNamed"
+
+# Recording a test needs the gas tester role.
+[[step]]
+action = "record_gas_test"
+actor = "carol"
+space = "L2-office"
+readings = { o2 = "20.9", lel = "0", h2s = "0", co = "0" }
+instrument = "PID-7"
+expect = "error:Forbidden"

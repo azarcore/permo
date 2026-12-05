@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use permo_core::{
     ActivityId, ActorId, CertificateId, Control, ControlKindId, Decision, Need, PackRef, PermitId,
-    RoleId, SystemId, SystemNeed, TimeWindow, Timestamp, WorkTypeId,
+    RoleId, SpaceId, SystemId, SystemNeed, TimeWindow, Timestamp, WorkTypeId,
 };
 use permo_engine::SiteError;
 use permo_mod_isolations::IsolationGateError;
@@ -191,6 +191,11 @@ pub struct Permit {
     /// at creation, so a later pack activation neither adds nor drops the
     /// `Request` check.
     pub isolation_required: bool,
+    /// Whether the pack version the permit was created under marks its type
+    /// `gas_test = "required"` (gas tests design §5.3, mirroring R15): fixed
+    /// at creation. When true, the pack's evidence-linked control was
+    /// attached, unconfirmed, at creation.
+    pub gas_test_required: bool,
 }
 
 impl Permit {
@@ -261,6 +266,19 @@ pub enum PermitError {
     /// system with need Isolated.
     #[error("the permit type requires at least one system to be isolated")]
     IsolationRequired,
+    /// Confirming a control whose kind is confirmed by gas-test evidence in
+    /// the active packs, not by a signature (gas tests design §5.3).
+    #[error("this control is confirmed by a recorded gas test, not by a signature")]
+    EvidenceLinked,
+    /// Emergency override of a permit with an evidence-linked control that
+    /// is not confirmed and valid: an override never covers a missing gas
+    /// test. `spaces`: the leaf spaces of the work without a valid pass.
+    #[error("no valid passing gas test covers spaces {spaces:?}; an override cannot cover that")]
+    GasEvidenceMissing { spaces: Vec<SpaceId> },
+    /// Emergency override of a permit whose verdict is Red because of unsafe
+    /// air: an override never covers it.
+    #[error("the air in spaces {spaces:?} is unsafe; an override cannot cover that")]
+    AtmosphereUnsafe { spaces: Vec<SpaceId> },
     /// Leaving an isolation certificate in a state that does not allow it.
     #[error("the permit cannot leave the isolation certificate in its current state")]
     LeaveNotAllowed,

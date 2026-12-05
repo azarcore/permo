@@ -1,0 +1,152 @@
+# Gas tests §5.2, owner decision 1: a failing reading marks the space unsafe.
+# Flammable gas in the plant room suspends active hot work 10 m away; the
+# gas-line repair in a corner of the room itself, not sensitive to a
+# flammable atmosphere, continues.
+[scenario]
+name = "gas fail suspends hot work"
+site = "sites/demo-building.toml"
+packs = ["../packs/facility-maintenance"]
+vocabulary = "../packs/_vocabulary/hazards.toml"
+start = "2026-11-23T07:00:00Z"
+
+[[actor]]
+id = "alice"
+roles = ["requester"]
+
+[[actor]]
+id = "bob"
+roles = ["area-authority"]
+
+[[actor]]
+id = "ivan"
+roles = ["issuer"]
+
+[[actor]]
+id = "gus"
+roles = ["gas-tester"]
+
+[[actor]]
+id = "ian"
+roles = ["isolation-authority"]
+
+[[step]]
+action = "define_system"
+actor = "ian"
+system = "gas-supply"
+serves = ["L2-plant-room"]
+points = [{ id = "v1", name = "Gas valve", space = "L2-plant-room", method = "Close valve, lock and tag" }]
+
+[[step]]
+action = "plan_isolation"
+actor = "ian"
+certificate = "C1"
+systems = ["gas-supply"]
+
+[[step]]
+action = "lock_point"
+actor = "ian"
+certificate = "C1"
+system = "gas-supply"
+point = "v1"
+
+[[step]]
+action = "verify_isolation"
+actor = "ian"
+certificate = "C1"
+
+# Gas-line repair in the west corner of the plant room (x 0..1).
+[[step]]
+action = "create_permit"
+permit = "GAS"
+permit_type = "facility-maintenance/gas-line-work"
+holder = "alice"
+shape = { type = "box", min = { x = 0, y = 0, z = 4 }, max = { x = 1, y = 10, z = 8 } }
+from = "2026-11-23T08:00:00Z"
+to = "2026-11-23T16:00:00Z"
+needs = [{ system = "gas-supply", need = "isolated" }]
+
+[[step]]
+action = "join_isolation"
+actor = "alice"
+certificate = "C1"
+permit = "GAS"
+
+# Hot work at x 20..21: 19 m from the repair, 10 m from the plant room.
+[[step]]
+action = "create_permit"
+permit = "HOT"
+permit_type = "facility-maintenance/hot-work"
+holder = "alice"
+shape = { type = "box", min = { x = 20, y = 0, z = 4 }, max = { x = 21, y = 10, z = 8 } }
+from = "2026-11-23T08:00:00Z"
+to = "2026-11-23T16:00:00Z"
+
+[[step]]
+action = "transition"
+permit = "GAS"
+transition = "request"
+actor = "alice"
+expect = "requested"
+
+[[step]]
+action = "transition"
+permit = "GAS"
+transition = "approve"
+actor = "bob"
+expect = "approved"
+
+[[step]]
+action = "transition"
+permit = "HOT"
+transition = "request"
+actor = "alice"
+expect = "requested"
+
+[[step]]
+action = "transition"
+permit = "HOT"
+transition = "approve"
+actor = "bob"
+expect = "approved"
+
+[[step]]
+at = "2026-11-23T08:00:00Z"
+action = "transition"
+permit = "GAS"
+transition = "issue"
+actor = "ivan"
+expect = "active"
+
+[[step]]
+action = "transition"
+permit = "HOT"
+transition = "issue"
+actor = "ivan"
+expect = "active"
+
+[[step]]
+at = "2026-11-23T09:00:00Z"
+action = "record_gas_test"
+actor = "gus"
+space = "L2-plant-room"
+readings = { o2 = "20.9", lel = "14", h2s = "0", co = "0" }
+instrument = "PID-7"
+
+[[step]]
+action = "expect_state"
+permit = "HOT"
+state = "suspended_system"
+expect_reason = "atmosphere-unsafe:flammable-atmosphere:L2-plant-room"
+
+[[step]]
+action = "expect_state"
+permit = "GAS"
+state = "active"
+
+[[step]]
+action = "transition"
+permit = "HOT"
+transition = "resume"
+actor = "ivan"
+expect = "error:Blocked"
+expect_reason = "atmosphere-unsafe:flammable-atmosphere:L2-plant-room"

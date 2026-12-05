@@ -5,12 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::TimeDelta;
 use permo_core::{
-    ActorId, ControlKindId, Decision, ModuleId, Need, PermitId, ReasonCode, RoleId, SystemId,
-    SystemNeed, TimeWindow, Timestamp, Verdict,
+    ActorId, Control, ControlKindId, Decision, ModuleId, Need, PermitId, ReasonCode, RoleId,
+    SpaceId, SystemId, SystemNeed, TimeWindow, Timestamp, Verdict,
 };
 use permo_engine::{Activity, CheckRequest, Engine, RecheckOutcome, Site};
 use permo_mod_isolations::IsolationGateError;
-use permo_pack::{ControlDef, IsolationRule, OverrideRules, PackSet, TransitionName};
+use permo_pack::{
+    ControlDef, EvidenceKind, GasTestRule, IsolationRule, OverrideRules, PackSet, TransitionName,
+};
 use permo_spatial::Shape;
 
 use crate::model::{
@@ -211,6 +213,58 @@ pub fn locked_out_systems(decision: &Decision) -> Vec<SystemId> {
         .collect()
 }
 
+/// The spaces a decision reports unsafe air in (`AtmosphereUnsafe`
+/// reasons, gas tests design §5.3), in id order.
+pub fn atmosphere_spaces(decision: &Decision) -> Vec<SpaceId> {
+    decision
+        .reasons
+        .iter()
+        .filter_map(|r| match &r.code {
+            ReasonCode::AtmosphereUnsafe { spaces, .. } => Some(spaces.iter().cloned()),
+            _ => None,
+        })
+        .flatten()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// Whether control `kind` is confirmed by gas-test evidence in `packs`
+/// rather than by a signature.
+pub fn evidence_linked(packs: &PackSet, kind: &ControlKindId) -> bool {
+    packs
+        .control(kind)
+        .is_some_and(|d| d.evidence == Some(EvidenceKind::GasTest))
+}
+
+/// The evidence-linked control kinds attached to `permit` that are not
+/// confirmed and valid at `now`, in kind order.
+pub fn unconfirmed_evidence(
+    packs: &PackSet,
+    permit: &Permit,
+    now: Timestamp,
+) -> Vec<ControlKindId> {
+    permit
+        .controls
+        .iter()
+        .filter(|c| evidence_linked(packs, &c.control.kind) && !c.is_confirmed_at(now))
+        .map(|c| c.control.kind.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// The messages of the decision's reasons matching `pick`, joined.
+fn reasons_where(decision: &Decision, pick: impl Fn(&ReasonCode) -> bool) -> String {
+    decision
+        .reasons
+        .iter()
+        .filter(|r| pick(&r.code))
+        .map(|r| r.message.as_str())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// Replaces the permit's activity with the same activity, open-ended, so it
 /// keeps blocking until `Close` (spec §7.5). Nothing changes on error.
 fn keep_open_ended(site: &mut Site, permit: &Permit) -> Result<(), PermitError> {
@@ -322,7 +376,8 @@ impl PermitBook {
 
     /// The control kinds the permit's last decision requires that `actor`
     /// may confirm (see [`PermitBook::confirm_control`]) and that are not
-    /// confirmed and valid at `now`, in kind order.
+    /// confirmed and valid at `now`, in kind order. Evidence-linked kinds
+    /// are never listed: no one confirms them.
     pub fn confirmable_controls(
         &self,
         packs: &PackSet,
@@ -352,7 +407,9 @@ impl PermitBook {
             .map(|c| &c.kind)
             .collect::<BTreeSet<_>>()
             .into_iter()
-            .filter(|k| confirmable(packs, actor, k).is_ok() && !confirmed(k))
+            .filter(|k| {
+                !evidence_linked(packs, k) && confirmable(packs, actor, k).is_ok() && !confirmed(k)
+            })
             .cloned()
             .collect()
     }
@@ -362,7 +419,9 @@ impl PermitBook {
     /// the permit type's `max_duration_hours`. A duplicate id is reported as
     /// the duplicate activity it would become. `systems` are the systems the
     /// work needs isolated or live; the caller checks that they exist and
-    /// are not retired.
+    /// are not retired. When the permit type is `gas_test = "required"`,
+    /// the permit records it (`gas_test_required`) and carries the packs'
+    /// evidence-linked control, unconfirmed, from creation.
     #[allow(clippy::too_many_arguments)]
     pub fn create(
         &mut self,
@@ -390,6 +449,23 @@ impl PermitBook {
                 permo_engine::SiteError::DuplicateActivity(crate::model::permit_activity_id(&id)),
             ));
         }
+        let gas_test_required = pt.gas_test == GasTestRule::Required;
+        let mut controls = Vec::new();
+        if gas_test_required {
+            // Pack validation guarantees the evidence-linked control of a
+            // pack with a required type; fail closed if it is missing.
+            let kind = site
+                .packs()
+                .controls()
+                .into_iter()
+                .find(|c| c.evidence == Some(EvidenceKind::GasTest))
+                .map(|c| c.kind.clone())
+                .ok_or(PermitError::UnknownPermitType)?;
+            controls.push(AttachedControl::unconfirmed(Control {
+                kind,
+                params: BTreeMap::new(),
+            }));
+        }
         let permit = Permit {
             overrides: Vec::new(),
             id: id.clone(),
@@ -402,11 +478,12 @@ impl PermitBook {
             state: PermitState::Draft,
             approved: false,
             pack: pack.clone(),
-            controls: Vec::new(),
+            controls,
             signatures: Vec::new(),
             last_decision: None,
             systems,
             isolation_required: pt.isolation == IsolationRule::Required,
+            gas_test_required,
         };
         self.permits.insert(id, permit);
         Ok(())
@@ -576,7 +653,12 @@ impl PermitBook {
     /// (computed by the caller from the isolation book) must pass; and it
     /// never covers live work on a locked-out system (ruling R14): a Red
     /// verdict carrying any `SystemLockedOut` reason is refused
-    /// (`SystemLockedOut`). The
+    /// (`SystemLockedOut`). Nor does it ever cover gas (owner decision
+    /// 2026-12-05): after `iso_gate`, every evidence-linked control must be
+    /// confirmed and valid (`GasEvidenceMissing`, naming `gas_missing`, the
+    /// leaf spaces of the work without a valid pass, computed by the
+    /// caller), and a Red verdict carrying any `AtmosphereUnsafe` reason is
+    /// refused (`AtmosphereUnsafe`). The
     /// permit's activity is (re-)added to the site if missing. Nothing
     /// changes on error.
     #[allow(clippy::too_many_arguments)]
@@ -592,10 +674,16 @@ impl PermitBook {
         rules: &OverrideRules,
         now: Timestamp,
         iso_gate: Result<(), IsolationGateError>,
+        gas_missing: &[SpaceId],
     ) -> Result<PermitState, PermitError> {
         let permit = self.permits.get_mut(id).ok_or(PermitError::UnknownPermit)?;
         let from = override_admissible(permit, actor, now)?;
         iso_gate?;
+        if !unconfirmed_evidence(site.packs(), permit, now).is_empty() {
+            return Err(PermitError::GasEvidenceMissing {
+                spaces: gas_missing.to_vec(),
+            });
+        }
         let invalid = |m: String| Err(PermitError::InvalidOverride(m));
         if reason.trim().is_empty() || reason.chars().count() > MAX_REASON_CHARS {
             return invalid(format!(
@@ -629,6 +717,15 @@ impl PermitBook {
         if !locked.is_empty() {
             return Err(PermitError::SystemLockedOut { systems: locked });
         }
+        if decision
+            .reasons
+            .iter()
+            .any(|r| matches!(r.code, ReasonCode::AtmosphereUnsafe { .. }))
+        {
+            return Err(PermitError::AtmosphereUnsafe {
+                spaces: atmosphere_spaces(&decision),
+            });
+        }
         if site.activity(&permit.activity_id()).is_none() {
             site.add_activity(permit_activity(site, permit)?)
                 .map_err(PermitError::Site)?;
@@ -651,8 +748,10 @@ impl PermitBook {
     }
 
     /// Records confirmation of every attached control of `kind` (attaching
-    /// one if none is). The actor must hold the pack's `confirm_role`; an
-    /// undefined kind can be confirmed by nobody.
+    /// one if none is). A kind the active packs link to gas-test evidence is
+    /// never confirmed by a signature (`EvidenceLinked`). The actor must
+    /// hold the pack's `confirm_role`; an undefined kind can be confirmed by
+    /// nobody.
     pub fn confirm_control(
         &mut self,
         actor: &ActorContext,
@@ -662,6 +761,9 @@ impl PermitBook {
         now: Timestamp,
     ) -> Result<(), PermitError> {
         let permit = self.permits.get_mut(id).ok_or(PermitError::UnknownPermit)?;
+        if evidence_linked(packs, kind) {
+            return Err(PermitError::EvidenceLinked);
+        }
         let def = confirmable(packs, actor, kind)?;
         // Fail closed: an unrepresentable expiry is treated as already expired.
         let valid_until = def.valid_for_minutes.map(|m| {
@@ -694,6 +796,37 @@ impl PermitBook {
         Ok(())
     }
 
+    /// Sets the gas-test evidence of every attached control of `kind` on
+    /// permit `id`: `Some((tester, tested_at, valid_until))` confirms it as
+    /// by that pass, `None` makes it unconfirmed. Attaches nothing.
+    pub fn set_evidence(
+        &mut self,
+        id: &PermitId,
+        kind: &ControlKindId,
+        evidence: Option<(ActorId, Timestamp, Timestamp)>,
+    ) -> Result<(), PermitError> {
+        let permit = self.permits.get_mut(id).ok_or(PermitError::UnknownPermit)?;
+        for c in permit
+            .controls
+            .iter_mut()
+            .filter(|c| &c.control.kind == kind)
+        {
+            match &evidence {
+                Some((by, at, until)) => {
+                    c.confirmed_by = Some(by.clone());
+                    c.confirmed_at = Some(*at);
+                    c.valid_until = Some(*until);
+                }
+                None => {
+                    c.confirmed_by = None;
+                    c.confirmed_at = None;
+                    c.valid_until = None;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Applies engine re-check outcomes (spec §15.4). Red suspends Active
     /// permits (by system) and blocks Approved ones; non-Red unblocks Approved.
     /// A Conditional outcome attaches new controls (unconfirmed) to Approved
@@ -707,7 +840,9 @@ impl PermitBook {
     /// except when a system it needs live becomes held: an override never
     /// covers live work on a locked-out system (ruling R14), so a decision
     /// carrying `SystemLockedOut` suspends it by the system, the reason
-    /// naming the lockout.
+    /// naming the lockout. Nor does it cover unsafe air (gas tests design
+    /// §5.3): a decision carrying `AtmosphereUnsafe` suspends it by the
+    /// system, `"override cannot cover unsafe air: …"`.
     /// An Active permit
     /// suspended by Red because of a current override names it in its
     /// reason: `"override of permit <id> by <actor> (<category>): …"`.
@@ -749,22 +884,24 @@ impl PermitBook {
                     };
                 }
                 (PermitState::ActiveOverridden { .. }, _) => {
-                    let locked = locked_out_systems(&o.decision);
-                    if locked.is_empty() {
-                        attach_controls(permit, &o.decision);
-                    } else {
-                        let lockouts = o
-                            .decision
-                            .reasons
-                            .iter()
-                            .filter(|r| matches!(r.code, ReasonCode::SystemLockedOut { .. }))
-                            .map(|r| r.message.as_str())
-                            .collect::<Vec<_>>()
-                            .join("; ");
+                    let lockouts = reasons_where(&o.decision, |c| {
+                        matches!(c, ReasonCode::SystemLockedOut { .. })
+                    });
+                    let unsafe_air = reasons_where(&o.decision, |c| {
+                        matches!(c, ReasonCode::AtmosphereUnsafe { .. })
+                    });
+                    if !locked_out_systems(&o.decision).is_empty() {
                         permit.state = PermitState::Suspended {
                             by_system: true,
                             reason: format!("override cannot cover live work: {lockouts}"),
                         };
+                    } else if !atmosphere_spaces(&o.decision).is_empty() {
+                        permit.state = PermitState::Suspended {
+                            by_system: true,
+                            reason: format!("override cannot cover unsafe air: {unsafe_air}"),
+                        };
+                    } else {
+                        attach_controls(permit, &o.decision);
                     }
                 }
                 (PermitState::Approved { .. }, true) => {
@@ -839,8 +976,9 @@ impl PermitBook {
     /// (its activity removed), `Approved { blocked: <Red> }`, or
     /// `Suspended { by_system: true, reason: "override expired…" }`; an
     /// expired control (`valid_until <= now`)
-    /// suspends an Active permit. Returns the permits whose state changed, in
-    /// id order.
+    /// suspends an Active permit, and an expired evidence-linked control an
+    /// ActiveOverridden one too (an override never covers gas). Returns the
+    /// permits whose state changed, in id order.
     pub fn tick(
         &mut self,
         site: &mut Site,
@@ -848,6 +986,13 @@ impl PermitBook {
         now: Timestamp,
     ) -> Result<Vec<PermitId>, PermitError> {
         let mut changed = Vec::new();
+        let evidence_kinds: BTreeSet<ControlKindId> = site
+            .packs()
+            .controls()
+            .into_iter()
+            .filter(|c| c.evidence == Some(EvidenceKind::GasTest))
+            .map(|c| c.kind.clone())
+            .collect();
         for permit in self.permits.values_mut() {
             let live = matches!(
                 permit.state,
@@ -894,11 +1039,13 @@ impl PermitBook {
                 changed.push(permit.id.clone());
                 continue;
             }
-            if permit.state == PermitState::Active {
+            let overridden = matches!(permit.state, PermitState::ActiveOverridden { .. });
+            if permit.state == PermitState::Active || overridden {
                 let expired: BTreeSet<&str> = permit
                     .controls
                     .iter()
                     .filter(|c| c.valid_until.is_some_and(|v| v <= now))
+                    .filter(|c| !overridden || evidence_kinds.contains(&c.control.kind))
                     .map(|c| c.control.kind.as_str())
                     .collect();
                 if !expired.is_empty() {
@@ -916,7 +1063,7 @@ impl PermitBook {
 }
 
 /// Engine request for the permit's own work, excluding its own activity.
-fn check_request(permit: &Permit) -> CheckRequest {
+pub fn check_request(permit: &Permit) -> CheckRequest {
     CheckRequest {
         work_type: permit.work_type.clone(),
         volume: permit.volume.clone(),

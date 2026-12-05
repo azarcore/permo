@@ -28,8 +28,8 @@ fn all_shipped_scenarios_pass() {
     files.sort();
     assert_eq!(
         files.len(),
-        14,
-        "expected fourteen passing scenarios: {files:?}"
+        20,
+        "expected twenty passing scenarios: {files:?}"
     );
     for f in files {
         let report = run_scenario(&f).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
@@ -109,11 +109,40 @@ fn passing_scenarios() -> Vec<PathBuf> {
     files
 }
 
+/// The gas scenarios: their commands are recorded from engine 0.5.0 (gas
+/// tests Task 4), so until then they run in memory only.
+const GAS_SCENARIOS: [&str; 6] = [
+    "gas-fail-blocks-beyond-one-permit.toml",
+    "gas-fail-suspends-hot-work.toml",
+    "gas-only-pass-clears.toml",
+    "gas-report-never-refused.toml",
+    "gas-test-required.toml",
+    "override-needs-gas-test.toml",
+];
+
+#[test]
+fn gas_scenarios_are_shipped() {
+    let names: Vec<String> = passing_scenarios()
+        .iter()
+        .filter_map(|p| p.file_name()?.to_str().map(str::to_string))
+        .collect();
+    for g in GAS_SCENARIOS {
+        assert!(names.iter().any(|n| n == g), "{g} missing: {names:?}");
+    }
+}
+
 #[sqlx::test]
 async fn sr_aud_005_all_scenarios_record_and_replay(pool: sqlx::PgPool) {
     let store = permo_store::Store::from_pool(pool);
     store.migrate().await.unwrap();
-    let files = passing_scenarios();
+    let files: Vec<PathBuf> = passing_scenarios()
+        .into_iter()
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| !GAS_SCENARIOS.contains(&n))
+        })
+        .collect();
     assert_eq!(files.len(), 14, "{files:?}");
     for f in files {
         let report = permo_cli::scenario::run_scenario_recorded(&f, &store)

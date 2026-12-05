@@ -23,6 +23,7 @@ permo-spatial = { path = "../permo-spatial" }
 permo-pack = { path = "../permo-pack" }
 permo-engine = { path = "../permo-engine" }
 permo-runtime = { path = "../permo-runtime" }
+permo-mod-gas-tests = { path = "../../modules/permo-mod-gas-tests" }
 permo-mod-isolations = { path = "../../modules/permo-mod-isolations" }
 permo-mod-permits = { path = "../../modules/permo-mod-permits" }
 permo-mod-zones = { path = "../../modules/permo-mod-zones" }

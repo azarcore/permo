@@ -1,0 +1,127 @@
+# Gas tests §5.3, owner decision 3: an emergency override never covers gas.
+# It cannot start a confined-space entry without the passing test Issue
+# would need, nor hot work Red because of unsafe air; and a fail suspends
+# overridden work.
+[scenario]
+name = "override needs gas test"
+site = "sites/demo-building.toml"
+packs = ["../packs/facility-maintenance"]
+vocabulary = "../packs/_vocabulary/hazards.toml"
+start = "2026-11-23T07:00:00Z"
+
+[[actor]]
+id = "alice"
+roles = ["requester"]
+
+[[actor]]
+id = "bob"
+roles = ["area-authority"]
+
+[[actor]]
+id = "ivan"
+roles = ["issuer"]
+
+[[actor]]
+id = "gus"
+roles = ["gas-tester"]
+
+[[actor]]
+id = "oscar"
+roles = ["override-authority"]
+
+[[step]]
+action = "create_permit"
+permit = "CSE"
+permit_type = "facility-maintenance/confined-space-entry"
+holder = "alice"
+space = "L2-plant-room"
+from = "2026-11-23T07:00:00Z"
+to = "2026-11-23T16:00:00Z"
+
+[[step]]
+action = "transition"
+permit = "CSE"
+transition = "request"
+actor = "alice"
+expect = "requested"
+
+# The area is closed: the entry is Red, as an override would cover.
+[[step]]
+action = "close_area"
+area = "closed"
+space = "L2-plant-room"
+from = "2026-11-23T07:00:00Z"
+to = "2026-11-23T16:00:00Z"
+
+[[step]]
+action = "override"
+actor = "oscar"
+permit = "CSE"
+reason = "Casualty in the plant room"
+category = "life-safety"
+minutes = 60
+expect = "error:GasEvidenceMissing"
+
+[[step]]
+action = "record_gas_test"
+actor = "gus"
+space = "L2-plant-room"
+readings = { o2 = "20.9", lel = "0", h2s = "0", co = "0" }
+instrument = "PID-7"
+
+[[step]]
+action = "override"
+actor = "oscar"
+permit = "CSE"
+reason = "Casualty in the plant room"
+category = "life-safety"
+minutes = 60
+expect = "active_overridden"
+
+# Hot work 10 m from a room with flammable gas: no override.
+[[step]]
+action = "create_permit"
+permit = "HOT"
+permit_type = "facility-maintenance/hot-work"
+holder = "alice"
+shape = { type = "box", min = { x = 30, y = 0, z = 4 }, max = { x = 31, y = 10, z = 8 } }
+from = "2026-11-23T07:00:00Z"
+to = "2026-11-23T16:00:00Z"
+
+[[step]]
+action = "transition"
+permit = "HOT"
+transition = "request"
+actor = "alice"
+expect = "requested"
+
+[[step]]
+action = "record_gas_test"
+actor = "gus"
+space = "L2-office"
+readings = { o2 = "20.9", lel = "14", h2s = "0", co = "0" }
+instrument = "PID-7"
+
+[[step]]
+action = "override"
+actor = "oscar"
+permit = "HOT"
+reason = "Burst main"
+category = "asset-protection"
+minutes = 60
+expect = "error:AtmosphereUnsafe"
+
+# Toxic gas in the plant room suspends the overridden entry.
+[[step]]
+at = "2026-11-23T07:30:00Z"
+action = "record_gas_test"
+actor = "gus"
+space = "L2-plant-room"
+readings = { o2 = "20.9", lel = "0", h2s = "8", co = "0" }
+instrument = "PID-7"
+
+[[step]]
+action = "expect_state"
+permit = "CSE"
+state = "suspended_system"
+expect_reason = "atmosphere-unsafe:toxic-atmosphere:L2-plant-room"

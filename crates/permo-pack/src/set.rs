@@ -409,12 +409,19 @@ impl PackSet {
     }
 
     /// The first pack, in pack order, that defines gases, with its ref.
-    /// Activation refuses sets where more than one pack defines gases.
+    /// The site runtime's activation refuses sets where more than one pack
+    /// defines gases (ruling P2).
     pub fn gas_pack(&self) -> Option<(&PackRef, &Pack)> {
+        self.gas_packs().into_iter().next()
+    }
+
+    /// Every pack that defines gases, with its ref, in pack order.
+    pub fn gas_packs(&self) -> Vec<(&PackRef, &Pack)> {
         self.packs
             .iter()
             .zip(self.refs.iter())
-            .find(|(p, _)| !p.gases.is_empty())
+            .filter(|(p, _)| !p.gases.is_empty())
             .map(|(p, r)| (r, p))
+            .collect()
     }
 }

@@ -11,25 +11,29 @@
 //! Site runtime: composes the site, engine, building model and permit book
 //! into one single-writer object; every change triggers re-checks (spec §15.4).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use permo_core::{
-    ActivityId, ActorId, CertificateId, ControlKindId, Decision, ModuleId, Need, PermitId, PointId,
-    RoleId, SystemId, SystemNeed, TimeWindow, Timestamp, WorkTypeId,
+    ATMOSPHERE_ACTIVITY_PREFIX, ActivityId, ActorId, CertificateId, ControlKindId, Decision, GasId,
+    GasReportId, GasTestId, ModuleId, Need, PermitId, PointId, Reading, RoleId, SpaceId, SystemId,
+    SystemNeed, TimeWindow, Timestamp, WorkTypeId,
 };
-use permo_engine::{CheckRequest, Engine, EngineError, RecheckOutcome, Site, SiteError};
+use permo_engine::{Activity, CheckRequest, Engine, EngineError, RecheckOutcome, Site, SiteError};
 use permo_mod_conflicts::ConflictsModule;
+use permo_mod_gas_tests::{Atmosphere, Evidence, GasBook, GasError, Outcome};
 use permo_mod_isolations::{
     CertificateState, IsolationBook, IsolationError, IsolationsModule, System,
 };
 use permo_mod_permits::{
-    ActorContext, Override, PermitBook, PermitError, PermitState, PermitsModule, Transition,
-    permit_activity_id,
+    ActorContext, AttachedControl, Override, PermitBook, PermitError, PermitState, PermitsModule,
+    Transition, atmosphere_spaces, check_request, evidence_linked, permit_activity_id,
+    unconfirmed_evidence,
 };
 use permo_mod_zones::{SiteModel, ZonesModule, closure_activity};
 use permo_module::{Module, ModuleRegistry, RegistryError};
 use permo_pack::{
-    AREA_AUTHORITY, ISOLATION_AUTHORITY, PackSet, SITE_ADMIN, SignableAction, TransitionName,
+    AREA_AUTHORITY, EvidenceKind, ISOLATION_AUTHORITY, PackSet, SITE_ADMIN, SignableAction,
+    TransitionName,
 };
 use permo_spatial::{Aabb, GeometryError, Shape};
 
@@ -60,14 +64,29 @@ pub enum RuntimeError {
     /// hold: only the permit holder puts on its "personal lock".
     #[error("only the holder of permit {permit} may join it to an isolation certificate")]
     NotHolder { permit: PermitId },
-    /// Reporting an isolation lost by an actor holding no role at the site.
-    #[error("reporting an isolation lost needs a role at the site")]
+    /// Reporting an isolation lost, or gas, by an actor holding no role at
+    /// the site.
+    #[error("reporting a lost isolation or gas needs a role at the site")]
     NoSiteRole,
     /// Activating packs that do not define every isolation statement while
     /// some certificate is not Removed: its loss report, leave and removal
     /// could no longer be signed (ruling R16).
     #[error("isolation certificates are in use: the packs must define every isolation statement")]
     IsolationStatementsMissing,
+    #[error(transparent)]
+    Gas(#[from] GasError),
+    /// Activating packs that drop the gases, the evidence-linked control or
+    /// a gas statement while some space is Unsafe: it could no longer be
+    /// tested clear, nor more gas reported (gas tests design §6, mirroring
+    /// ruling R16).
+    #[error(
+        "a space has unsafe air: the packs must keep the gases, the gas-test control and both gas statements"
+    )]
+    GasStatementsRequired,
+    /// Activating packs of which more than one defines gases (ruling P2):
+    /// the limits a reading is judged by would be ambiguous.
+    #[error("more than one pack defines gases")]
+    GasPacksConflict,
 }
 
 /// The result of a permit transition: the permit's new state and the
@@ -122,6 +141,45 @@ pub fn isolation_statements_kept(book: &IsolationBook, packs: &PackSet) -> bool 
             .all(|a| packs.statement(*a).is_some())
 }
 
+/// The pack role that records gas tests (besides [`SITE_ADMIN`]).
+pub const GAS_TESTER: &str = "gas-tester";
+
+/// The gas actions, each signed with a pack statement.
+pub const GAS_ACTIONS: [SignableAction; 2] =
+    [SignableAction::RecordGasTest, SignableAction::ReportGas];
+
+/// Whether `packs` may be active over `book` (gas tests design §6, the R16
+/// mirror): while any leaf space is Unsafe, the packs define gases, an
+/// evidence-linked control and a statement for every gas action, so the
+/// space can still be tested clear and more gas reported.
+pub fn gas_statements_kept(book: &GasBook, packs: &PackSet) -> bool {
+    let unsafe_air = book
+        .atmospheres()
+        .values()
+        .any(|a| matches!(a, Atmosphere::Unsafe { .. }));
+    !unsafe_air
+        || (packs.gas_pack().is_some()
+            && packs
+                .controls()
+                .iter()
+                .any(|c| c.evidence == Some(EvidenceKind::GasTest))
+            && GAS_ACTIONS.iter().all(|a| packs.statement(*a).is_some()))
+}
+
+/// Whether permit state `s` still takes gas-test evidence: every state
+/// before the work is completed or ended.
+fn takes_evidence(s: &PermitState) -> bool {
+    matches!(
+        s,
+        PermitState::Draft
+            | PermitState::Requested
+            | PermitState::Approved { .. }
+            | PermitState::Active
+            | PermitState::ActiveOverridden { .. }
+            | PermitState::Suspended { .. }
+    )
+}
+
 /// One site's state. All mutating methods take `&mut self` (single writer).
 #[derive(Clone)]
 pub struct SiteRuntime {
@@ -131,6 +189,9 @@ pub struct SiteRuntime {
     pub permits: PermitBook,
     /// Systems and isolation certificates (isolations design §5.1, §5.2).
     pub isolations: IsolationBook,
+    /// Gas tests, gas reports and each leaf space's atmosphere (gas tests
+    /// design §5.2).
+    pub gas: GasBook,
     /// Every re-check performed, in order, until drained.
     recheck_log: Vec<RecheckOutcome>,
 }
@@ -158,6 +219,7 @@ impl SiteRuntime {
             model,
             permits: PermitBook::new(),
             isolations: IsolationBook::new(),
+            gas: GasBook::new(),
             recheck_log: Vec::new(),
         })
     }
@@ -199,7 +261,12 @@ impl SiteRuntime {
     }
 
     /// Activates a new pack set (spec §15.4: activating a pack version
-    /// triggers a site-wide re-check). The engine is built and the site's
+    /// triggers a site-wide re-check). Refused when isolation statements
+    /// would go while certificates are in use
+    /// (`IsolationStatementsMissing`), when more than one pack defines gases
+    /// (`GasPacksConflict`), and when the gases, the evidence-linked control
+    /// or a gas statement would go while a space is Unsafe
+    /// (`GasStatementsRequired`). The engine is built and the site's
     /// activities recomputed before anything is swapped in, so on any error
     /// the runtime is unchanged.
     pub fn activate_packs(
@@ -210,10 +277,18 @@ impl SiteRuntime {
         if !isolation_statements_kept(&self.isolations, &packs) {
             return Err(RuntimeError::IsolationStatementsMissing);
         }
+        if packs.gas_packs().len() > 1 {
+            return Err(RuntimeError::GasPacksConflict);
+        }
+        if !gas_statements_kept(&self.gas, &packs) {
+            return Err(RuntimeError::GasStatementsRequired);
+        }
         let engine = build_engine(&packs)?;
         self.site.replace_packs(packs)?;
         self.engine = engine;
-        Ok(self.recheck_everything(now))
+        let mut outcomes = self.recheck_everything(now);
+        outcomes.extend(self.sync_gas(now)?);
+        Ok(outcomes)
     }
 
     /// Swaps in a pack set as recorded (rebuilding a site from recorded
@@ -233,7 +308,9 @@ impl SiteRuntime {
     /// `SiteState`: every re-check must be recorded in an event, which
     /// `SiteState::upgrade` does.
     pub fn recheck_all(&mut self, now: Timestamp) -> Vec<RecheckOutcome> {
-        self.recheck_everything(now)
+        let outcomes = self.recheck_everything(now);
+        self.sync_evidence(now);
+        outcomes
     }
 
     /// Drains the log of every re-check performed so far, in the order
@@ -257,7 +334,9 @@ impl SiteRuntime {
             .activity(&id)
             .ok_or(RuntimeError::UnknownArea(id))?
             .reach_bounds;
-        Ok(self.recheck_over(&bounds, now))
+        let outcomes = self.recheck_over(&bounds, now);
+        self.sync_evidence(now);
+        Ok(outcomes)
     }
 
     /// The areas closed and not yet reopened (closures added by
@@ -285,7 +364,9 @@ impl SiteRuntime {
             .ok_or_else(|| RuntimeError::UnknownArea(id.clone()))?
             .reach_bounds;
         self.site.remove_activity(id);
-        Ok(self.recheck_over(&bounds, now))
+        let outcomes = self.recheck_over(&bounds, now);
+        self.sync_evidence(now);
+        Ok(outcomes)
     }
 
     /// Creates a Draft permit (see [`PermitBook::create`]). Every system in
@@ -313,6 +394,8 @@ impl SiteRuntime {
                 return Err(IsolationError::DuplicateSystem(n.system.clone()).into());
             }
         }
+        // No evidence sync here: creation has no time, and a Draft needs no
+        // confirmed control; the next transition syncs it.
         Ok(self
             .permits
             .create(&self.site, id, permit_type, holder, volume, window, systems)?)
@@ -381,6 +464,7 @@ impl SiteRuntime {
                 self.recheck_over(&bounds, now);
             }
         }
+        self.sync_gas(now)?;
         Ok(TransitionOutcome { state, left })
     }
 
@@ -401,8 +485,11 @@ impl SiteRuntime {
     /// gate passes and no system the permit needs live is held (an override
     /// never skips isolation nor covers live work on a locked-out system,
     /// ruling R14): what [`Self::override_permit`] would refuse whatever the
-    /// request. Reason, category, duration and a Red verdict are checked on
-    /// execution.
+    /// request. Nor does an override ever cover gas (gas tests design
+    /// §5.3): every evidence-linked control must be confirmed and valid, and
+    /// the permit's work must not be Red because of unsafe air (checked
+    /// against the engine now). Reason, category, duration and a Red
+    /// verdict are checked on execution.
     pub fn can_override(&self, actor: &ActorContext, id: &PermitId, now: Timestamp) -> bool {
         let Some(permit) = self.permits.get(id) else {
             return false;
@@ -412,7 +499,14 @@ impl SiteRuntime {
             .systems_needing(Need::Live)
             .iter()
             .any(|s| held.get(s).is_some_and(|c| !c.is_empty()));
-        self.permits.can_override(actor, id, now) && self.isolation_gate(id).is_ok() && !locked_out
+        let allowed = self.permits.can_override(actor, id, now)
+            && self.isolation_gate(id).is_ok()
+            && !locked_out
+            && unconfirmed_evidence(self.site.packs(), permit, now).is_empty();
+        allowed && {
+            let d = self.engine.check(&self.site, &check_request(permit), now);
+            atmosphere_spaces(&d).is_empty()
+        }
     }
 
     /// The control kinds of permit `id` that `actor` may confirm and that
@@ -458,6 +552,10 @@ impl SiteRuntime {
             PermitError::InvalidOverride("the active packs define no override rules".into())
         })?;
         let gate = self.isolation_gate(id);
+        let gas_missing = self
+            .gas_evidence(id, now)
+            .map(|e| e.missing)
+            .unwrap_or_default();
         let state = self.permits.override_permit(
             &mut self.site,
             &self.engine,
@@ -469,6 +567,7 @@ impl SiteRuntime {
             &rules,
             now,
             gate,
+            &gas_missing,
         )?;
         let bounds = self
             .site
@@ -477,6 +576,7 @@ impl SiteRuntime {
         if let Some(bounds) = bounds {
             self.recheck_over(&bounds, now);
         }
+        self.sync_gas(now)?;
         Ok(state)
     }
 
@@ -491,6 +591,7 @@ impl SiteRuntime {
     pub fn tick(&mut self, now: Timestamp) -> Result<Vec<PermitId>, RuntimeError> {
         let expired = self.permits.tick(&mut self.site, &self.engine, now)?;
         self.recheck_everything(now);
+        self.sync_gas(now)?;
         Ok(expired)
     }
 
@@ -509,7 +610,9 @@ impl SiteRuntime {
             return Vec::new();
         }
         self.site.set_held_systems(held);
-        self.recheck_everything(now)
+        let outcomes = self.recheck_everything(now);
+        self.sync_evidence(now);
+        outcomes
     }
 
     /// Creates or replaces a system (isolation authority or site admin).
@@ -732,6 +835,233 @@ impl SiteRuntime {
             .collect();
         self.sync_held(now);
         Ok(suspended)
+    }
+
+    /// Gas tests, gas reports and atmospheres.
+    pub fn gas(&self) -> &GasBook {
+        &self.gas
+    }
+
+    /// The gas-test evidence of permit `id`'s work volume at `now` (gas
+    /// tests design §5.3); `None` for an unknown permit.
+    pub fn gas_evidence(&self, id: &PermitId, now: Timestamp) -> Option<Evidence> {
+        let permit = self.permits.get(id)?;
+        Some(self.gas.evidence(&self.model, &permit.volume, now))
+    }
+
+    /// Records a signed gas test of a leaf space (gas tester or site
+    /// admin) as `GT-<n>`, judged against the active gas pack. A fail makes
+    /// the space Unsafe, which re-checks every gated activity; a pass clears
+    /// it and becomes evidence. Unchanged on error.
+    pub fn record_gas_test(
+        &mut self,
+        actor: &ActorContext,
+        space: &SpaceId,
+        readings: BTreeMap<GasId, Reading>,
+        instrument: String,
+        now: Timestamp,
+    ) -> Result<GasTestId, RuntimeError> {
+        require_role(actor, &[GAS_TESTER, SITE_ADMIN])?;
+        let before = self.gas.clone();
+        let id = self
+            .gas
+            .record_test(
+                &self.model,
+                self.site.packs(),
+                space,
+                readings,
+                instrument,
+                &actor.id,
+                now,
+            )?
+            .id
+            .clone();
+        if let Err(e) = self.sync_gas(now) {
+            self.gas = before;
+            return Err(e);
+        }
+        Ok(id)
+    }
+
+    /// Records a report of gas in any space, by any actor holding a role at
+    /// the site (`NoSiteRole` otherwise), as `GR-<n>`: every leaf at or
+    /// beneath it becomes Unsafe, which re-checks every gated activity.
+    /// Never refused otherwise, except for malformed input or an unknown
+    /// space. Unchanged on error.
+    pub fn report_gas(
+        &mut self,
+        actor: &ActorContext,
+        space: &SpaceId,
+        gases: Vec<GasId>,
+        note: String,
+        now: Timestamp,
+    ) -> Result<GasReportId, RuntimeError> {
+        if actor.roles.is_empty() {
+            return Err(RuntimeError::NoSiteRole);
+        }
+        let before = self.gas.clone();
+        let id = self
+            .gas
+            .report(
+                &self.model,
+                self.site.packs(),
+                space,
+                gases,
+                note,
+                &actor.id,
+                now,
+            )?
+            .id
+            .clone();
+        if let Err(e) = self.sync_gas(now) {
+            self.gas = before;
+            return Err(e);
+        }
+        Ok(id)
+    }
+
+    /// The atmosphere activities on the site, in id order.
+    fn atmosphere_activities(&self) -> Vec<Activity> {
+        self.site
+            .activities()
+            .map(|ia| &ia.activity)
+            .filter(|a| {
+                a.id.as_str().starts_with(ATMOSPHERE_ACTIVITY_PREFIX)
+                    && a.source == ModuleId::new(permo_mod_gas_tests::MODULE_ID)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Replaces the site's atmosphere activities with the gas book's;
+    /// returns whether they changed. Unchanged on error.
+    fn sync_atmosphere(&mut self) -> Result<bool, RuntimeError> {
+        let wanted = self.gas.activities(&self.model);
+        let current = self.atmosphere_activities();
+        if wanted == current {
+            return Ok(false);
+        }
+        for a in &current {
+            self.site.remove_activity(&a.id);
+        }
+        for (i, a) in wanted.iter().enumerate() {
+            if let Err(e) = self.site.add_activity(a.clone()) {
+                for added in wanted.iter().take(i) {
+                    self.site.remove_activity(&added.id);
+                }
+                for old in current {
+                    // Re-adding activities that were just indexed cannot fail.
+                    let _ = self.site.add_activity(old);
+                }
+                return Err(e.into());
+            }
+        }
+        Ok(true)
+    }
+
+    /// After a gas command, permit transition, override, activation or tick
+    /// (gas tests design §5.3, §5.4): hands the atmosphere activities to the
+    /// site and, if they changed, re-checks every gated activity (as
+    /// [`Self::sync_held`] does for held systems, so commands that change
+    /// no atmosphere record no extra re-check); then syncs the evidence of
+    /// every evidence-linked control. Returns the re-check outcomes.
+    fn sync_gas(&mut self, now: Timestamp) -> Result<Vec<RecheckOutcome>, RuntimeError> {
+        let outcomes = if self.sync_atmosphere()? {
+            self.recheck_everything(now)
+        } else {
+            Vec::new()
+        };
+        self.sync_evidence(now);
+        Ok(outcomes)
+    }
+
+    /// Whether control `c` is confirmed by a recorded pass (its tester, time
+    /// and expiry), not by a signature.
+    fn confirmed_by_test(&self, c: &AttachedControl) -> bool {
+        self.gas.tests().iter().any(|t| {
+            t.outcome == Outcome::Pass
+                && c.confirmed_by.as_ref() == Some(&t.tested_by)
+                && c.confirmed_at == Some(t.tested_at)
+                && c.valid_until == t.valid_until
+        })
+    }
+
+    /// Writes the gas-test evidence of every permit still taking it into
+    /// its evidence-linked controls: when every leaf space of its work has a
+    /// valid pass, the control is confirmed as by the earliest-expiring of
+    /// them (its tester and time); otherwise a confirmation by a test is
+    /// cleared. A signature made under packs without the evidence link is
+    /// kept until it expires. An Active or ActiveOverridden permit whose
+    /// control was confirmed and no longer is, is suspended by the system:
+    /// "gas test no longer valid: {spaces}".
+    fn sync_evidence(&mut self, now: Timestamp) {
+        let packs = self.site.packs();
+        let mut changes = Vec::new();
+        for p in self.permits.permits() {
+            if !takes_evidence(&p.state) {
+                continue;
+            }
+            let kinds: BTreeSet<&ControlKindId> = p
+                .controls
+                .iter()
+                .map(|c| &c.control.kind)
+                .filter(|k| evidence_linked(packs, k))
+                .collect();
+            if kinds.is_empty() {
+                continue;
+            }
+            let evidence = self.gas.evidence(&self.model, &p.volume, now);
+            let pass = if evidence.satisfied() {
+                evidence
+                    .covered
+                    .iter()
+                    .min_by_key(|(_, _, until)| *until)
+                    .and_then(|(_, test, until)| {
+                        let t = self.gas.tests().iter().find(|t| &t.id == test)?;
+                        Some((t.tested_by.clone(), t.tested_at, *until))
+                    })
+            } else {
+                None
+            };
+            for kind in kinds {
+                let attached: Vec<&AttachedControl> = p
+                    .controls
+                    .iter()
+                    .filter(|c| &c.control.kind == kind)
+                    .collect();
+                let signed = attached
+                    .iter()
+                    .any(|c| c.confirmed_by.is_some() && !self.confirmed_by_test(c));
+                if pass.is_none() && signed {
+                    continue;
+                }
+                let was = attached.iter().all(|c| c.is_confirmed_at(now));
+                let lost = was && pass.is_none();
+                changes.push((
+                    p.id.clone(),
+                    kind.clone(),
+                    pass.clone(),
+                    lost.then(|| evidence.missing.clone()),
+                ));
+            }
+        }
+        for (id, kind, pass, lost) in changes {
+            // The permit and its controls were just read.
+            let _ = self.permits.set_evidence(&id, &kind, pass);
+            if let Some(missing) = lost {
+                let spaces = if missing.is_empty() {
+                    "no tested space".to_string()
+                } else {
+                    missing
+                        .iter()
+                        .map(SpaceId::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                self.permits
+                    .suspend_by_system(&id, &format!("gas test no longer valid: {spaces}"));
+            }
+        }
     }
 }
 

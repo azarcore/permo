@@ -1,0 +1,778 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+//! Gas tests wired into permits and the site runtime (gas tests design
+//! §5.2–§5.4): the evidence gate, unsafe-air re-checks and suspension, and
+//! the override rules.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use chrono::{TimeZone, Utc};
+use permo_core::{
+    ActivityId, ActorId, CertificateId, ControlKindId, GasId, GasReportId, GasTestId, Need,
+    PermitId, PointId, Reading, ReasonCode, RoleId, SpaceId, SystemId, SystemNeed, TimeWindow,
+    Timestamp, WorkTypeId,
+};
+use permo_mod_gas_tests::GasError;
+use permo_mod_isolations::{IsolationPoint, System};
+use permo_mod_permits::{ActorContext, PermitError, PermitState, Transition};
+use permo_mod_zones::load_site_model;
+use permo_pack::{PackSet, load_pack, load_pack_from_sources, load_vocabulary, read_pack_sources};
+use permo_runtime::{RuntimeError, SiteRuntime};
+use permo_spatial::{Aabb, Shape, Vec3};
+
+const VOCAB: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../packs/_vocabulary/hazards.toml"
+);
+const FACILITY: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../packs/facility-maintenance"
+);
+/// The 0.3.0 pack (no gases; `gas-test` signature-confirmed), vendored for
+/// golden replays.
+const FACILITY_0_3: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../permo-events/tests/golden/facility-maintenance-v3"
+);
+const BUILDING: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../scenarios/sites/demo-building.toml"
+);
+
+const CONFINED: &str = "facility-maintenance/confined-space-entry";
+const GAS: &str = "facility-maintenance/gas-line-work";
+const HOT: &str = "facility-maintenance/hot-work";
+const PLANT: &str = "L2-plant-room";
+const OFFICE: &str = "L2-office";
+
+fn packs(dir: &str) -> PackSet {
+    let vocab = load_vocabulary(Path::new(VOCAB)).unwrap();
+    PackSet::new(vec![load_pack(Path::new(dir)).unwrap()], &vocab, vec![]).unwrap()
+}
+
+fn runtime_with(dir: &str) -> SiteRuntime {
+    let model = load_site_model(Path::new(BUILDING)).unwrap();
+    SiteRuntime::new(model, packs(dir)).unwrap()
+}
+
+/// The 0.4.0 pack (gases; confined-space entry requires a gas test).
+fn runtime() -> SiteRuntime {
+    runtime_with(FACILITY)
+}
+
+fn at(h: u32, m: u32) -> Timestamp {
+    Utc.with_ymd_and_hms(2026, 11, 23, h, m, 0).unwrap()
+}
+
+fn win(h0: u32, h1: u32) -> TimeWindow {
+    TimeWindow::new(at(h0, 0), Some(at(h1, 0))).unwrap()
+}
+
+fn actor(id: &str, role: &str) -> ActorContext {
+    ActorContext {
+        id: ActorId::new(id),
+        roles: BTreeSet::from([RoleId::new(role)]),
+    }
+}
+
+fn alice() -> ActorContext {
+    actor("alice", "requester")
+}
+fn carol() -> ActorContext {
+    actor("carol", "requester")
+}
+fn bob() -> ActorContext {
+    actor("bob", "area-authority")
+}
+fn ivan() -> ActorContext {
+    actor("ivan", "issuer")
+}
+fn gus() -> ActorContext {
+    actor("gus", "gas-tester")
+}
+fn oscar() -> ActorContext {
+    actor("oscar", "override-authority")
+}
+
+fn pid(s: &str) -> PermitId {
+    PermitId::new(s)
+}
+fn sp(s: &str) -> SpaceId {
+    SpaceId::new(s)
+}
+fn gas_test() -> ControlKindId {
+    ControlKindId::new("gas-test")
+}
+
+fn space(rt: &SiteRuntime, id: &str) -> Shape {
+    rt.model.space_shape(&sp(id)).unwrap().clone()
+}
+
+/// A slab of L2 at x 15..16, 5 m east of the L2 plant room (x 0..10):
+/// within the reach of a flammable atmosphere there.
+fn near_plant_room() -> Shape {
+    Shape::Box(Aabb {
+        min: Vec3 {
+            x: 15.0,
+            y: 0.0,
+            z: 4.0,
+        },
+        max: Vec3 {
+            x: 16.0,
+            y: 10.0,
+            z: 8.0,
+        },
+    })
+}
+
+/// The L2 plant room and the L2 office in one volume (x 5..25).
+fn plant_and_office() -> Shape {
+    Shape::Box(Aabb {
+        min: Vec3 {
+            x: 5.0,
+            y: 1.0,
+            z: 4.5,
+        },
+        max: Vec3 {
+            x: 25.0,
+            y: 9.0,
+            z: 7.5,
+        },
+    })
+}
+
+fn readings(values: &[(&str, &str)]) -> BTreeMap<GasId, Reading> {
+    values
+        .iter()
+        .map(|(g, v)| (GasId::new(*g), v.parse().unwrap()))
+        .collect()
+}
+
+fn clean() -> BTreeMap<GasId, Reading> {
+    readings(&[("o2", "20.9"), ("lel", "0"), ("h2s", "0"), ("co", "0")])
+}
+
+/// Flammable gas at 14 % LEL: a fail raising `flammable-atmosphere`.
+fn flammable() -> BTreeMap<GasId, Reading> {
+    readings(&[("o2", "20.9"), ("lel", "14"), ("h2s", "0"), ("co", "0")])
+}
+
+fn pass(rt: &mut SiteRuntime, space: &str, now: Timestamp) -> GasTestId {
+    rt.record_gas_test(&gus(), &sp(space), clean(), "PID-7".into(), now)
+        .unwrap()
+}
+
+fn fail(rt: &mut SiteRuntime, space: &str, now: Timestamp) -> GasTestId {
+    rt.record_gas_test(&gus(), &sp(space), flammable(), "PID-7".into(), now)
+        .unwrap()
+}
+
+fn go(rt: &mut SiteRuntime, who: &ActorContext, id: &str, t: Transition, now: Timestamp) {
+    rt.permit_transition(who, &pid(id), t, now)
+        .unwrap_or_else(|e| panic!("{id}: {e:?}"));
+}
+
+fn state(rt: &SiteRuntime, id: &str) -> PermitState {
+    rt.permits.get(&pid(id)).unwrap().state.clone()
+}
+
+fn create(rt: &mut SiteRuntime, id: &str, ty: &str, volume: Shape, window: TimeWindow) {
+    create_needing(rt, id, ty, volume, window, vec![]);
+}
+
+fn create_needing(
+    rt: &mut SiteRuntime,
+    id: &str,
+    ty: &str,
+    volume: Shape,
+    window: TimeWindow,
+    systems: Vec<SystemNeed>,
+) {
+    rt.permit_create(pid(id), ty, ActorId::new("alice"), volume, window, systems)
+        .unwrap();
+}
+
+/// Requested and approved at 07:00 / 07:30.
+fn approved(rt: &mut SiteRuntime, id: &str, ty: &str, volume: Shape) {
+    create(rt, id, ty, volume, win(8, 12));
+    go(rt, &alice(), id, Transition::Request, at(7, 0));
+    go(rt, &bob(), id, Transition::Approve, at(7, 30));
+}
+
+/// Hot work next to the plant room, Active from 08:00.
+fn hot_active(rt: &mut SiteRuntime) {
+    approved(rt, "hot", HOT, near_plant_room());
+    go(rt, &ivan(), "hot", Transition::Issue, at(8, 0));
+    assert_eq!(state(rt, "hot"), PermitState::Active);
+}
+
+fn suspended_reason(rt: &SiteRuntime, id: &str) -> String {
+    match state(rt, id) {
+        PermitState::Suspended {
+            by_system: true,
+            reason,
+        } => reason,
+        other => panic!("{id}: expected suspended by the system, got {other:?}"),
+    }
+}
+
+fn gas_control(rt: &SiteRuntime, id: &str) -> permo_mod_permits::AttachedControl {
+    rt.permits
+        .get(&pid(id))
+        .unwrap()
+        .controls
+        .iter()
+        .find(|c| c.control.kind == gas_test())
+        .unwrap()
+        .clone()
+}
+
+fn closure(rt: &mut SiteRuntime, area: &str, volume: Shape, now: Timestamp) {
+    rt.close_area(
+        ActivityId::new(area),
+        "Closed".into(),
+        volume,
+        win(7, 12),
+        now,
+    )
+    .unwrap();
+}
+
+fn override_(rt: &mut SiteRuntime, id: &str, now: Timestamp) -> Result<PermitState, RuntimeError> {
+    rt.override_permit(
+        &oscar(),
+        &pid(id),
+        "Burst main".into(),
+        "asset-protection".into(),
+        120,
+        now,
+    )
+}
+
+#[test]
+fn sr_gas_001_issue_refused_without_covering_pass() {
+    let mut rt = runtime();
+    let volume = space(&rt, PLANT);
+    approved(&mut rt, "cse", CONFINED, volume);
+    let err = rt
+        .permit_transition(&ivan(), &pid("cse"), Transition::Issue, at(8, 0))
+        .unwrap_err();
+    assert_eq!(
+        err,
+        RuntimeError::Permit(PermitError::ControlsNotConfirmed(vec![gas_test()]))
+    );
+    assert_eq!(state(&rt, "cse"), PermitState::Approved { blocked: false });
+
+    // A pass of the plant room confirms the control as evidence.
+    let id = pass(&mut rt, PLANT, at(8, 5));
+    assert_eq!(id, GasTestId::new("GT-1"));
+    let c = gas_control(&rt, "cse");
+    assert_eq!(c.confirmed_by, Some(ActorId::new("gus")));
+    assert_eq!(c.confirmed_at, Some(at(8, 5)));
+    assert_eq!(c.valid_until, Some(at(10, 5)));
+    go(&mut rt, &ivan(), "cse", Transition::Issue, at(8, 10));
+    assert_eq!(state(&rt, "cse"), PermitState::Active);
+}
+
+#[test]
+fn permit_spanning_untested_leaf_refused() {
+    let mut rt = runtime();
+    approved(&mut rt, "cse", CONFINED, plant_and_office());
+    pass(&mut rt, PLANT, at(7, 45));
+    let err = rt
+        .permit_transition(&ivan(), &pid("cse"), Transition::Issue, at(8, 0))
+        .unwrap_err();
+    assert_eq!(
+        err,
+        RuntimeError::Permit(PermitError::ControlsNotConfirmed(vec![gas_test()]))
+    );
+    let evidence = rt.gas_evidence(&pid("cse"), at(8, 0)).unwrap();
+    assert_eq!(evidence.missing, vec![sp(OFFICE)]);
+    assert!(!evidence.satisfied());
+    assert!(rt.gas_evidence(&pid("nope"), at(8, 0)).is_none());
+
+    pass(&mut rt, OFFICE, at(8, 5));
+    // The confirmer is the earliest-expiring covering pass's tester.
+    let c = gas_control(&rt, "cse");
+    assert_eq!(c.confirmed_at, Some(at(7, 45)));
+    assert_eq!(c.valid_until, Some(at(9, 45)));
+    go(&mut rt, &ivan(), "cse", Transition::Issue, at(8, 10));
+}
+
+#[test]
+fn sr_gas_002_fail_suspends_sensitive_active_work_nearby() {
+    let mut rt = runtime();
+    hot_active(&mut rt);
+    let id = fail(&mut rt, PLANT, at(9, 0));
+    assert_eq!(id, GasTestId::new("GT-1"));
+    let reason = suspended_reason(&rt, "hot");
+    assert!(
+        reason.contains("Flammable gas 14 % LEL in Level 2 plant room (test GT-1)"),
+        "{reason}"
+    );
+    // The atmosphere is an activity on the site, not an area closure.
+    let aid = ActivityId::new("atmosphere:L2-plant-room");
+    assert!(rt.site.activity(&aid).is_some());
+    assert!(rt.closed_areas().is_empty());
+    // New hot work nearby is Red with the atmosphere reason.
+    let d = rt.check(
+        &WorkTypeId::new(HOT),
+        near_plant_room(),
+        win(9, 10),
+        at(9, 1),
+    );
+    assert!(d.verdict.is_red(), "{d:?}");
+    assert!(d.reasons.iter().any(|r| matches!(
+        &r.code,
+        ReasonCode::AtmosphereUnsafe { spaces, .. } if spaces == &vec![sp(PLANT)]
+    )));
+    // Resume stays refused until a pass clears the space.
+    let err = rt
+        .permit_transition(&ivan(), &pid("hot"), Transition::Resume, at(9, 10))
+        .unwrap_err();
+    assert!(
+        matches!(err, RuntimeError::Permit(PermitError::Blocked(_))),
+        "{err:?}"
+    );
+    pass(&mut rt, PLANT, at(9, 20));
+    assert!(rt.site.activity(&aid).is_none());
+    go(&mut rt, &ivan(), "hot", Transition::Resume, at(9, 30));
+    assert_eq!(state(&rt, "hot"), PermitState::Active);
+}
+
+/// Pack 0.4.0 requires gas-line work to name a system it needs isolated:
+/// `gas-supply` in the plant room, under the Verified certificate
+/// `c-supply` the permit joins.
+fn gas_line_active(rt: &mut SiteRuntime) {
+    let ian = actor("ian", "isolation-authority");
+    rt.define_system(
+        &ian,
+        System {
+            id: SystemId::new("gas-supply"),
+            name: "Gas supply".into(),
+            kind: "process".into(),
+            serves: vec![sp(PLANT)],
+            points: vec![IsolationPoint {
+                id: PointId::new("v1"),
+                name: "Valve 1".into(),
+                space: sp(PLANT),
+                method: "Close, lock and tag".into(),
+            }],
+            retired: false,
+        },
+    )
+    .unwrap();
+    let c = CertificateId::new("c-supply");
+    rt.plan_isolation(&ian, c.clone(), vec![SystemId::new("gas-supply")])
+        .unwrap();
+    rt.lock_point(
+        &ian,
+        &c,
+        &SystemId::new("gas-supply"),
+        &PointId::new("v1"),
+        at(6, 0),
+    )
+    .unwrap();
+    rt.verify_isolation(&ian, &c, at(6, 5)).unwrap();
+    let volume = space(rt, PLANT);
+    create_needing(
+        rt,
+        "gas",
+        GAS,
+        volume,
+        win(8, 12),
+        vec![SystemNeed {
+            system: SystemId::new("gas-supply"),
+            need: Need::Isolated,
+        }],
+    );
+    rt.join_isolation(&alice(), &c, &pid("gas")).unwrap();
+    go(rt, &alice(), "gas", Transition::Request, at(7, 0));
+    go(rt, &bob(), "gas", Transition::Approve, at(7, 30));
+    go(rt, &ivan(), "gas", Transition::Issue, at(8, 0));
+    assert_eq!(state(rt, "gas"), PermitState::Active);
+}
+
+#[test]
+fn gas_line_repair_continues_beside_fail() {
+    let mut rt = runtime();
+    gas_line_active(&mut rt);
+    // Flammable gas in the plant room: gas-line work is not sensitive to it.
+    fail(&mut rt, PLANT, at(9, 0));
+    assert_eq!(state(&rt, "gas"), PermitState::Active);
+    let d = rt.check(
+        &WorkTypeId::new(HOT),
+        near_plant_room(),
+        win(9, 10),
+        at(9, 1),
+    );
+    assert!(d.verdict.is_red(), "{d:?}");
+    // Toxic gas is another matter: everyone breathes the room's air.
+    rt.record_gas_test(
+        &gus(),
+        &sp(PLANT),
+        readings(&[("o2", "20.9"), ("lel", "0"), ("h2s", "8"), ("co", "0")]),
+        "PID-7".into(),
+        at(9, 30),
+    )
+    .unwrap();
+    let reason = suspended_reason(&rt, "gas");
+    assert!(reason.contains("(test GT-2)"), "{reason}");
+}
+
+#[test]
+fn sr_gas_004_fail_and_report_never_refused() {
+    let mut rt = runtime();
+    hot_active(&mut rt);
+    // A requester-only actor reports gas on the whole level.
+    let report = rt
+        .report_gas(
+            &carol(),
+            &sp("L2"),
+            vec![GasId::new("lel")],
+            "Smell of gas by the lift".into(),
+            at(9, 0),
+        )
+        .unwrap();
+    assert_eq!(report, GasReportId::new("GR-1"));
+    let reason = suspended_reason(&rt, "hot");
+    assert!(
+        reason.contains("Gas reported in Level 2 (report GR-1)"),
+        "{reason}"
+    );
+    // A failing test while the permit's work was running is recorded too.
+    rt.permit_transition(&ivan(), &pid("hot"), Transition::Resume, at(9, 5))
+        .unwrap_err();
+    assert_eq!(fail(&mut rt, PLANT, at(9, 10)), GasTestId::new("GT-1"));
+
+    // Only malformed input, an unknown space or a caller without a site
+    // role is refused.
+    let nobody = ActorContext {
+        id: ActorId::new("nobody"),
+        roles: BTreeSet::new(),
+    };
+    assert_eq!(
+        rt.report_gas(
+            &nobody,
+            &sp(PLANT),
+            vec![GasId::new("co")],
+            String::new(),
+            at(9, 20)
+        ),
+        Err(RuntimeError::NoSiteRole)
+    );
+    assert_eq!(
+        rt.report_gas(
+            &carol(),
+            &sp("nowhere"),
+            vec![GasId::new("co")],
+            String::new(),
+            at(9, 20)
+        ),
+        Err(RuntimeError::Gas(GasError::UnknownSpace(sp("nowhere"))))
+    );
+    assert!(matches!(
+        rt.record_gas_test(&carol(), &sp(PLANT), clean(), "PID-7".into(), at(9, 20)),
+        Err(RuntimeError::Permit(PermitError::Forbidden { .. }))
+    ));
+    assert_eq!(rt.gas().tests().len(), 1);
+    assert_eq!(rt.gas().reports().len(), 1);
+}
+
+#[test]
+fn sr_gas_006_override_refused_without_gas_evidence() {
+    let mut rt = runtime();
+    let volume = space(&rt, PLANT);
+    create(&mut rt, "cse", CONFINED, volume, win(8, 12));
+    go(&mut rt, &alice(), "cse", Transition::Request, at(7, 0));
+    // A closure makes the work Red: an override would normally cover that.
+    let volume = space(&rt, PLANT);
+    closure(&mut rt, "closed", volume, at(7, 10));
+    assert!(!rt.can_override(&oscar(), &pid("cse"), at(7, 20)));
+    assert_eq!(
+        override_(&mut rt, "cse", at(7, 20)),
+        Err(RuntimeError::Permit(PermitError::GasEvidenceMissing {
+            spaces: vec![sp(PLANT)]
+        }))
+    );
+    assert_eq!(state(&rt, "cse"), PermitState::Requested);
+
+    // With a valid pass, the override covers the closure (but not the air).
+    pass(&mut rt, PLANT, at(7, 30));
+    assert!(rt.can_override(&oscar(), &pid("cse"), at(7, 40)));
+    let s = override_(&mut rt, "cse", at(7, 40)).unwrap();
+    assert!(matches!(s, PermitState::ActiveOverridden { .. }), "{s:?}");
+}
+
+#[test]
+fn sr_gas_006_override_refused_in_unsafe_air() {
+    let mut rt = runtime();
+    create(&mut rt, "hot", HOT, near_plant_room(), win(8, 12));
+    go(&mut rt, &alice(), "hot", Transition::Request, at(7, 0));
+    fail(&mut rt, PLANT, at(7, 10));
+    let err = rt
+        .permit_transition(&bob(), &pid("hot"), Transition::Approve, at(7, 20))
+        .unwrap_err();
+    assert!(
+        matches!(err, RuntimeError::Permit(PermitError::Blocked(_))),
+        "{err:?}"
+    );
+    assert!(!rt.can_override(&oscar(), &pid("hot"), at(7, 30)));
+    assert_eq!(
+        override_(&mut rt, "hot", at(7, 30)),
+        Err(RuntimeError::Permit(PermitError::AtmosphereUnsafe {
+            spaces: vec![sp(PLANT)]
+        }))
+    );
+    assert_eq!(state(&rt, "hot"), PermitState::Requested);
+}
+
+#[test]
+fn sr_gas_006_fail_suspends_overridden_work() {
+    let mut rt = runtime();
+    create(&mut rt, "hot", HOT, near_plant_room(), win(8, 12));
+    go(&mut rt, &alice(), "hot", Transition::Request, at(7, 0));
+    closure(&mut rt, "closed", near_plant_room(), at(7, 10));
+    let s = override_(&mut rt, "hot", at(8, 0)).unwrap();
+    assert!(matches!(s, PermitState::ActiveOverridden { .. }), "{s:?}");
+    fail(&mut rt, PLANT, at(8, 30));
+    let reason = suspended_reason(&rt, "hot");
+    assert!(
+        reason.starts_with("override cannot cover unsafe air: ")
+            && reason.contains("Flammable gas 14 % LEL in Level 2 plant room (test GT-1)"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn sr_gas_007_confined_space_requires_test_recorded_at_creation() {
+    let mut rt = runtime_with(FACILITY_0_3);
+    let volume = space(&rt, PLANT);
+    create(&mut rt, "old", CONFINED, volume, win(8, 12));
+    assert!(!rt.permits.get(&pid("old")).unwrap().gas_test_required);
+    assert!(rt.permits.get(&pid("old")).unwrap().controls.is_empty());
+
+    rt.activate_packs(packs(FACILITY), at(7, 0)).unwrap();
+    // Still in flight, still not required: issued with no gas test.
+    go(&mut rt, &alice(), "old", Transition::Request, at(7, 10));
+    go(&mut rt, &bob(), "old", Transition::Approve, at(7, 20));
+    go(&mut rt, &ivan(), "old", Transition::Issue, at(8, 0));
+    assert_eq!(state(&rt, "old"), PermitState::Active);
+    assert!(!rt.permits.get(&pid("old")).unwrap().gas_test_required);
+
+    // Created under 0.4.0: required, with the control from creation.
+    let volume = space(&rt, OFFICE);
+    create(&mut rt, "new", CONFINED, volume, win(8, 12));
+    let new = rt.permits.get(&pid("new")).unwrap();
+    assert!(new.gas_test_required);
+    assert_eq!(new.controls.len(), 1);
+    assert_eq!(gas_control(&rt, "new").confirmed_by, None);
+}
+
+#[test]
+fn sr_gas_009_expiry_suspends_active_and_overridden() {
+    let mut rt = runtime();
+    // Active, relying on a pass of the plant room until 10:00.
+    pass(&mut rt, PLANT, at(8, 0));
+    let volume = space(&rt, PLANT);
+    approved(&mut rt, "cse", CONFINED, volume);
+    go(&mut rt, &ivan(), "cse", Transition::Issue, at(8, 10));
+    // Overridden past a closure, relying on a pass of the office until 10:00.
+    pass(&mut rt, OFFICE, at(8, 0));
+    let volume = space(&rt, OFFICE);
+    create(&mut rt, "ovr", CONFINED, volume, win(8, 12));
+    go(&mut rt, &alice(), "ovr", Transition::Request, at(8, 1));
+    let volume = space(&rt, OFFICE);
+    closure(&mut rt, "closed", volume, at(8, 2));
+    rt.permit_transition(&bob(), &pid("ovr"), Transition::Approve, at(8, 3))
+        .unwrap_err();
+    let s = override_(&mut rt, "ovr", at(8, 5)).unwrap();
+    assert!(matches!(s, PermitState::ActiveOverridden { .. }), "{s:?}");
+
+    assert!(rt.tick(at(9, 59)).unwrap().is_empty());
+    assert_eq!(state(&rt, "cse"), PermitState::Active);
+    // A pass whose valid_until equals now is not evidence.
+    let changed = rt.tick(at(10, 0)).unwrap();
+    assert_eq!(changed, vec![pid("cse"), pid("ovr")]);
+    for id in ["cse", "ovr"] {
+        assert_eq!(suspended_reason(&rt, id), "control expired: gas-test");
+        assert_eq!(gas_control(&rt, id).confirmed_by, None);
+    }
+}
+
+/// The 0.4.0 pack without its gases (and so without the evidence link),
+/// republished as 0.4.1; the statements stay.
+fn packs_without_gases() -> PackSet {
+    let mut sources = read_pack_sources(Path::new(FACILITY)).unwrap();
+    sources.remove("gases.toml");
+    let controls = sources["controls.toml"].replace("evidence = \"gas-test\"\n", "");
+    sources.insert("controls.toml".into(), controls);
+    let types = sources["permit_types.toml"].replace("gas_test = \"required\"\n", "");
+    sources.insert("permit_types.toml".into(), types);
+    let manifest = sources["pack.toml"].replace("version = \"0.4.0\"", "version = \"0.4.1\"");
+    sources.insert("pack.toml".into(), manifest);
+    let vocab = load_vocabulary(Path::new(VOCAB)).unwrap();
+    let pack = load_pack_from_sources(&sources).unwrap();
+    assert!(pack.gases.is_empty());
+    PackSet::new(vec![pack], &vocab, vec![]).unwrap()
+}
+
+#[test]
+fn sr_gas_010_activation_keeps_gas_statements_while_unsafe() {
+    let mut rt = runtime();
+    fail(&mut rt, PLANT, at(7, 0));
+    for set in [packs(FACILITY_0_3), packs_without_gases()] {
+        assert_eq!(
+            rt.activate_packs(set, at(7, 10)),
+            Err(RuntimeError::GasStatementsRequired)
+        );
+        assert_eq!(rt.site.packs().refs(), packs(FACILITY).refs());
+    }
+    // Once a pass clears the space, the gases may go.
+    pass(&mut rt, PLANT, at(7, 20));
+    rt.activate_packs(packs_without_gases(), at(7, 30)).unwrap();
+}
+
+#[test]
+fn activation_refuses_two_gas_packs() {
+    let mut rt = runtime();
+    let mut sources = read_pack_sources(Path::new(FACILITY)).unwrap();
+    let manifest = sources["pack.toml"].replace(
+        "id = \"facility-maintenance\"",
+        "id = \"other-maintenance\"",
+    );
+    assert_ne!(manifest, sources["pack.toml"]);
+    sources.insert("pack.toml".into(), manifest);
+    let vocab = load_vocabulary(Path::new(VOCAB)).unwrap();
+    let two = PackSet::new(
+        vec![
+            load_pack(Path::new(FACILITY)).unwrap(),
+            load_pack_from_sources(&sources).unwrap(),
+        ],
+        &vocab,
+        vec![],
+    )
+    .unwrap();
+    assert_eq!(
+        rt.activate_packs(two, at(7, 0)),
+        Err(RuntimeError::GasPacksConflict)
+    );
+    assert_eq!(rt.site.packs().refs(), packs(FACILITY).refs());
+}
+
+#[test]
+fn confirm_refused_for_evidence_control() {
+    let mut rt = runtime();
+    let volume = space(&rt, PLANT);
+    approved(&mut rt, "cse", CONFINED, volume);
+    assert_eq!(
+        rt.confirm_control(&gus(), &pid("cse"), &gas_test(), at(7, 40)),
+        Err(RuntimeError::Permit(PermitError::EvidenceLinked))
+    );
+    assert_eq!(gas_control(&rt, "cse").confirmed_by, None);
+    assert!(
+        rt.confirmable_controls(&gus(), &pid("cse"), at(7, 40))
+            .is_empty()
+    );
+}
+
+#[test]
+fn signature_confirmed_control_kept_until_expiry() {
+    let mut rt = runtime_with(FACILITY_0_3);
+    let volume = space(&rt, PLANT);
+    approved(&mut rt, "cse", CONFINED, volume);
+    rt.confirm_control(&gus(), &pid("cse"), &gas_test(), at(7, 45))
+        .unwrap();
+    rt.activate_packs(packs(FACILITY), at(7, 50)).unwrap();
+    // Still confirmed by the signature, though no test covers the room.
+    let c = gas_control(&rt, "cse");
+    assert_eq!(c.confirmed_by, Some(ActorId::new("gus")));
+    assert_eq!(c.valid_until, Some(at(9, 45)));
+    go(&mut rt, &ivan(), "cse", Transition::Issue, at(8, 0));
+    assert!(rt.tick(at(9, 0)).unwrap().is_empty());
+    assert_eq!(state(&rt, "cse"), PermitState::Active);
+    assert_eq!(
+        gas_control(&rt, "cse").confirmed_by,
+        Some(ActorId::new("gus"))
+    );
+    // After that only test evidence counts.
+    assert_eq!(rt.tick(at(9, 45)).unwrap(), vec![pid("cse")]);
+    assert_eq!(suspended_reason(&rt, "cse"), "control expired: gas-test");
+    pass(&mut rt, PLANT, at(9, 50));
+    go(&mut rt, &ivan(), "cse", Transition::Resume, at(9, 55));
+    assert_eq!(state(&rt, "cse"), PermitState::Active);
+}
+
+#[test]
+fn evidence_lost_suspends_active_permit() {
+    let mut rt = runtime();
+    pass(&mut rt, PLANT, at(7, 45));
+    let volume = space(&rt, PLANT);
+    approved(&mut rt, "cse", CONFINED, volume);
+    go(&mut rt, &ivan(), "cse", Transition::Issue, at(8, 0));
+    // An incomplete test changes nothing.
+    rt.record_gas_test(
+        &gus(),
+        &sp(PLANT),
+        readings(&[("o2", "20.9")]),
+        "PID-7".into(),
+        at(8, 30),
+    )
+    .unwrap();
+    assert_eq!(state(&rt, "cse"), PermitState::Active);
+    // Oxygen enrichment: the entry is not sensitive to it, so no Red; but
+    // the space is Unsafe, so the pass is no longer evidence.
+    rt.record_gas_test(
+        &gus(),
+        &sp(PLANT),
+        readings(&[("o2", "25"), ("lel", "0"), ("h2s", "0"), ("co", "0")]),
+        "PID-7".into(),
+        at(9, 0),
+    )
+    .unwrap();
+    assert_eq!(
+        suspended_reason(&rt, "cse"),
+        "gas test no longer valid: L2-plant-room"
+    );
+    assert_eq!(gas_control(&rt, "cse").confirmed_by, None);
+}
+
+#[test]
+fn reopen_refuses_atmosphere_activities() {
+    let mut rt = runtime();
+    fail(&mut rt, PLANT, at(7, 0));
+    let aid = ActivityId::new("atmosphere:L2-plant-room");
+    assert_eq!(
+        rt.reopen_area(&aid, at(7, 10)),
+        Err(RuntimeError::UnknownArea(aid.clone()))
+    );
+    assert!(rt.site.activity(&aid).is_some());
+    assert!(rt.closed_areas().is_empty());
+}
+
+#[test]
+fn non_evidence_control_expiry_keeps_override() {
+    let mut rt = runtime();
+    create(&mut rt, "hot", HOT, near_plant_room(), win(8, 12));
+    go(&mut rt, &alice(), "hot", Transition::Request, at(5, 0));
+    // A fire watch confirmed until 09:30, then an override until 10:00.
+    rt.confirm_control(
+        &actor("fran", "fire-watch"),
+        &pid("hot"),
+        &ControlKindId::new("fire-watch"),
+        at(5, 30),
+    )
+    .unwrap();
+    closure(&mut rt, "closed", near_plant_room(), at(7, 10));
+    override_(&mut rt, "hot", at(8, 0)).unwrap();
+    assert!(rt.tick(at(9, 30)).unwrap().is_empty());
+    assert!(matches!(
+        state(&rt, "hot"),
+        PermitState::ActiveOverridden { .. }
+    ));
+}

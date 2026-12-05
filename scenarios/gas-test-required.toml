@@ -1,0 +1,107 @@
+# Gas tests §5.3, owner decision 4: confined-space entry always needs a gas
+# test. The gas-test control is attached at creation and confirmed only by a
+# recorded pass covering the work: never by a signature, never by a pass of
+# another room, never by an expired pass.
+[scenario]
+name = "gas test required"
+site = "sites/demo-building.toml"
+packs = ["../packs/facility-maintenance"]
+vocabulary = "../packs/_vocabulary/hazards.toml"
+start = "2026-11-23T07:00:00Z"
+
+[[actor]]
+id = "alice"
+roles = ["requester"]
+
+[[actor]]
+id = "bob"
+roles = ["area-authority"]
+
+[[actor]]
+id = "ivan"
+roles = ["issuer"]
+
+[[actor]]
+id = "gus"
+roles = ["gas-tester"]
+
+[[step]]
+action = "create_permit"
+permit = "CSE"
+permit_type = "facility-maintenance/confined-space-entry"
+holder = "alice"
+space = "L2-plant-room"
+from = "2026-11-23T08:00:00Z"
+to = "2026-11-23T16:00:00Z"
+
+[[step]]
+action = "transition"
+permit = "CSE"
+transition = "request"
+actor = "alice"
+expect = "requested"
+
+[[step]]
+action = "transition"
+permit = "CSE"
+transition = "approve"
+actor = "bob"
+expect = "approved"
+
+[[step]]
+action = "confirm_control"
+permit = "CSE"
+control = "gas-test"
+actor = "gus"
+expect = "error:EvidenceLinked"
+
+[[step]]
+at = "2026-11-23T08:00:00Z"
+action = "transition"
+permit = "CSE"
+transition = "issue"
+actor = "ivan"
+expect = "error:ControlsNotConfirmed"
+
+# A pass of another room is no evidence for this one.
+[[step]]
+action = "record_gas_test"
+actor = "gus"
+space = "L2-office"
+readings = { o2 = "20.9", lel = "0", h2s = "0", co = "0" }
+instrument = "PID-7"
+
+[[step]]
+action = "transition"
+permit = "CSE"
+transition = "issue"
+actor = "ivan"
+expect = "error:ControlsNotConfirmed"
+
+[[step]]
+action = "record_gas_test"
+actor = "gus"
+space = "L2-plant-room"
+readings = { o2 = "20.9", lel = "0", h2s = "0", co = "0" }
+instrument = "PID-7"
+
+[[step]]
+action = "transition"
+permit = "CSE"
+transition = "issue"
+actor = "ivan"
+expect = "active"
+
+# The pass lasts 120 minutes; the tick at its expiry suspends the work.
+[[step]]
+at = "2026-11-23T10:00:00Z"
+action = "expect_state"
+permit = "CSE"
+state = "suspended_system"
+
+[[step]]
+action = "transition"
+permit = "CSE"
+transition = "resume"
+actor = "ivan"
+expect = "error:ControlsNotConfirmed"

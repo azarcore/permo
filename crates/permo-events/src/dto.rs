@@ -8,6 +8,7 @@ use permo_core::{
     SystemId, TimeError, TimeWindow, Timestamp, Verdict,
 };
 use permo_engine::RecheckOutcome;
+use permo_mod_gas_tests::GasError;
 use permo_mod_isolations::{IsolationError, IsolationPoint, System};
 use permo_mod_permits::{PermitError, PermitState, Transition};
 use permo_runtime::RuntimeError;
@@ -330,6 +331,9 @@ pub fn error_name(e: &RuntimeError) -> &'static str {
             PermitError::IsolationRequired => "IsolationRequired",
             PermitError::SystemLockedOut { .. } => "SystemLockedOut",
             PermitError::LeaveNotAllowed => "LeaveNotAllowed",
+            PermitError::EvidenceLinked => "EvidenceLinked",
+            PermitError::GasEvidenceMissing { .. } => "GasEvidenceMissing",
+            PermitError::AtmosphereUnsafe { .. } => "AtmosphereUnsafe",
             PermitError::Site(_) => "Site",
         },
         RuntimeError::Site(_) => "Site",
@@ -341,6 +345,14 @@ pub fn error_name(e: &RuntimeError) -> &'static str {
         RuntimeError::NotHolder { .. } => "NotHolder",
         RuntimeError::NoSiteRole => "NoSiteRole",
         RuntimeError::IsolationStatementsMissing => "IsolationStatementsMissing",
+        RuntimeError::GasStatementsRequired => "GasStatementsRequired",
+        RuntimeError::GasPacksConflict => "GasPacksConflict",
+        RuntimeError::Gas(g) => match g {
+            GasError::UnknownSpace(_) => "UnknownSpace",
+            GasError::UnknownGas(_) => "UnknownGas",
+            GasError::NoGases => "NoGases",
+            GasError::NoGasNamed => "NoGasNamed",
+        },
         RuntimeError::Isolation(i) => match i {
             IsolationError::InvalidId(_) => "InvalidId",
             IsolationError::InvalidSystem { .. } => "InvalidSystem",

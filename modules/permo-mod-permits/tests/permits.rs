@@ -1153,6 +1153,7 @@ fn override_hot(
         &rules,
         now,
         Ok(()),
+        &[],
     )
 }
 
@@ -1199,6 +1200,7 @@ fn override_limits_enforced() {
             &rules,
             at(9, 0),
             Ok(()),
+            &[],
         )
         .unwrap_err();
     assert!(invalid(&err), "{err:?}");
@@ -1278,6 +1280,7 @@ fn override_of(w: &mut World, id: &str, minutes: u32, now: Timestamp) -> PermitS
             &rules,
             now,
             Ok(()),
+            &[],
         )
         .unwrap()
 }
@@ -1402,6 +1405,7 @@ fn green_permit_cannot_be_overridden() {
                 &rules,
                 at(9, 0),
                 Ok(()),
+                &[],
             )
             .unwrap_err();
         assert_eq!(
@@ -1514,6 +1518,7 @@ fn override_refused_outside_its_states_and_window() {
             &rules,
             now,
             Ok(()),
+            &[],
         )
     };
 
@@ -1597,6 +1602,7 @@ fn override_from_requested_inserts_activity() {
             &rules,
             at(9, 0),
             Ok(()),
+            &[],
         )
         .unwrap();
     assert!(matches!(s, PermitState::ActiveOverridden { .. }), "{s:?}");
@@ -1972,4 +1978,59 @@ fn allowed_handover_only_for_holder() {
     assert!(!carols.contains(&TransitionName::Handover));
     let daves = allowed(&w, &actor("dave", "requester"));
     assert!(!daves.contains(&TransitionName::AcceptHandover));
+}
+
+#[test]
+fn required_gas_test_attaches_evidence_control_at_creation() {
+    let mut w = world();
+    let plant = space(&w, "L2-plant-room");
+    create(
+        &mut w,
+        "cse",
+        "confined-space-entry",
+        plant.clone(),
+        win(8, 12),
+    );
+    create(&mut w, "hot", "hot-work", near_plant_room(), win(8, 12));
+    let cse = w.book.get(&pid("cse")).unwrap();
+    assert!(cse.gas_test_required);
+    assert_eq!(cse.controls.len(), 1);
+    assert_eq!(cse.controls[0].control.kind, ControlKindId::new("gas-test"));
+    assert_eq!(cse.controls[0].confirmed_by, None);
+    let hot = w.book.get(&pid("hot")).unwrap();
+    assert!(!hot.gas_test_required);
+    assert!(hot.controls.is_empty());
+}
+
+#[test]
+fn evidence_control_set_by_evidence_never_by_signature() {
+    let mut w = world();
+    let plant = space(&w, "L2-plant-room");
+    create(&mut w, "cse", "confined-space-entry", plant, win(8, 12));
+    let kind = ControlKindId::new("gas-test");
+    assert_eq!(
+        w.book.confirm_control(
+            &actor("gus", "gas-tester"),
+            &pid("cse"),
+            &kind,
+            w.site.packs(),
+            at(7, 0)
+        ),
+        Err(PermitError::EvidenceLinked)
+    );
+    let pass = (ActorId::new("gus"), at(7, 0), at(9, 0));
+    w.book.set_evidence(&pid("cse"), &kind, Some(pass)).unwrap();
+    let c = &w.book.get(&pid("cse")).unwrap().controls[0];
+    assert!(c.is_confirmed_at(at(8, 59)));
+    assert!(!c.is_confirmed_at(at(9, 0)));
+    w.book.set_evidence(&pid("cse"), &kind, None).unwrap();
+    let c = &w.book.get(&pid("cse")).unwrap().controls[0];
+    assert_eq!(
+        (c.confirmed_by.clone(), c.confirmed_at, c.valid_until),
+        (None, None, None)
+    );
+    assert_eq!(
+        w.book.set_evidence(&pid("nope"), &kind, None),
+        Err(PermitError::UnknownPermit)
+    );
 }

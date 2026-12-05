@@ -433,6 +433,12 @@ impl SiteRuntime {
         t: Transition,
         now: Timestamp,
     ) -> Result<TransitionOutcome, RuntimeError> {
+        // Evidence is synced for `now` before the gate reads the controls,
+        // including the controls Issue or Resume itself would attach.
+        if matches!(t, Transition::Issue | Transition::Resume) {
+            self.attach_gate_controls(actor, id, t.name(), now);
+        }
+        self.sync_evidence(now);
         let activity = permit_activity_id(id);
         let before = self.site.activity(&activity).cloned();
         let gate = self.isolation_gate(id);
@@ -502,7 +508,11 @@ impl SiteRuntime {
         let allowed = self.permits.can_override(actor, id, now)
             && self.isolation_gate(id).is_ok()
             && !locked_out
-            && unconfirmed_evidence(self.site.packs(), permit, now).is_empty();
+            && (unconfirmed_evidence(self.site.packs(), permit, now).is_empty()
+                || self
+                    .gas
+                    .evidence(&self.model, &permit.volume, now)
+                    .satisfied());
         allowed && {
             let d = self.engine.check(&self.site, &check_request(permit), now);
             atmosphere_spaces(&d).is_empty()
@@ -551,6 +561,7 @@ impl SiteRuntime {
         let rules = self.site.packs().override_rules().ok_or_else(|| {
             PermitError::InvalidOverride("the active packs define no override rules".into())
         })?;
+        self.sync_evidence(now);
         let gate = self.isolation_gate(id);
         let gas_missing = self
             .gas_evidence(id, now)
@@ -975,6 +986,30 @@ impl SiteRuntime {
         Ok(outcomes)
     }
 
+    /// Before an Issue or Resume that `actor` may apply: attaches the
+    /// controls the permit's current decision requires (as the book's gate
+    /// would), so their evidence is synced before the gate reads them.
+    fn attach_gate_controls(
+        &mut self,
+        actor: &ActorContext,
+        id: &PermitId,
+        name: TransitionName,
+        now: Timestamp,
+    ) {
+        let Some(permit) = self.permits.get(id) else {
+            return;
+        };
+        if matches!(permit.state, PermitState::Approved { blocked: true })
+            || !self.allowed_transitions(actor, id, now).contains(&name)
+        {
+            return;
+        }
+        let d = self.engine.check(&self.site, &check_request(permit), now);
+        if !d.verdict.is_red() {
+            self.permits.attach_decision_controls(id, &d);
+        }
+    }
+
     /// Whether control `c` is confirmed by a recorded pass (its tester, time
     /// and expiry), not by a signature.
     fn confirmed_by_test(&self, c: &AttachedControl) -> bool {
@@ -991,9 +1026,10 @@ impl SiteRuntime {
     /// valid pass, the control is confirmed as by the earliest-expiring of
     /// them (its tester and time); otherwise a confirmation by a test is
     /// cleared. A signature made under packs without the evidence link is
-    /// kept until it expires. An Active or ActiveOverridden permit whose
-    /// control was confirmed and no longer is, is suspended by the system:
-    /// "gas test no longer valid: {spaces}".
+    /// kept (the tick suspends work when it expires). An Active or
+    /// ActiveOverridden permit with an evidence-linked control and no
+    /// covering pass at `now` is suspended by the system, whatever the
+    /// control's previous state: "gas test no longer valid: {spaces}".
     fn sync_evidence(&mut self, now: Timestamp) {
         let packs = self.site.packs();
         let mut changes = Vec::new();
@@ -1035,8 +1071,14 @@ impl SiteRuntime {
                 if pass.is_none() && signed {
                     continue;
                 }
-                let was = attached.iter().all(|c| c.is_confirmed_at(now));
-                let lost = was && pass.is_none();
+                // Whatever the control's previous state (confirmed, expired,
+                // never confirmed): running work without a covering pass is
+                // suspended.
+                let running = matches!(
+                    p.state,
+                    PermitState::Active | PermitState::ActiveOverridden { .. }
+                );
+                let lost = running && pass.is_none();
                 changes.push((
                     p.id.clone(),
                     kind.clone(),
@@ -1050,7 +1092,7 @@ impl SiteRuntime {
             let _ = self.permits.set_evidence(&id, &kind, pass);
             if let Some(missing) = lost {
                 let spaces = if missing.is_empty() {
-                    "no tested space".to_string()
+                    "the work is in no space that can be tested".to_string()
                 } else {
                     missing
                         .iter()

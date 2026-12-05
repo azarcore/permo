@@ -776,3 +776,170 @@ fn non_evidence_control_expiry_keeps_override() {
         PermitState::ActiveOverridden { .. }
     ));
 }
+
+/// sr_gas_009's setup: `cse` Active and `ovr` ActiveOverridden, each
+/// relying on a pass valid until 10:00.
+fn active_and_overridden_until_ten(rt: &mut SiteRuntime) {
+    pass(rt, PLANT, at(8, 0));
+    let volume = space(rt, PLANT);
+    approved(rt, "cse", CONFINED, volume);
+    go(rt, &ivan(), "cse", Transition::Issue, at(8, 10));
+    pass(rt, OFFICE, at(8, 0));
+    let volume = space(rt, OFFICE);
+    create(rt, "ovr", CONFINED, volume.clone(), win(8, 12));
+    go(rt, &alice(), "ovr", Transition::Request, at(8, 1));
+    closure(rt, "closed", volume, at(8, 2));
+    override_(rt, "ovr", at(8, 5)).unwrap();
+}
+
+#[test]
+fn sr_gas_009_expiry_suspends_when_a_command_lands_before_the_tick() {
+    let mut rt = runtime();
+    active_and_overridden_until_ten(&mut rt);
+    // An unrelated command at 10:00, before any tick.
+    create(&mut rt, "other", HOT, far_away(), win(10, 12));
+    go(&mut rt, &alice(), "other", Transition::Request, at(10, 0));
+    assert_eq!(
+        suspended_reason(&rt, "cse"),
+        "gas test no longer valid: L2-plant-room"
+    );
+    assert_eq!(
+        suspended_reason(&rt, "ovr"),
+        "gas test no longer valid: L2-office"
+    );
+    rt.tick(at(10, 1)).unwrap();
+    assert!(matches!(state(&rt, "ovr"), PermitState::Suspended { .. }));
+}
+
+/// Hot work in the L3 roof access, far from everything else.
+fn far_away() -> Shape {
+    Shape::Box(Aabb {
+        min: Vec3 {
+            x: 49.0,
+            y: 24.0,
+            z: 9.0,
+        },
+        max: Vec3 {
+            x: 50.0,
+            y: 25.0,
+            z: 10.0,
+        },
+    })
+}
+
+#[test]
+fn overridden_work_gaining_an_evidence_control_is_suspended() {
+    let mut rt = runtime();
+    // A confined-space entry Active in the office, with its pass.
+    pass(&mut rt, OFFICE, at(7, 0));
+    let office = space(&rt, OFFICE);
+    let entry = Shape::Box(Aabb {
+        min: Vec3 {
+            x: 20.0,
+            y: 0.0,
+            z: 4.0,
+        },
+        max: Vec3 {
+            x: 22.0,
+            y: 2.0,
+            z: 8.0,
+        },
+    });
+    approved(&mut rt, "cse", CONFINED, entry);
+    go(&mut rt, &ivan(), "cse", Transition::Issue, at(8, 0));
+    // Hot work elsewhere in the office (no pass needed while Red), overridden
+    // past a closure of the whole office.
+    let hot = Shape::Box(Aabb {
+        min: Vec3 {
+            x: 30.0,
+            y: 0.0,
+            z: 4.0,
+        },
+        max: Vec3 {
+            x: 31.0,
+            y: 10.0,
+            z: 8.0,
+        },
+    });
+    create(&mut rt, "hot", HOT, hot, win(8, 12));
+    go(&mut rt, &alice(), "hot", Transition::Request, at(8, 5));
+    closure(&mut rt, "closed", office, at(8, 6));
+    override_(&mut rt, "hot", at(8, 10)).unwrap();
+    // The office pass expires at 09:00; then reopening clears the Red, and
+    // the re-check attaches gas-test (hot work beside the entry) to the
+    // overridden hot work, with no covering pass.
+    rt.tick(at(9, 0)).unwrap();
+    rt.reopen_area(&ActivityId::new("closed"), at(9, 1))
+        .unwrap();
+    assert!(
+        rt.permits
+            .get(&pid("hot"))
+            .unwrap()
+            .controls
+            .iter()
+            .any(|c| c.control.kind == gas_test())
+    );
+    assert_eq!(
+        suspended_reason(&rt, "hot"),
+        "gas test no longer valid: L2-office"
+    );
+}
+
+#[test]
+fn resume_attaching_evidence_control_uses_a_valid_pass() {
+    let mut rt = runtime();
+    // Hot work in the office, Active, then suspended by a person.
+    let hot = Shape::Box(Aabb {
+        min: Vec3 {
+            x: 30.0,
+            y: 0.0,
+            z: 4.0,
+        },
+        max: Vec3 {
+            x: 31.0,
+            y: 10.0,
+            z: 8.0,
+        },
+    });
+    approved(&mut rt, "hot", HOT, hot);
+    go(&mut rt, &ivan(), "hot", Transition::Issue, at(8, 0));
+    go(
+        &mut rt,
+        &bob(),
+        "hot",
+        Transition::Suspend {
+            reason: "break".into(),
+        },
+        at(8, 10),
+    );
+    // A confined-space entry starts beside it, with a pass of the office.
+    pass(&mut rt, OFFICE, at(8, 20));
+    let entry = Shape::Box(Aabb {
+        min: Vec3 {
+            x: 26.0,
+            y: 0.0,
+            z: 4.0,
+        },
+        max: Vec3 {
+            x: 28.0,
+            y: 2.0,
+            z: 8.0,
+        },
+    });
+    create(&mut rt, "cse", CONFINED, entry, win(8, 12));
+    go(&mut rt, &alice(), "cse", Transition::Request, at(8, 21));
+    go(&mut rt, &bob(), "cse", Transition::Approve, at(8, 22));
+    go(&mut rt, &ivan(), "cse", Transition::Issue, at(8, 23));
+    assert!(
+        rt.permits
+            .get(&pid("hot"))
+            .unwrap()
+            .controls
+            .iter()
+            .all(|c| c.control.kind != gas_test())
+    );
+    // Resume attaches gas-test itself and succeeds on the first try.
+    go(&mut rt, &ivan(), "hot", Transition::Resume, at(8, 30));
+    assert_eq!(state(&rt, "hot"), PermitState::Active);
+    assert_eq!(gas_control(&rt, "hot").confirmed_at, Some(at(8, 20)));
+}

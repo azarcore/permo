@@ -796,6 +796,15 @@ impl PermitBook {
         Ok(())
     }
 
+    /// Attaches the Conditional controls of `decision` not already attached
+    /// to permit `id` (unconfirmed), as the Issue/Resume gate does; nothing
+    /// for an unknown permit or a non-Conditional decision.
+    pub fn attach_decision_controls(&mut self, id: &PermitId, decision: &Decision) {
+        if let Some(permit) = self.permits.get_mut(id) {
+            attach_controls(permit, decision);
+        }
+    }
+
     /// Sets the gas-test evidence of every attached control of `kind` on
     /// permit `id`: `Some((tester, tested_at, valid_until))` confirms it as
     /// by that pass, `None` makes it unconfirmed. Attaches nothing.

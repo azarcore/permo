@@ -498,15 +498,18 @@ async fn permit_view_shows_gas_evidence(_pool: PgPoolOptions, opts: PgConnectOpt
     assert_eq!(rule("confined-space-entry"), "required");
     assert_eq!(rule("hot-work"), "none");
 
-    // A volume across the plant room and the office, only the room tested.
-    let both = boxed([5.0, 0.0, 4.0], [25.0, 10.0, 8.0]);
+    // A volume across the stacked L1 and L2 plant rooms, then one partly
+    // outside the mapped rooms (into the L2 floor east of the plant room).
+    let both = boxed([2.0, 2.0, 2.0], [8.0, 8.0, 6.0]);
     approved(&w, &server, "CSE", "confined-space-entry", both).await;
+    let beyond = boxed([5.0, 1.0, 4.5], [12.0, 9.0, 7.5]);
+    approved(&w, &server, "OUT", "confined-space-entry", beyond).await;
     let view = get(&w, &server, "alice", &format!("{SITE}/permits/CSE")).await;
     let control = &view["controls"][0];
     assert_eq!(control["kind"], "gas-test", "{view}");
     assert_eq!(
         control["evidence"],
-        json!({"covered": [], "missing": ["L2-office", "L2-plant-room"]})
+        json!({"covered": [], "missing": ["L1-plant-room", "L2-plant-room"], "outside": false})
     );
 
     w.clock.set(at(8, 0));
@@ -516,15 +519,30 @@ async fn permit_view_shows_gas_evidence(_pool: PgPoolOptions, opts: PgConnectOpt
         view["controls"][0]["evidence"],
         json!({
             "covered": [{"space": "L2-plant-room", "test": "GT-1", "until": at(10, 0)}],
-            "missing": ["L2-office"],
+            "missing": ["L1-plant-room"],
+            "outside": false,
         }),
         "{view}"
     );
     // Issue is refused, naming nothing but the unmet control.
     let refused = transition(&w, &server, "ivan", "CSE", "issue").await;
     assert_eq!(refused["error"], "ControlsNotConfirmed", "{refused}");
+    // The plant room's pass covers only the room of the other permit: the
+    // rest is outside the mapped rooms, which nothing can cover.
+    let view = get(&w, &server, "alice", &format!("{SITE}/permits/OUT")).await;
+    assert_eq!(
+        view["controls"][0]["evidence"],
+        json!({
+            "covered": [{"space": "L2-plant-room", "test": "GT-1", "until": at(10, 0)}],
+            "missing": [],
+            "outside": true,
+        }),
+        "{view}"
+    );
+    let refused = transition(&w, &server, "ivan", "OUT", "issue").await;
+    assert_eq!(refused["error"], "ControlsNotConfirmed", "{refused}");
 
-    gas_test(&w, &server, "L2-office", pass()).await;
+    gas_test(&w, &server, "L1-plant-room", pass()).await;
     let view = get(&w, &server, "alice", &format!("{SITE}/permits/CSE")).await;
     assert_eq!(
         view["controls"][0]["evidence"]["missing"],
@@ -539,8 +557,14 @@ async fn permit_view_shows_gas_evidence(_pool: PgPoolOptions, opts: PgConnectOpt
         2
     );
     let listed = get(&w, &server, "alice", &format!("{SITE}/permits")).await;
+    let cse = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "CSE")
+        .unwrap();
     assert_eq!(
-        listed[0]["controls"][0]["evidence"],
+        cse["controls"][0]["evidence"],
         view["controls"][0]["evidence"]
     );
 }

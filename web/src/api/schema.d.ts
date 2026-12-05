@@ -915,6 +915,11 @@ export interface components {
             covered: components["schemas"]["CoveredSpaceView"][];
             /** @description Leaf spaces of the volume without one, in id order. */
             missing: string[];
+            /**
+             * @description Part of the work volume is outside the mapped rooms (the leaf spaces
+             *     it overlaps): no gas test can ever cover it.
+             */
+            outside: boolean;
         };
         /** @description One control of a permit with its confirmation evidence. */
         ControlView: {

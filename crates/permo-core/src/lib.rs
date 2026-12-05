@@ -31,6 +31,12 @@ pub const GAS_TESTS_MODULE: &str = "gas-tests";
 /// Prefix of an atmosphere activity's id; the rest is its space id.
 pub const ATMOSPHERE_ACTIVITY_PREFIX: &str = "atmosphere:";
 
+/// The entry gas-test evidence lists as missing when part of a work volume
+/// is not provably inside the leaf spaces it overlaps (outside the mapped
+/// rooms): no test can ever cover it. Not a space of any site: new sites
+/// refuse ':' in space ids.
+pub const OUTSIDE_ROOMS: &str = "outside:mapped-rooms";
+
 /// Hazard tag raised by an oxygen-rich atmosphere.
 pub const OXYGEN_ENRICHMENT: &str = "oxygen-enrichment";
 

@@ -78,13 +78,15 @@ pub struct Evidence {
     /// Leaves with a Clear state and a pass valid after `now`, with that
     /// pass and its `valid_until`.
     pub covered: Vec<(SpaceId, GasTestId, Timestamp)>,
-    /// Leaves without one.
+    /// Leaves without one, in id order; then [`permo_core::OUTSIDE_ROOMS`]
+    /// when part of the volume is outside the leaves it overlaps.
     pub missing: Vec<SpaceId>,
 }
 
 impl Evidence {
-    /// Every overlapped leaf is covered, and there is at least one: a volume
-    /// in no leaf space never has evidence.
+    /// Every overlapped leaf is covered, there is at least one, and no part
+    /// of the volume is outside them: a volume partly or wholly outside the
+    /// mapped rooms never has evidence.
     pub fn satisfied(&self) -> bool {
         self.missing.is_empty() && !self.covered.is_empty()
     }

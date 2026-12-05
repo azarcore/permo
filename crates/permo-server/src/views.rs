@@ -7,8 +7,9 @@
 
 use permo_core::WorkTypeId;
 use permo_core::{
-    ActivityId, ActorId, CertificateId, ControlKindId, GasId, Need, PackRef, PermitId, PointId,
-    Reading, ReasonCode, RoleId, SiteId, SpaceId, SystemId, SystemNeed, TimeWindow, Timestamp,
+    ActivityId, ActorId, CertificateId, ControlKindId, GasId, Need, OUTSIDE_ROOMS, PackRef,
+    PermitId, PointId, Reading, ReasonCode, RoleId, SiteId, SpaceId, SystemId, SystemNeed,
+    TimeWindow, Timestamp,
 };
 use permo_events::dto::state_name;
 use permo_events::{
@@ -596,6 +597,9 @@ pub struct ControlEvidenceView {
     /// Leaf spaces of the volume without one, in id order.
     #[schema(value_type = Vec<String>)]
     pub missing: Vec<SpaceId>,
+    /// Part of the work volume is outside the mapped rooms (the leaf spaces
+    /// it overlaps): no gas test can ever cover it.
+    pub outside: bool,
 }
 
 /// A leaf space covered by a passing gas test.
@@ -622,7 +626,13 @@ impl From<&Evidence> for ControlEvidenceView {
                     until: *until,
                 })
                 .collect(),
-            missing: e.missing.clone(),
+            missing: e
+                .missing
+                .iter()
+                .filter(|s| s.as_str() != OUTSIDE_ROOMS)
+                .cloned()
+                .collect(),
+            outside: e.missing.iter().any(|s| s.as_str() == OUTSIDE_ROOMS),
         }
     }
 }

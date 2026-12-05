@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use permo_core::{
     ATMOSPHERE_ACTIVITY_PREFIX, ActivityId, ActorId, GasId, GasReportId, GasTestId, HazardTag,
-    ModuleId, Reading, SpaceId, TimeWindow, Timestamp,
+    ModuleId, OUTSIDE_ROOMS, Reading, SpaceId, TimeWindow, Timestamp,
 };
 use permo_engine::Activity;
 use permo_mod_zones::SiteModel;
@@ -10,7 +10,7 @@ use permo_pack::{GasDef, PackSet};
 use permo_spatial::Shape;
 
 use crate::model::{Atmosphere, Evidence, GasError, GasReport, GasTest, Outcome};
-use crate::spaces::{leaf_spaces, leaves_overlapping, leaves_under};
+use crate::spaces::{leaf_spaces, leaves_overlapping, leaves_under, outside_leaves};
 
 static NEVER_TESTED: Atmosphere = Atmosphere::NeverTested;
 
@@ -279,17 +279,23 @@ impl GasBook {
 
     /// Gas-test evidence for work in `volume` at `now` (design §5.3): each
     /// leaf space it overlaps is covered when Clear with a pass valid after
-    /// `now`, and missing otherwise.
+    /// `now`, and missing otherwise. When part of the volume is not
+    /// provably inside those leaves (ruling F3), [`OUTSIDE_ROOMS`] is
+    /// missing too, last: no test can ever cover it.
     pub fn evidence(&self, model: &SiteModel, volume: &Shape, now: Timestamp) -> Evidence {
         let mut covered = Vec::new();
         let mut missing = Vec::new();
-        for leaf in leaves_overlapping(model, volume) {
-            match self.atmosphere(&leaf) {
+        let leaves = leaves_overlapping(model, volume);
+        for leaf in &leaves {
+            match self.atmosphere(leaf) {
                 Atmosphere::Clear { test, until } if *until > now => {
-                    covered.push((leaf, test.clone(), *until));
+                    covered.push((leaf.clone(), test.clone(), *until));
                 }
-                _ => missing.push(leaf),
+                _ => missing.push(leaf.clone()),
             }
+        }
+        if outside_leaves(model, volume, &leaves) {
+            missing.push(SpaceId::new(OUTSIDE_ROOMS));
         }
         Evidence { covered, missing }
     }

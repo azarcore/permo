@@ -14,8 +14,8 @@ use std::path::Path;
 use chrono::{TimeZone, Utc};
 use permo_core::{
     ActivityId, ActorId, CertificateId, ControlKindId, GasId, GasReportId, GasTestId, Need,
-    PermitId, PointId, Reading, ReasonCode, RoleId, SpaceId, SystemId, SystemNeed, TimeWindow,
-    Timestamp, WorkTypeId,
+    OUTSIDE_ROOMS, PermitId, PointId, Reading, ReasonCode, RoleId, SpaceId, SystemId, SystemNeed,
+    TimeWindow, Timestamp, WorkTypeId,
 };
 use permo_mod_gas_tests::GasError;
 use permo_mod_isolations::{IsolationPoint, System};
@@ -49,6 +49,7 @@ const GAS: &str = "facility-maintenance/gas-line-work";
 const HOT: &str = "facility-maintenance/hot-work";
 const PLANT: &str = "L2-plant-room";
 const OFFICE: &str = "L2-office";
+const L1_PLANT: &str = "L1-plant-room";
 
 fn packs(dir: &str) -> PackSet {
     let vocab = load_vocabulary(Path::new(VOCAB)).unwrap();
@@ -130,8 +131,25 @@ fn near_plant_room() -> Shape {
     })
 }
 
-/// The L2 plant room and the L2 office in one volume (x 5..25).
-fn plant_and_office() -> Shape {
+/// The L1 and L2 plant rooms (stacked, x 0..10, y 0..10) in one volume.
+fn both_plant_rooms() -> Shape {
+    Shape::Box(Aabb {
+        min: Vec3 {
+            x: 2.0,
+            y: 2.0,
+            z: 2.0,
+        },
+        max: Vec3 {
+            x: 8.0,
+            y: 8.0,
+            z: 6.0,
+        },
+    })
+}
+
+/// The L2 plant room (x 0..10) and the unmapped L2 floor east of it, to
+/// x 12.
+fn plant_room_and_beyond() -> Shape {
     Shape::Box(Aabb {
         min: Vec3 {
             x: 5.0,
@@ -139,7 +157,7 @@ fn plant_and_office() -> Shape {
             z: 4.5,
         },
         max: Vec3 {
-            x: 25.0,
+            x: 12.0,
             y: 9.0,
             z: 7.5,
         },
@@ -282,7 +300,7 @@ fn sr_gas_001_issue_refused_without_covering_pass() {
 #[test]
 fn permit_spanning_untested_leaf_refused() {
     let mut rt = runtime();
-    approved(&mut rt, "cse", CONFINED, plant_and_office());
+    approved(&mut rt, "cse", CONFINED, both_plant_rooms());
     pass(&mut rt, PLANT, at(7, 45));
     let err = rt
         .permit_transition(&ivan(), &pid("cse"), Transition::Issue, at(8, 0))
@@ -292,16 +310,41 @@ fn permit_spanning_untested_leaf_refused() {
         RuntimeError::Permit(PermitError::ControlsNotConfirmed(vec![gas_test()]))
     );
     let evidence = rt.gas_evidence(&pid("cse"), at(8, 0)).unwrap();
-    assert_eq!(evidence.missing, vec![sp(OFFICE)]);
+    assert_eq!(evidence.missing, vec![sp(L1_PLANT)]);
     assert!(!evidence.satisfied());
     assert!(rt.gas_evidence(&pid("nope"), at(8, 0)).is_none());
 
-    pass(&mut rt, OFFICE, at(8, 5));
+    pass(&mut rt, L1_PLANT, at(8, 5));
     // The confirmer is the earliest-expiring covering pass's tester.
     let c = gas_control(&rt, "cse");
     assert_eq!(c.confirmed_at, Some(at(7, 45)));
     assert_eq!(c.valid_until, Some(at(9, 45)));
     go(&mut rt, &ivan(), "cse", Transition::Issue, at(8, 10));
+}
+
+#[test]
+fn issue_refused_for_work_partly_outside_rooms() {
+    let mut rt = runtime();
+    approved(&mut rt, "cse", CONFINED, plant_room_and_beyond());
+    // The plant room's pass covers the room, not the floor beyond it.
+    pass(&mut rt, PLANT, at(7, 45));
+    let err = rt
+        .permit_transition(&ivan(), &pid("cse"), Transition::Issue, at(8, 0))
+        .unwrap_err();
+    assert_eq!(
+        err,
+        RuntimeError::Permit(PermitError::ControlsNotConfirmed(vec![gas_test()]))
+    );
+    let evidence = rt.gas_evidence(&pid("cse"), at(8, 0)).unwrap();
+    assert_eq!(evidence.missing, vec![sp(OUTSIDE_ROOMS)]);
+    assert_eq!(gas_control(&rt, "cse").confirmed_by, None);
+    assert_eq!(state(&rt, "cse"), PermitState::Approved { blocked: false });
+    // Nor can an override cover it.
+    assert_eq!(
+        rt.override_blocked(&oscar(), &pid("cse"), at(8, 0))
+            .as_deref(),
+        Some("Part of the work is outside the mapped rooms, where no gas test can cover it")
+    );
 }
 
 #[test]

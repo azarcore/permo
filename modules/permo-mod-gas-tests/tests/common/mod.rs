@@ -89,8 +89,19 @@ pub fn record(
     r: BTreeMap<GasId, Reading>,
     now: Timestamp,
 ) -> GasTest {
+    record_in(&model(), book, space, r, now)
+}
+
+/// [`record`] in the site `model`.
+pub fn record_in(
+    model: &SiteModel,
+    book: &mut GasBook,
+    space: &str,
+    r: BTreeMap<GasId, Reading>,
+    now: Timestamp,
+) -> GasTest {
     book.record_test(
-        &model(),
+        model,
         &packs(),
         &sp(space),
         r,

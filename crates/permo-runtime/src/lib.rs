@@ -15,8 +15,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use permo_core::{
     ATMOSPHERE_ACTIVITY_PREFIX, ActivityId, ActorId, CertificateId, Control, ControlKindId,
-    Decision, GasId, GasReportId, GasTestId, ModuleId, Need, PermitId, PointId, Reading, RoleId,
-    SpaceId, SystemId, SystemNeed, TimeWindow, Timestamp, WorkTypeId,
+    Decision, GasId, GasReportId, GasTestId, ModuleId, Need, OUTSIDE_ROOMS, PermitId, PointId,
+    Reading, RoleId, SpaceId, SystemId, SystemNeed, TimeWindow, Timestamp, WorkTypeId,
 };
 use permo_engine::{Activity, CheckRequest, Engine, EngineError, RecheckOutcome, Site, SiteError};
 use permo_mod_conflicts::ConflictsModule;
@@ -574,7 +574,11 @@ impl SiteRuntime {
         let needs_evidence = !unconfirmed_evidence(self.site.packs(), permit, now).is_empty()
             || !self.unattached_evidence_controls(id, now).is_empty();
         if needs_evidence && !evidence.satisfied() {
-            return Some(if evidence.missing.is_empty() {
+            let outside = SpaceId::new(OUTSIDE_ROOMS);
+            return Some(if evidence.missing.contains(&outside) {
+                "Part of the work is outside the mapped rooms, where no gas test can cover it"
+                    .to_string()
+            } else if evidence.missing.is_empty() {
                 "No passing gas test covers the work area".to_string()
             } else {
                 format!(
@@ -1212,7 +1216,13 @@ impl SiteRuntime {
                 } else {
                     missing
                         .iter()
-                        .map(SpaceId::as_str)
+                        .map(|s| {
+                            if s.as_str() == OUTSIDE_ROOMS {
+                                "part of the work is outside the mapped rooms"
+                            } else {
+                                s.as_str()
+                            }
+                        })
                         .collect::<Vec<_>>()
                         .join(", ")
                 };

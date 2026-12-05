@@ -407,4 +407,14 @@ impl PackSet {
     pub fn refs(&self) -> Vec<PackRef> {
         self.refs.clone()
     }
+
+    /// The first pack, in pack order, that defines gases, with its ref.
+    /// Activation refuses sets where more than one pack defines gases.
+    pub fn gas_pack(&self) -> Option<(&PackRef, &Pack)> {
+        self.packs
+            .iter()
+            .zip(self.refs.iter())
+            .find(|(p, _)| !p.gases.is_empty())
+            .map(|(p, r)| (r, p))
+    }
 }

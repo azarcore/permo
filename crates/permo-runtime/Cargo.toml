@@ -18,6 +18,7 @@ permo-mod-zones = { path = "../../modules/permo-mod-zones" }
 permo-mod-conflicts = { path = "../../modules/permo-mod-conflicts" }
 permo-mod-permits = { path = "../../modules/permo-mod-permits" }
 permo-mod-isolations = { path = "../../modules/permo-mod-isolations" }
+permo-mod-gas-tests = { path = "../../modules/permo-mod-gas-tests" }
 thiserror = { workspace = true }
 semver = { workspace = true, optional = true }
 

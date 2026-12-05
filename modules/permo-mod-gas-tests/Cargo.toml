@@ -1,0 +1,21 @@
+[package]
+name = "permo-mod-gas-tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+permo-core = { path = "../../crates/permo-core" }
+permo-pack = { path = "../../crates/permo-pack" }
+permo-spatial = { path = "../../crates/permo-spatial" }
+permo-engine = { path = "../../crates/permo-engine" }
+permo-mod-zones = { path = "../permo-mod-zones" }
+chrono = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+semver = { workspace = true }

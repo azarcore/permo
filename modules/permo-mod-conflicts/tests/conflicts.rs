@@ -385,3 +385,143 @@ fn missing_hazard_def_at_evaluation_is_red() {
     let m = MatrixConstraint.evaluate(&ctx).unwrap();
     assert_eq!(m.verdict, Verdict::Green);
 }
+
+/// An atmosphere activity of the gas tests module over `volume`.
+fn atmosphere(space: &str, tag: &str, label: &str, volume: Shape) -> Activity {
+    Activity {
+        id: ActivityId::new(format!("atmosphere:{space}")),
+        label: label.into(),
+        work_type: None,
+        volume,
+        window: TimeWindow::new(ts(0), None).unwrap(),
+        creates: BTreeSet::from([HazardTag::new(tag)]),
+        sensitive_to: BTreeSet::new(),
+        source: ModuleId::new(permo_core::GAS_TESTS_MODULE),
+        gated: false,
+        live_systems: Vec::new(),
+    }
+}
+
+fn atmosphere_unsafe(tag: &str, spaces: &[&str]) -> ReasonCode {
+    ReasonCode::AtmosphereUnsafe {
+        tag: HazardTag::new(tag),
+        spaces: spaces.iter().map(|s| SpaceId::new(*s)).collect(),
+    }
+}
+
+#[test]
+fn sr_gas_002_atmosphere_reds_sensitive_work() {
+    let label = "Flammable gas 14 % LEL in Level 2 plant room (test GT-3)";
+    let room = || {
+        atmosphere(
+            "L2-plant-room",
+            "flammable-atmosphere",
+            label,
+            bx(0.0, 10.0, L2.0, L2.1),
+        )
+    };
+    // Hot work beside the room.
+    let d = check(
+        facility(),
+        vec![room()],
+        &request(HOT, bx(12.0, 14.0, L2.0, L2.1)),
+    );
+    assert!(d.verdict.is_red(), "{d:?}");
+    assert_eq!(
+        codes(&d),
+        [atmosphere_unsafe(
+            "flammable-atmosphere",
+            &["L2-plant-room"]
+        )]
+    );
+    assert_eq!(d.reasons[0].source, "conflicts.hazard");
+    assert_eq!(d.reasons[0].message, label);
+    assert_eq!(
+        d.reasons[0].related,
+        vec![ActivityId::new("atmosphere:L2-plant-room")]
+    );
+    // General maintenance beside toxic air, from two rooms: one reason
+    // naming both.
+    let toxic = vec![
+        atmosphere(
+            "L2-office",
+            "toxic-atmosphere",
+            "Gas reported in Level 2 (report GR-1)",
+            bx(20.0, 22.0, L2.0, L2.1),
+        ),
+        atmosphere(
+            "L2-plant-room",
+            "toxic-atmosphere",
+            "Hydrogen sulphide 6 ppm in Level 2 plant room (test GT-1)",
+            bx(0.0, 10.0, L2.0, L2.1),
+        ),
+    ];
+    let d = check(
+        facility(),
+        toxic,
+        &request(GENERAL, bx(14.0, 16.0, L2.0, L2.1)),
+    );
+    assert!(d.verdict.is_red(), "{d:?}");
+    assert_eq!(
+        codes(&d),
+        [atmosphere_unsafe(
+            "toxic-atmosphere",
+            &["L2-office", "L2-plant-room"]
+        )]
+    );
+    assert_eq!(
+        d.reasons[0].message,
+        "Gas reported in Level 2 (report GR-1); Hydrogen sulphide 6 ppm in Level 2 plant room (test GT-1)"
+    );
+    assert_eq!(
+        d.reasons[0].related,
+        vec![
+            ActivityId::new("atmosphere:L2-office"),
+            ActivityId::new("atmosphere:L2-plant-room")
+        ]
+    );
+    // Gas-line work is not sensitive to flammable air.
+    let d = check(
+        facility(),
+        vec![room()],
+        &request(GAS, bx(12.0, 14.0, L2.0, L2.1)),
+    );
+    assert!(
+        !codes(&d)
+            .iter()
+            .any(|c| matches!(c, ReasonCode::AtmosphereUnsafe { .. })),
+        "{d:?}"
+    );
+    assert!(!d.verdict.is_red(), "{d:?}");
+}
+
+#[test]
+fn normal_activity_keeps_hazard_conflict() {
+    let p = facility();
+    let gas = work(&p, "gas", GAS, bx(0.0, 2.0, L2.0, L2.1));
+    let room = atmosphere(
+        "L2-office",
+        "flammable-atmosphere",
+        "Flammable gas 14 % LEL in Level 2 office (test GT-1)",
+        bx(16.0, 18.0, L2.0, L2.1),
+    );
+    let d = check(p, vec![gas, room], &request(HOT, bx(8.0, 10.0, L2.0, L2.1)));
+    assert!(d.verdict.is_red(), "{d:?}");
+    let c = codes(&d);
+    assert!(c.contains(&hazard("flammable-atmosphere")), "{c:?}");
+    assert!(
+        c.contains(&atmosphere_unsafe("flammable-atmosphere", &["L2-office"])),
+        "{c:?}"
+    );
+    for r in &d.reasons {
+        match &r.code {
+            ReasonCode::HazardConflict { .. } | ReasonCode::MatrixForbidden => {
+                assert_eq!(r.related, vec![ActivityId::new("gas")]);
+            }
+            ReasonCode::AtmosphereUnsafe { .. } => {
+                assert_eq!(r.related, vec![ActivityId::new("atmosphere:L2-office")]);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}

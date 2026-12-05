@@ -1,11 +1,23 @@
-use permo_core::{AREA_CLOSED, HazardTag, Reason, ReasonCode, Verdict};
-use permo_engine::{Constraint, ConstraintError, ConstraintResult, EvalContext, IndexedActivity};
+use std::collections::BTreeMap;
+
+use permo_core::{
+    AREA_CLOSED, ActivityId, GAS_TESTS_MODULE, HazardTag, Reason, ReasonCode, SpaceId, Verdict,
+};
+use permo_engine::{Constraint, ConstraintError, ConstraintResult, EvalContext};
 use permo_spatial::intersects;
 
 const ID: &str = "conflicts.hazard";
 
 /// A hazard created by one side reaches the other side, which is sensitive to it.
+///
+/// Hazards of the gas tests module's atmosphere activities give one
+/// `AtmosphereUnsafe` reason per tag, naming every space whose air reaches
+/// the requested work (gas tests design §5.4); every other hazard gives a
+/// `HazardConflict` (or `AreaClosed`) reason per activity and tag.
 pub struct HazardConstraint;
+
+/// Prefix of an atmosphere activity's id; the rest is its space.
+const ATMOSPHERE_PREFIX: &str = "atmosphere:";
 
 impl Constraint for HazardConstraint {
     fn id(&self) -> &str {
@@ -15,6 +27,9 @@ impl Constraint for HazardConstraint {
     fn evaluate(&self, ctx: &EvalContext<'_>) -> Result<ConstraintResult, ConstraintError> {
         let mut verdict = Verdict::Green;
         let mut reasons = Vec::new();
+        // Atmosphere activities reaching the request, per tag, in candidate
+        // order.
+        let mut atmospheres: BTreeMap<&HazardTag, Vec<(&ActivityId, &str)>> = BTreeMap::new();
         for c in &ctx.candidates {
             let a = &c.activity;
             // The request's hazards reaching the candidate.
@@ -27,31 +42,69 @@ impl Constraint for HazardConstraint {
             for (tag, eff) in ctx.request_effects {
                 if sensitive(tag) && intersects(eff, &a.volume) {
                     let msg = format!("{tag} from the requested work reaches {}", a.id);
-                    conflict(ctx, c, tag, msg, &mut verdict, &mut reasons);
+                    let code = hazard_code(tag);
+                    let related = vec![a.id.clone()];
+                    conflict(ctx, tag, code, msg, related, &mut verdict, &mut reasons);
                 }
             }
             // The candidate's hazards reaching the request.
             for (tag, eff) in &c.effects {
                 if ctx.work_type.sensitive_to.contains(tag) && intersects(eff, &ctx.request.volume)
                 {
+                    if a.source.as_str() == GAS_TESTS_MODULE {
+                        atmospheres
+                            .entry(tag)
+                            .or_default()
+                            .push((&a.id, a.label.as_str()));
+                        continue;
+                    }
                     let msg = format!("{tag} from {} reaches the requested work", a.id);
-                    conflict(ctx, c, tag, msg, &mut verdict, &mut reasons);
+                    let code = hazard_code(tag);
+                    let related = vec![a.id.clone()];
+                    conflict(ctx, tag, code, msg, related, &mut verdict, &mut reasons);
                 }
             }
+        }
+        for (tag, activities) in atmospheres {
+            let spaces = activities
+                .iter()
+                .map(|(id, _)| {
+                    let id = id.as_str();
+                    SpaceId::new(id.strip_prefix(ATMOSPHERE_PREFIX).unwrap_or(id))
+                })
+                .collect();
+            let labels: Vec<&str> = activities.iter().map(|(_, label)| *label).collect();
+            let related = activities.iter().map(|(id, _)| (*id).clone()).collect();
+            let code = ReasonCode::AtmosphereUnsafe {
+                tag: tag.clone(),
+                spaces,
+            };
+            let msg = labels.join("; ");
+            conflict(ctx, tag, code, msg, related, &mut verdict, &mut reasons);
         }
         Ok(ConstraintResult { verdict, reasons })
     }
 }
 
+fn hazard_code(tag: &HazardTag) -> ReasonCode {
+    if tag.as_str() == AREA_CLOSED {
+        ReasonCode::AreaClosed
+    } else {
+        ReasonCode::HazardConflict { tag: tag.clone() }
+    }
+}
+
+/// Joins the pack's verdict for `tag` into `verdict` with a reason, or a
+/// Red `UnknownHazard` when no active pack defines the tag.
 fn conflict(
     ctx: &EvalContext<'_>,
-    c: &IndexedActivity,
     tag: &HazardTag,
+    code: ReasonCode,
     message: String,
+    related: Vec<ActivityId>,
     verdict: &mut Verdict,
     reasons: &mut Vec<Reason>,
 ) {
-    let related = vec![c.activity.id.clone()];
     let Some(def) = ctx.packs.hazard(tag) else {
         *verdict = Verdict::Red;
         reasons.push(Reason {
@@ -66,11 +119,6 @@ fn conflict(
     if v.is_green() {
         return;
     }
-    let code = if tag.as_str() == AREA_CLOSED {
-        ReasonCode::AreaClosed
-    } else {
-        ReasonCode::HazardConflict { tag: tag.clone() }
-    };
     *verdict = std::mem::replace(verdict, Verdict::Green).join(v);
     reasons.push(Reason {
         code,

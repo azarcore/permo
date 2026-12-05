@@ -20,7 +20,7 @@ use permo_core::{
 };
 use permo_engine::{Activity, CheckRequest, Engine, EngineError, RecheckOutcome, Site, SiteError};
 use permo_mod_conflicts::ConflictsModule;
-use permo_mod_gas_tests::{Atmosphere, Evidence, GasBook, GasError, Outcome};
+use permo_mod_gas_tests::{Atmosphere, Evidence, GasBook, GasError, Outcome, leaves_overlapping};
 use permo_mod_isolations::{
     CertificateState, IsolationBook, IsolationError, IsolationsModule, System,
 };
@@ -1135,7 +1135,8 @@ impl SiteRuntime {
     /// confirmed as by the earliest-expiring of them (its tester and time);
     /// otherwise a confirmation by a test is cleared. A signature made
     /// under packs without the evidence link is kept, and stands until it
-    /// expires. An Active or ActiveOverridden permit with an
+    /// expires, or until a leaf space of the work is Unsafe: then it is
+    /// cleared too. An Active or ActiveOverridden permit with an
     /// evidence-linked control that neither a covering pass at `now` nor a
     /// still-valid signature confirms is suspended by the system, whatever
     /// the control's previous state: "gas test no longer valid: {spaces}".
@@ -1176,6 +1177,11 @@ impl SiteRuntime {
             } else {
                 None
             };
+            // A signature stands only while no space of the work is Unsafe:
+            // unsafe air voids it, in date or not (only a pass clears it).
+            let unsafe_air = leaves_overlapping(&self.model, &p.volume)
+                .iter()
+                .any(|leaf| matches!(self.gas.atmosphere(leaf), Atmosphere::Unsafe { .. }));
             // Whatever the control's previous state (confirmed, expired,
             // never confirmed): running work without a covering pass or a
             // valid signature is suspended.
@@ -1193,7 +1199,7 @@ impl SiteRuntime {
                     .iter()
                     .any(|c| c.confirmed_by.is_some() && !self.confirmed_by_test(c));
                 let lost = || running.then(|| evidence.missing.clone());
-                if pass.is_none() && signed {
+                if pass.is_none() && signed && !unsafe_air {
                     if !attached.iter().all(|c| c.is_confirmed_at(now))
                         && let Some(missing) = lost()
                     {

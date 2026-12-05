@@ -819,6 +819,50 @@ fn signature_confirmed_control_kept_until_expiry() {
     assert_eq!(state(&rt, "cse"), PermitState::Active);
 }
 
+/// Oxygen at 25 %: a fail raising `oxygen-enrichment`, to which a
+/// confined-space entry is not sensitive (so no Red), but the space is
+/// Unsafe.
+fn enriched() -> BTreeMap<GasId, Reading> {
+    readings(&[("o2", "25"), ("lel", "0"), ("h2s", "0"), ("co", "0")])
+}
+
+#[test]
+fn legacy_signature_ignored_in_unsafe_air() {
+    let mut rt = runtime_with(FACILITY_0_3);
+    let volume = space(&rt, PLANT);
+    approved(&mut rt, "cse", CONFINED, volume.clone());
+    create(&mut rt, "run", CONFINED, volume, win(8, 12));
+    go(&mut rt, &alice(), "run", Transition::Request, at(7, 0));
+    go(&mut rt, &bob(), "run", Transition::Approve, at(7, 30));
+    for id in ["cse", "run"] {
+        rt.confirm_control(&gus(), &pid(id), &gas_test(), at(7, 45))
+            .unwrap();
+    }
+    rt.activate_packs(packs(FACILITY), at(7, 50)).unwrap();
+    go(&mut rt, &ivan(), "run", Transition::Issue, at(7, 55));
+    // The plant room's air turns unsafe: the 0.3.0 signatures, still in
+    // date, no longer stand.
+    rt.record_gas_test(&gus(), &sp(PLANT), enriched(), "PID-7".into(), at(8, 0))
+        .unwrap();
+    assert_eq!(
+        suspended_reason(&rt, "run"),
+        "gas test no longer valid: L2-plant-room"
+    );
+    for id in ["cse", "run"] {
+        assert_eq!(gas_control(&rt, id).confirmed_by, None, "{id}");
+    }
+    assert_eq!(
+        rt.permit_transition(&ivan(), &pid("cse"), Transition::Issue, at(8, 5)),
+        Err(RuntimeError::Permit(PermitError::ControlsNotConfirmed(
+            vec![gas_test()]
+        )))
+    );
+    // A pass clears the space and is evidence again.
+    pass(&mut rt, PLANT, at(8, 10));
+    go(&mut rt, &ivan(), "cse", Transition::Issue, at(8, 15));
+    assert_eq!(gas_control(&rt, "cse").confirmed_at, Some(at(8, 10)));
+}
+
 #[test]
 fn evidence_lost_suspends_active_permit() {
     let mut rt = runtime();

@@ -7,29 +7,31 @@
 
 use permo_core::WorkTypeId;
 use permo_core::{
-    ActivityId, ActorId, CertificateId, ControlKindId, Need, PackRef, PermitId, PointId,
-    ReasonCode, RoleId, SiteId, SpaceId, SystemId, SystemNeed, TimeWindow, Timestamp,
+    ActivityId, ActorId, CertificateId, ControlKindId, GasId, Need, PackRef, PermitId, PointId,
+    Reading, ReasonCode, RoleId, SiteId, SpaceId, SystemId, SystemNeed, TimeWindow, Timestamp,
 };
 use permo_events::dto::state_name;
 use permo_events::{
     Command, DecisionDto, EventBody, PackPin, ReplayError, ReplayPlan, SegmentMode, SystemDto,
     TransitionDto, WindowDto,
 };
+use permo_mod_gas_tests::{Atmosphere, Evidence, GasBook, GasReport, GasTest, Outcome};
 use permo_mod_isolations::{
     Certificate, CertificateState, IsolationBook, System, locked_out_message,
 };
 use permo_mod_permits::{
     Override, OverrideOrigin, PendingHandover, Permit, PermitState, Transition,
 };
+use permo_mod_zones::SiteModel;
 use permo_pack::{
-    ControlDef, IsolationRule, OverrideRules, PackSet, PermitTypeDef, StatementDef, TransitionName,
-    WorkTypeDef, statement_hash,
+    ControlDef, GasDef, GasTestRule, IsolationRule, Limit, OverrideRules, PackSet, PermitTypeDef,
+    StatementDef, TransitionName, WorkTypeDef, statement_hash,
 };
 use permo_spatial::Shape;
 use permo_store::VerifyReport;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use utoipa::ToSchema;
 
 use crate::actor::Recorded;
@@ -442,6 +444,84 @@ impl JoinIsolationRequest {
     }
 }
 
+/// `POST /api/sites/{site}/gas-tests`: records a test of a leaf space's
+/// air. Gas tester or site admin. The runtime assigns the id `GT-<n>` and
+/// judges the readings against the gas pack's limits.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecordGasTestRequest {
+    /// A leaf space of the site model.
+    #[schema(value_type = String)]
+    pub space: SpaceId,
+    /// What the instrument read, by gas id: decimal strings with at most
+    /// three decimals ("19.5", "0", "14.25"). A gas not read is left out
+    /// (the test is then incomplete). A malformed reading is `400`.
+    pub readings: BTreeMap<String, String>,
+    /// The instrument used; free text.
+    pub instrument: String,
+    /// From `POST /api/auth/signing-ticket`; consumed by this request.
+    pub signing_ticket: String,
+    /// The `hash` (from `GET /statements`) of the statement the signer was
+    /// shown for this action: 64 lowercase hex characters.
+    pub statement_hash: String,
+}
+
+impl RecordGasTestRequest {
+    /// A reading that is not a non-negative decimal with at most three
+    /// decimals is `400 bad_request` and nothing is consumed or recorded.
+    pub fn into_command(self) -> Result<(Command, Signing), ApiError> {
+        let mut readings = BTreeMap::new();
+        for (gas, text) in self.readings {
+            let reading: Reading = text.parse().map_err(|_| {
+                ApiError::BadRequest(format!(
+                    "reading of {gas}: {text:?} is not a decimal number of 0 or more with at most three decimals"
+                ))
+            })?;
+            readings.insert(GasId::new(gas), reading);
+        }
+        let command = Command::RecordGasTest {
+            space: self.space,
+            readings,
+            instrument: self.instrument,
+            signature: None,
+        };
+        Ok((command, signing(self.signing_ticket, self.statement_hash)))
+    }
+}
+
+/// `POST /api/sites/{site}/gas-reports`: reports gas in any space (a
+/// level or the site marks every leaf beneath it). Any actor holding a
+/// role at the site.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReportGasRequest {
+    #[schema(value_type = String)]
+    pub space: SpaceId,
+    /// The gases smelled, seen or measured (at least one, each defined by
+    /// the gas pack).
+    #[schema(value_type = Vec<String>)]
+    pub gases: Vec<GasId>,
+    /// Free text kept in the log: no personal data.
+    pub note: String,
+    /// From `POST /api/auth/signing-ticket`; consumed by this request.
+    pub signing_ticket: String,
+    /// The `hash` (from `GET /statements`) of the statement the signer was
+    /// shown for this action: 64 lowercase hex characters.
+    pub statement_hash: String,
+}
+
+impl ReportGasRequest {
+    pub fn into_command(self) -> (Command, Signing) {
+        let command = Command::ReportGas {
+            space: self.space,
+            gases: self.gases,
+            note: self.note,
+            signature: None,
+        };
+        (command, signing(self.signing_ticket, self.statement_hash))
+    }
+}
+
 /// `POST /api/sites/{site}/checks`: an explicit, recorded check.
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -502,6 +582,49 @@ pub struct ControlView {
     pub confirmed_by: Option<ActorId>,
     #[schema(value_type = Option<String>, format = DateTime)]
     pub valid_until: Option<Timestamp>,
+    /// For a control confirmed by gas-test evidence (nobody confirms it):
+    /// which leaf spaces of the work volume have a passing test valid now
+    /// and which do not; null for every other control.
+    pub evidence: Option<ControlEvidenceView>,
+}
+
+/// The gas-test evidence of a permit's work volume now.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ControlEvidenceView {
+    /// Leaf spaces of the volume with a passing test valid after now.
+    pub covered: Vec<CoveredSpaceView>,
+    /// Leaf spaces of the volume without one, in id order.
+    #[schema(value_type = Vec<String>)]
+    pub missing: Vec<SpaceId>,
+}
+
+/// A leaf space covered by a passing gas test.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CoveredSpaceView {
+    #[schema(value_type = String)]
+    pub space: SpaceId,
+    /// The passing test, `GT-<n>`.
+    pub test: String,
+    /// The test's `valid_until`: it stops being evidence at this instant.
+    #[schema(value_type = String, format = DateTime)]
+    pub until: Timestamp,
+}
+
+impl From<&Evidence> for ControlEvidenceView {
+    fn from(e: &Evidence) -> ControlEvidenceView {
+        ControlEvidenceView {
+            covered: e
+                .covered
+                .iter()
+                .map(|(space, test, until)| CoveredSpaceView {
+                    space: space.clone(),
+                    test: test.to_string(),
+                    until: *until,
+                })
+                .collect(),
+            missing: e.missing.clone(),
+        }
+    }
 }
 
 /// `GET /permits` and `GET /permits/{permit}`.
@@ -564,6 +687,13 @@ pub struct PermitView {
     /// AwaitingClose, or the certificate Lost); in id order.
     #[schema(value_type = Vec<String>)]
     pub can_leave: Vec<CertificateId>,
+    /// Why the caller, who holds the override role, still cannot override
+    /// the permit now: a plain-language reason from the gas or lockout
+    /// rules ("No passing gas test covers Level 2 office", "The air in
+    /// Level 2 plant room is unsafe", "LV board 2 is locked out"); null
+    /// when the caller can override, lacks the role or is refused for
+    /// another reason.
+    pub override_blocked: Option<String>,
 }
 
 /// One system a permit names, with its isolation status.
@@ -767,6 +897,11 @@ pub struct PermitAbilities {
     pub can_confirm: Vec<ControlKindId>,
     pub can_join: Vec<CertificateId>,
     pub can_leave: Vec<CertificateId>,
+    pub override_blocked: Option<String>,
+    /// The control kinds the packs confirm by gas-test evidence.
+    pub evidence_kinds: BTreeSet<ControlKindId>,
+    /// The gas-test evidence of the permit's volume now.
+    pub evidence: Evidence,
 }
 
 /// `d` as a client reads it: a `SystemLockedOut` reason names the system
@@ -797,6 +932,9 @@ impl PermitView {
             can_confirm,
             can_join,
             can_leave,
+            override_blocked,
+            evidence_kinds,
+            evidence,
         } = can;
         PermitView {
             id: p.id.clone(),
@@ -814,6 +952,9 @@ impl PermitView {
                     kind: c.control.kind.as_str().to_string(),
                     confirmed_by: c.confirmed_by.clone(),
                     valid_until: c.valid_until,
+                    evidence: evidence_kinds
+                        .contains(&c.control.kind)
+                        .then(|| ControlEvidenceView::from(&evidence)),
                 })
                 .collect(),
             last_decision: p.last_decision.as_ref().map(|d| decision_view(d, book)),
@@ -829,6 +970,7 @@ impl PermitView {
                 .collect(),
             can_join,
             can_leave,
+            override_blocked,
         }
     }
 }
@@ -871,6 +1013,10 @@ pub struct PermitTypeView {
     /// at least one system it needs isolated; `none`: no such rule.
     #[schema(value_type = crate::openapi::IsolationRuleSchema)]
     pub isolation: &'static str,
+    /// `required`: work of this permit type needs a passing gas test of
+    /// every leaf space it overlaps to be issued; `none`: no such rule.
+    #[schema(value_type = crate::openapi::GasTestRuleSchema)]
+    pub gas_test: &'static str,
 }
 
 /// A control kind of the catalog.
@@ -937,6 +1083,10 @@ impl PermitTypeView {
             isolation: match pt.isolation {
                 IsolationRule::Required => "required",
                 IsolationRule::None => "none",
+            },
+            gas_test: match pt.gas_test {
+                GasTestRule::Required => "required",
+                GasTestRule::None => "none",
             },
         }
     }
@@ -1326,6 +1476,266 @@ impl From<&Certificate> for CertificateView {
                 }),
                 _ => None,
             },
+        }
+    }
+}
+
+/// `GET /api/sites/{site}/gas`: the gases the active pack defines, every
+/// leaf space's atmosphere, and every test and report in log order.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct GasView {
+    /// The gases of the active gas pack with their limits; empty when no
+    /// active pack defines gases.
+    pub gases: Vec<GasDefView>,
+    /// Every leaf space of the site model, in id order.
+    pub spaces: Vec<SpaceAtmosphereView>,
+    pub tests: Vec<GasTestView>,
+    pub reports: Vec<GasReportView>,
+}
+
+/// A gas and its limits.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct GasDefView {
+    #[schema(value_type = String)]
+    pub id: GasId,
+    pub name: String,
+    pub unit: String,
+    /// Readings below this fail (at it, only when not inclusive).
+    pub low: Option<LimitView>,
+    /// Readings above this fail (at it, only when not inclusive).
+    pub high: Option<LimitView>,
+}
+
+/// One side of a gas's safe range.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct LimitView {
+    /// Decimal string.
+    pub value: String,
+    /// Whether the value itself passes.
+    pub inclusive: bool,
+}
+
+/// The atmosphere state of a leaf space.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SpaceAtmosphereView {
+    #[schema(value_type = String)]
+    pub space: SpaceId,
+    /// `never_tested`; `clear` (a passing test, still valid); `expired`
+    /// (cleared by a passing test whose validity has ended: not evidence,
+    /// but not unsafe); `unsafe` (a failed test or report, until a passing
+    /// test).
+    #[schema(value_type = crate::openapi::AtmosphereStateSchema)]
+    pub state: &'static str,
+    /// Clear or expired: when the passing test stops being evidence.
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub until: Option<Timestamp>,
+    /// Unsafe: the hazard tags the space is unsafe for, in id order.
+    #[schema(value_type = Vec<String>)]
+    pub tags: Vec<String>,
+    /// Unsafe: since when.
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub since: Option<Timestamp>,
+    /// Unsafe: the tests and reports that made it so, oldest first.
+    pub sources: Vec<String>,
+    /// The newest test of this space (any outcome), `GT-<n>`.
+    pub latest_test: Option<String>,
+}
+
+/// The result of a gas test.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum GasOutcomeView {
+    /// Every pack gas read, all within limits.
+    Pass,
+    /// Some reading was outside a limit.
+    Fail {
+        #[schema(value_type = Vec<String>)]
+        failed: Vec<GasId>,
+    },
+    /// No reading failed but some gas was not read.
+    Incomplete {
+        #[schema(value_type = Vec<String>)]
+        missing: Vec<GasId>,
+    },
+}
+
+/// A rule pack and version.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PackRefView {
+    pub id: String,
+    pub version: String,
+}
+
+/// One recorded gas test.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct GasTestView {
+    /// `GT-<n>`.
+    pub id: String,
+    #[schema(value_type = String)]
+    pub space: SpaceId,
+    /// By gas id, decimal strings.
+    pub readings: BTreeMap<String, String>,
+    pub instrument: String,
+    #[schema(value_type = String)]
+    pub tested_by: ActorId,
+    #[schema(value_type = String, format = DateTime)]
+    pub tested_at: Timestamp,
+    /// The pack whose limits judged the readings.
+    pub pack: PackRefView,
+    pub outcome: GasOutcomeView,
+    /// Tags of the failed limits (fail only), in id order.
+    #[schema(value_type = Vec<String>)]
+    pub raised: Vec<String>,
+    /// A pass only: when it stops being evidence.
+    #[schema(value_type = Option<String>, format = DateTime)]
+    pub valid_until: Option<Timestamp>,
+}
+
+/// One recorded report of gas.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct GasReportView {
+    /// `GR-<n>`.
+    pub id: String,
+    #[schema(value_type = String)]
+    pub space: SpaceId,
+    #[schema(value_type = Vec<String>)]
+    pub gases: Vec<GasId>,
+    pub note: String,
+    #[schema(value_type = String)]
+    pub reported_by: ActorId,
+    #[schema(value_type = String, format = DateTime)]
+    pub reported_at: Timestamp,
+    /// The leaf spaces the report marked unsafe, in id order.
+    #[schema(value_type = Vec<String>)]
+    pub leaves: Vec<SpaceId>,
+    /// Every tag either limit of a reported gas raises, in id order.
+    #[schema(value_type = Vec<String>)]
+    pub raised: Vec<String>,
+}
+
+impl GasView {
+    pub fn new(book: &GasBook, model: &SiteModel, packs: &PackSet, now: Timestamp) -> GasView {
+        let latest = |space: &SpaceId| {
+            book.tests()
+                .iter()
+                .rev()
+                .find(|t| &t.space == space)
+                .map(|t| t.id.to_string())
+        };
+        GasView {
+            gases: packs
+                .gas_pack()
+                .map(|(_, pack)| pack.gases.iter().map(GasDefView::from).collect())
+                .unwrap_or_default(),
+            spaces: permo_mod_gas_tests::leaf_spaces(model)
+                .iter()
+                .map(|leaf| {
+                    SpaceAtmosphereView::new(leaf, book.atmosphere(leaf), latest(leaf), now)
+                })
+                .collect(),
+            tests: book.tests().iter().map(GasTestView::from).collect(),
+            reports: book.reports().iter().map(GasReportView::from).collect(),
+        }
+    }
+}
+
+impl From<&GasDef> for GasDefView {
+    fn from(g: &GasDef) -> GasDefView {
+        let limit = |l: &Limit| LimitView {
+            value: l.value.to_string(),
+            inclusive: l.inclusive,
+        };
+        GasDefView {
+            id: g.id.clone(),
+            name: g.name.clone(),
+            unit: g.unit.clone(),
+            low: g.low.as_ref().map(limit),
+            high: g.high.as_ref().map(limit),
+        }
+    }
+}
+
+impl SpaceAtmosphereView {
+    fn new(
+        space: &SpaceId,
+        state: &Atmosphere,
+        latest_test: Option<String>,
+        now: Timestamp,
+    ) -> SpaceAtmosphereView {
+        let mut view = SpaceAtmosphereView {
+            space: space.clone(),
+            state: "never_tested",
+            until: None,
+            tags: Vec::new(),
+            since: None,
+            sources: Vec::new(),
+            latest_test,
+        };
+        match state {
+            Atmosphere::NeverTested => {}
+            Atmosphere::Clear { until, .. } => {
+                view.state = if *until > now { "clear" } else { "expired" };
+                view.until = Some(*until);
+            }
+            Atmosphere::Unsafe {
+                tags,
+                since,
+                sources,
+                ..
+            } => {
+                view.state = "unsafe";
+                view.tags = tags.iter().map(|t| t.as_str().to_string()).collect();
+                view.since = Some(*since);
+                view.sources = sources.clone();
+            }
+        }
+        view
+    }
+}
+
+impl From<&GasTest> for GasTestView {
+    fn from(t: &GasTest) -> GasTestView {
+        GasTestView {
+            id: t.id.to_string(),
+            space: t.space.clone(),
+            readings: t
+                .readings
+                .iter()
+                .map(|(gas, reading)| (gas.as_str().to_string(), reading.to_string()))
+                .collect(),
+            instrument: t.instrument.clone(),
+            tested_by: t.tested_by.clone(),
+            tested_at: t.tested_at,
+            pack: PackRefView {
+                id: t.pack.id.clone(),
+                version: t.pack.version.to_string(),
+            },
+            outcome: match &t.outcome {
+                Outcome::Pass => GasOutcomeView::Pass,
+                Outcome::Fail { failed } => GasOutcomeView::Fail {
+                    failed: failed.clone(),
+                },
+                Outcome::Incomplete { missing } => GasOutcomeView::Incomplete {
+                    missing: missing.clone(),
+                },
+            },
+            raised: t.raised.iter().map(|g| g.as_str().to_string()).collect(),
+            valid_until: t.valid_until,
+        }
+    }
+}
+
+impl From<&GasReport> for GasReportView {
+    fn from(r: &GasReport) -> GasReportView {
+        GasReportView {
+            id: r.id.to_string(),
+            space: r.space.clone(),
+            gases: r.gases.clone(),
+            note: r.note.clone(),
+            reported_by: r.reported_by.clone(),
+            reported_at: r.reported_at,
+            leaves: r.leaves.clone(),
+            raised: r.raised.iter().map(|g| g.as_str().to_string()).collect(),
         }
     }
 }

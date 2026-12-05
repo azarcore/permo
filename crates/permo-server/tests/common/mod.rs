@@ -453,6 +453,8 @@ pub fn isolation_action(path: &str) -> Option<&'static str> {
         ["certificates", _, "lost"] => "report_isolation_lost",
         ["permits", _, "isolations"] => "join_isolation",
         ["permits", _, "isolations", _] => "leave_isolation",
+        ["gas-tests"] => "record_gas_test",
+        ["gas-reports"] => "report_gas",
         _ => return None,
     })
 }

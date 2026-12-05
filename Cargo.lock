@@ -1522,6 +1522,7 @@ dependencies = [
  "hyper-util",
  "permo-core",
  "permo-events",
+ "permo-mod-gas-tests",
  "permo-mod-isolations",
  "permo-mod-permits",
  "permo-mod-zones",

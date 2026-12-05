@@ -503,26 +503,84 @@ impl SiteRuntime {
     /// against the engine now). Reason, category, duration and a Red
     /// verdict are checked on execution.
     pub fn can_override(&self, actor: &ActorContext, id: &PermitId, now: Timestamp) -> bool {
-        let Some(permit) = self.permits.get(id) else {
-            return false;
-        };
+        self.permits.can_override(actor, id, now)
+            && self.isolation_gate(id).is_ok()
+            && self.override_blocker(id, now).is_none()
+    }
+
+    /// Why an actor who may otherwise override permit `id` (role, state and
+    /// window pass, [`PermitBook::can_override`]) is still refused by the
+    /// lockout or gas rules, in plain language: "{system} is locked out",
+    /// "No passing gas test covers {spaces}" or "The air in {spaces} is
+    /// unsafe". `None` when the actor cannot override for other reasons, or
+    /// the rules allow it. Uses the same checks as [`Self::can_override`].
+    pub fn override_blocked(
+        &self,
+        actor: &ActorContext,
+        id: &PermitId,
+        now: Timestamp,
+    ) -> Option<String> {
+        if !self.permits.can_override(actor, id, now) {
+            return None;
+        }
+        self.override_blocker(id, now)
+    }
+
+    /// The lockout and gas rules that refuse an override of permit `id`
+    /// whoever asks (ruling R14 and gas tests design §5.3), first match:
+    /// a system the work needs live is locked out; an evidence-linked
+    /// control is unmet with spaces lacking a passing test; the work is Red
+    /// because of unsafe air (checked against the engine now).
+    fn override_blocker(&self, id: &PermitId, now: Timestamp) -> Option<String> {
+        let permit = self.permits.get(id)?;
         let held = self.site.held_systems();
-        let locked_out = permit
+        let locked_out: Vec<String> = permit
             .systems_needing(Need::Live)
             .iter()
-            .any(|s| held.get(s).is_some_and(|c| !c.is_empty()));
-        let allowed = self.permits.can_override(actor, id, now)
-            && self.isolation_gate(id).is_ok()
-            && !locked_out
-            && (unconfirmed_evidence(self.site.packs(), permit, now).is_empty()
-                || self
-                    .gas
-                    .evidence(&self.model, &permit.volume, now)
-                    .satisfied());
-        allowed && {
-            let d = self.engine.check(&self.site, &check_request(permit), now);
-            atmosphere_spaces(&d).is_empty()
+            .filter(|s| held.get(s).is_some_and(|c| !c.is_empty()))
+            .map(|s| {
+                self.isolations
+                    .system(s)
+                    .map_or_else(|| s.to_string(), |known| known.name.clone())
+            })
+            .collect();
+        if !locked_out.is_empty() {
+            let verb = if locked_out.len() == 1 { "is" } else { "are" };
+            return Some(format!("{} {verb} locked out", locked_out.join(", ")));
         }
+        let space_names = |spaces: &[SpaceId]| {
+            spaces
+                .iter()
+                .map(|s| {
+                    self.model
+                        .spaces
+                        .get(s)
+                        .map_or_else(|| s.to_string(), |known| known.name.clone())
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let evidence = self.gas.evidence(&self.model, &permit.volume, now);
+        if !unconfirmed_evidence(self.site.packs(), permit, now).is_empty() && !evidence.satisfied()
+        {
+            return Some(if evidence.missing.is_empty() {
+                "No passing gas test covers the work area".to_string()
+            } else {
+                format!(
+                    "No passing gas test covers {}",
+                    space_names(&evidence.missing)
+                )
+            });
+        }
+        let d = self.engine.check(&self.site, &check_request(permit), now);
+        let unsafe_spaces = atmosphere_spaces(&d);
+        if !unsafe_spaces.is_empty() {
+            return Some(format!(
+                "The air in {} is unsafe",
+                space_names(&unsafe_spaces)
+            ));
+        }
+        None
     }
 
     /// The control kinds of permit `id` that `actor` may confirm and that

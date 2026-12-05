@@ -336,6 +336,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sites/{site}/gas": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The gases, every leaf space's atmosphere, gas tests and gas reports
+         * @description The gases of the active gas pack with their limits; the atmosphere of every leaf space of the site model (never_tested, clear, expired or unsafe, with the clear-until time, or the tags, since and sources of unsafe air, and the newest test); every gas test (readings as decimal strings, the outcome tagged pass, fail or incomplete) and every gas report, in log order.
+         */
+        get: operations["gas"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sites/{site}/gas-reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Report gas in a space (signed: consumes signing_ticket)
+         * @description Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). Any actor holding a role at the site. The space may be a level or the site: every leaf at or beneath it becomes unsafe with the tags either limit of each reported gas raises, until a passing test clears it. The runtime assigns the id GR-<n>. note is free text kept in the log: no personal data. Refusals are recorded as error outcomes (NoSiteRole, UnknownSpace, UnknownGas, NoGasNamed, NoGases).
+         */
+        post: operations["report_gas"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sites/{site}/gas-tests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record a gas test of a leaf space (signed: consumes signing_ticket)
+         * @description Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). Gas tester or site admin. The space must be a leaf space of the site model; readings are decimal strings by gas id (a non-negative decimal with at most three decimals; anything else is 400 and consumes nothing). The runtime assigns the id GT-<n> and judges the readings against the active gas pack: a pass clears the space until the pack's validity ends and becomes evidence, a fail makes the space unsafe and suspends or blocks sensitive work, an incomplete test (a gas not read, none failing) changes nothing. Refusals are recorded as error outcomes (Forbidden, UnknownSpace, UnknownGas, NoGases).
+         */
+        post: operations["record_gas_test"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sites/{site}/isolations": {
         parameters: {
             query?: never;
@@ -766,6 +826,11 @@ export interface components {
             volume: Record<string, never>;
             window: components["schemas"]["Window"];
         };
+        /**
+         * @description The atmosphere state of a leaf space.
+         * @enum {string}
+         */
+        AtmosphereState: "never_tested" | "clear" | "expired" | "unsafe";
         /** @description `GET /catalog`: what the site's active packs define, for building forms. */
         CatalogView: {
             controls: components["schemas"]["ControlDefView"][];
@@ -844,12 +909,31 @@ export interface components {
              */
             valid_for_minutes?: number | null;
         };
+        /** @description The gas-test evidence of a permit's work volume now. */
+        ControlEvidenceView: {
+            /** @description Leaf spaces of the volume with a passing test valid after now. */
+            covered: components["schemas"]["CoveredSpaceView"][];
+            /** @description Leaf spaces of the volume without one, in id order. */
+            missing: string[];
+        };
         /** @description One control of a permit with its confirmation evidence. */
         ControlView: {
             confirmed_by?: string | null;
+            evidence?: null | components["schemas"]["ControlEvidenceView"];
             kind: string;
             /** Format: date-time */
             valid_until?: string | null;
+        };
+        /** @description A leaf space covered by a passing gas test. */
+        CoveredSpaceView: {
+            space: string;
+            /** @description The passing test, `GT-<n>`. */
+            test: string;
+            /**
+             * Format: date-time
+             * @description The test's `valid_until`: it stops being evidence at this instant.
+             */
+            until: string;
         };
         /** @description `POST /api/sites/{site}/permits`. */
         CreatePermitRequest: {
@@ -910,6 +994,86 @@ export interface components {
             /** Format: int64 */
             seq: number;
         };
+        /** @description A gas and its limits. */
+        GasDefView: {
+            high?: null | components["schemas"]["LimitView"];
+            id: string;
+            low?: null | components["schemas"]["LimitView"];
+            name: string;
+            unit: string;
+        };
+        /** @description The result of a gas test. */
+        GasOutcomeView: {
+            /** @enum {string} */
+            result: "pass";
+        } | {
+            failed: string[];
+            /** @enum {string} */
+            result: "fail";
+        } | {
+            missing: string[];
+            /** @enum {string} */
+            result: "incomplete";
+        };
+        /** @description One recorded report of gas. */
+        GasReportView: {
+            gases: string[];
+            /** @description `GR-<n>`. */
+            id: string;
+            /** @description The leaf spaces the report marked unsafe, in id order. */
+            leaves: string[];
+            note: string;
+            /** @description Every tag either limit of a reported gas raises, in id order. */
+            raised: string[];
+            /** Format: date-time */
+            reported_at: string;
+            reported_by: string;
+            space: string;
+        };
+        /**
+         * @description A permit type's gas-test rule.
+         * @enum {string}
+         */
+        GasTestRule: "required" | "none";
+        /** @description One recorded gas test. */
+        GasTestView: {
+            /** @description `GT-<n>`. */
+            id: string;
+            instrument: string;
+            outcome: components["schemas"]["GasOutcomeView"];
+            /** @description The pack whose limits judged the readings. */
+            pack: components["schemas"]["PackRefView"];
+            /** @description Tags of the failed limits (fail only), in id order. */
+            raised: string[];
+            /** @description By gas id, decimal strings. */
+            readings: {
+                [key: string]: string;
+            };
+            space: string;
+            /** Format: date-time */
+            tested_at: string;
+            tested_by: string;
+            /**
+             * Format: date-time
+             * @description A pass only: when it stops being evidence.
+             */
+            valid_until?: string | null;
+        };
+        /**
+         * @description `GET /api/sites/{site}/gas`: the gases the active pack defines, every
+         *     leaf space's atmosphere, and every test and report in log order.
+         */
+        GasView: {
+            /**
+             * @description The gases of the active gas pack with their limits; empty when no
+             *     active pack defines gases.
+             */
+            gases: components["schemas"]["GasDefView"][];
+            reports: components["schemas"]["GasReportView"][];
+            /** @description Every leaf space of the site model, in id order. */
+            spaces: components["schemas"]["SpaceAtmosphereView"][];
+            tests: components["schemas"]["GasTestView"][];
+        };
         /** @description `POST /api/sites/{site}/roles`. `actor` is the grantee, never the caller. */
         GrantRoleRequest: {
             actor: string;
@@ -946,6 +1110,13 @@ export interface components {
              *     shown for this action: 64 lowercase hex characters.
              */
             statement_hash: string;
+        };
+        /** @description One side of a gas's safe range. */
+        LimitView: {
+            /** @description Whether the value itself passes. */
+            inclusive: boolean;
+            /** @description Decimal string. */
+            value: string;
         };
         /**
          * @description `POST /api/sites/{site}/certificates/{certificate}/locks`: records one
@@ -1052,6 +1223,11 @@ export interface components {
             id: string;
             version: string;
         };
+        /** @description A rule pack and version. */
+        PackRefView: {
+            id: string;
+            version: string;
+        };
         /** @description An offer to hand a permit to `to`, awaiting their acceptance. */
         PendingHandoverView: {
             /** Format: date-time */
@@ -1094,6 +1270,11 @@ export interface components {
             approvals: {
                 [key: string]: string[];
             };
+            /**
+             * @description `required`: work of this permit type needs a passing gas test of
+             *     every leaf space it overlaps to be issued; `none`: no such rule.
+             */
+            gas_test: components["schemas"]["GasTestRule"];
             /** @description Namespaced: `<pack-id>/<permit-type-id>`, as a create request names it. */
             id: string;
             /**
@@ -1152,6 +1333,15 @@ export interface components {
             /** @description A decision; JSON object discriminated by its `kind` field. */
             last_decision?: Record<string, never> | null;
             override?: null | components["schemas"]["OverrideView"];
+            /**
+             * @description Why the caller, who holds the override role, still cannot override
+             *     the permit now: a plain-language reason from the gas or lockout
+             *     rules ("No passing gas test covers Level 2 office", "The air in
+             *     Level 2 plant room is unsafe", "LV board 2 is locked out"); null
+             *     when the caller can override, lacks the role or is refused for
+             *     another reason.
+             */
+            override_blocked?: string | null;
             pending_handover?: null | components["schemas"]["PendingHandoverView"];
             permit_type: string;
             /** @description `permo_events::state_name`. */
@@ -1219,6 +1409,32 @@ export interface components {
              */
             reason?: string | null;
         };
+        /**
+         * @description `POST /api/sites/{site}/gas-tests`: records a test of a leaf space's
+         *     air. Gas tester or site admin. The runtime assigns the id `GT-<n>` and
+         *     judges the readings against the gas pack's limits.
+         */
+        RecordGasTestRequest: {
+            /** @description The instrument used; free text. */
+            instrument: string;
+            /**
+             * @description What the instrument read, by gas id: decimal strings with at most
+             *     three decimals ("19.5", "0", "14.25"). A gas not read is left out
+             *     (the test is then incomplete). A malformed reading is `400`.
+             */
+            readings: {
+                [key: string]: string;
+            };
+            /** @description From `POST /api/auth/signing-ticket`; consumed by this request. */
+            signing_ticket: string;
+            /** @description A leaf space of the site model. */
+            space: string;
+            /**
+             * @description The `hash` (from `GET /statements`) of the statement the signer was
+             *     shown for this action: 64 lowercase hex characters.
+             */
+            statement_hash: string;
+        };
         /** @description The `201` body of every recorded command. */
         RecordedResponse: {
             /**
@@ -1228,6 +1444,28 @@ export interface components {
             event: Record<string, never>;
             /** Format: int64 */
             seq: number;
+        };
+        /**
+         * @description `POST /api/sites/{site}/gas-reports`: reports gas in any space (a
+         *     level or the site marks every leaf beneath it). Any actor holding a
+         *     role at the site.
+         */
+        ReportGasRequest: {
+            /**
+             * @description The gases smelled, seen or measured (at least one, each defined by
+             *     the gas pack).
+             */
+            gases: string[];
+            /** @description Free text kept in the log: no personal data. */
+            note: string;
+            /** @description From `POST /api/auth/signing-ticket`; consumed by this request. */
+            signing_ticket: string;
+            space: string;
+            /**
+             * @description The `hash` (from `GET /statements`) of the statement the signer was
+             *     shown for this action: 64 lowercase hex characters.
+             */
+            statement_hash: string;
         };
         /**
          * @description `POST /api/sites/{site}/certificates/{certificate}/lost`: reports the
@@ -1318,6 +1556,33 @@ export interface components {
             /** Format: int64 */
             seq: number;
             site: string;
+        };
+        /** @description The atmosphere state of a leaf space. */
+        SpaceAtmosphereView: {
+            /** @description The newest test of this space (any outcome), `GT-<n>`. */
+            latest_test?: string | null;
+            /**
+             * Format: date-time
+             * @description Unsafe: since when.
+             */
+            since?: string | null;
+            /** @description Unsafe: the tests and reports that made it so, oldest first. */
+            sources: string[];
+            space: string;
+            /**
+             * @description `never_tested`; `clear` (a passing test, still valid); `expired`
+             *     (cleared by a passing test whose validity has ended: not evidence,
+             *     but not unsafe); `unsafe` (a failed test or report, until a passing
+             *     test).
+             */
+            state: components["schemas"]["AtmosphereState"];
+            /** @description Unsafe: the hazard tags the space is unsafe for, in id order. */
+            tags: string[];
+            /**
+             * Format: date-time
+             * @description Clear or expired: when the passing test stops being evidence.
+             */
+            until?: string | null;
         };
         /** @description One space of `GET /verdict-map`. */
         SpaceVerdict: {
@@ -3207,6 +3472,337 @@ export interface operations {
             };
         };
     };
+    gas: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Highest event seq the client has seen (a non-negative integer). When this instance is behind it, it catches up from the log before answering, so the read includes a write another instance acknowledged. 400 when malformed; 422 when the log does not reach it. */
+                "Permo-Min-Seq"?: number | null;
+            };
+            path: {
+                /** @description Site id */
+                site: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GasView"];
+                };
+            };
+            /** @description bad_request (a request the server cannot parse, e.g. a malformed Permo-Min-Seq header) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found (also for a site the caller is not a member of) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description method_not_allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input (unsupported media type: JSON bodies need `Content-Type: application/json`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input; beyond_head for a Permo-Min-Seq (or stream from) beyond the site's last recorded event (a client drops its stale seq and reads again) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description internal */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description busy, site_stopped, timeout, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready) or shutting_down */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    report_gas: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Site id */
+                site: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportGasRequest"];
+            };
+        };
+        responses: {
+            /** @description Recorded command; the outcome is in event.outcome */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordedResponse"];
+                };
+            };
+            /** @description bad_request (a request the server cannot parse) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unauthorized, or reauthentication_required (signed requests — transitions, controls, override, packs/activate — whose signing_ticket is unknown, expired, already used or another actor's; nothing is executed or recorded) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found (also for a site the caller is not a member of) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description method_not_allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description last_live_admin or conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description payload_too_large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input (unsupported media type: JSON bodies need `Content-Type: application/json`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input and the other rejected-command codes */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description internal */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready), shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    record_gas_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Site id */
+                site: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecordGasTestRequest"];
+            };
+        };
+        responses: {
+            /** @description Recorded command; the outcome is in event.outcome */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordedResponse"];
+                };
+            };
+            /** @description bad_request (a request the server cannot parse) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unauthorized, or reauthentication_required (signed requests — transitions, controls, override, packs/activate — whose signing_ticket is unknown, expired, already used or another actor's; nothing is executed or recorded) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found (also for a site the caller is not a member of) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description method_not_allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description last_live_admin or conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description payload_too_large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input (unsupported media type: JSON bodies need `Content-Type: application/json`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input and the other rejected-command codes */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description internal */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready), shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     isolations: {
         parameters: {
             query?: never;
@@ -5061,7 +5657,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Server-sent events. Each message has `id: <seq>`, `event: <kind>` and `data: <EventBody JSON>` (an `engine_upgraded` event is sent as a summary: from, to, now and rechecks, never its checkpoint). Event names are the event kinds: site_created, packs_activated, role_granted, role_revoked, area_closed, area_reopened, permit_created, permit_transitioned, control_confirmed, permit_overridden, ticked, check_recorded, engine_upgraded, system_defined, system_retired, isolation_planned, point_locked, isolation_verified, isolation_joined, isolation_left, isolation_removed, isolation_lost; `resync` (data {missed, last_seq}) after which the stream closes; `unavailable` (data {reason: "quarantined", last_seq}) when the site is quarantined, or (data {reason: "upgraded", last_seq}) when the site was upgraded past this server instance's engine (reconnect to a newer instance), after which the stream closes; `revoked` (data {last_seq}) when the subscriber loses access, after which the stream closes: after a role_revoked event leaves the subscriber with no role at the site, or when the stream's token no longer authenticates (revoked token, disabled account, erased actor; re-checked every stream_reauth_secs, default 15 s); and `unavailable` (data {reason: "auth_check_failed", last_seq}) when that access check cannot be completed (fail-closed), after which the stream closes. After `revoked`, reconnecting is refused (401 or 404) until access is restored. On ANY disconnect (resync, unavailable, revoked, server shutdown, network error) the client must reconnect with from=<last received id>; the Last-Event-ID header is not honoured. The stream holds one of the server's live-stream slots (max_streams, separate from the request slots) while open; when every stream slot is taken the stream is refused at once with 503 too_many_streams. */
+            /** @description Server-sent events. Each message has `id: <seq>`, `event: <kind>` and `data: <EventBody JSON>` (an `engine_upgraded` event is sent as a summary: from, to, now and rechecks, never its checkpoint). Event names are the event kinds: site_created, packs_activated, role_granted, role_revoked, area_closed, area_reopened, permit_created, permit_transitioned, control_confirmed, permit_overridden, ticked, check_recorded, engine_upgraded, system_defined, system_retired, isolation_planned, point_locked, isolation_verified, isolation_joined, isolation_left, isolation_removed, isolation_lost, gas_test_recorded, gas_reported; `resync` (data {missed, last_seq}) after which the stream closes; `unavailable` (data {reason: "quarantined", last_seq}) when the site is quarantined, or (data {reason: "upgraded", last_seq}) when the site was upgraded past this server instance's engine (reconnect to a newer instance), after which the stream closes; `revoked` (data {last_seq}) when the subscriber loses access, after which the stream closes: after a role_revoked event leaves the subscriber with no role at the site, or when the stream's token no longer authenticates (revoked token, disabled account, erased actor; re-checked every stream_reauth_secs, default 15 s); and `unavailable` (data {reason: "auth_check_failed", last_seq}) when that access check cannot be completed (fail-closed), after which the stream closes. After `revoked`, reconnecting is refused (401 or 404) until access is restored. On ANY disconnect (resync, unavailable, revoked, server shutdown, network error) the client must reconnect with from=<last received id>; the Last-Event-ID header is not honoured. The stream holds one of the server's live-stream slots (max_streams, separate from the request slots) while open; when every stream slot is taken the stream is refused at once with 503 too_many_streams. */
             200: {
                 headers: {
                     [name: string]: unknown;

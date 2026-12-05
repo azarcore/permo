@@ -26,7 +26,8 @@ use permo_core::{
 use permo_events::WindowDto;
 use permo_events::dto::DecisionDto;
 use permo_events::{AREA_AUTHORITY, Command, RoleBook, SITE_ADMIN, SignatureInput, decode};
-use permo_mod_permits::{ActorContext, Permit};
+use permo_mod_gas_tests::Evidence;
+use permo_mod_permits::{ActorContext, Permit, evidence_linked};
 use permo_service::SiteService;
 use permo_store::throttle::{LoginAttempt, UNKNOWN_IP};
 use permo_store::{Principal, Store, StoreError, StoreOptions};
@@ -53,8 +54,9 @@ use crate::views::{
     VerdictMapQuery, VerifyView, event_json, override_report, recorded_view,
 };
 use crate::views::{
-    DefineSystemRequest, IsolationsView, JoinIsolationRequest, LockPointRequest, PermitAbilities,
-    PlanIsolationRequest, ReportLostRequest, SignedRequest, Signing, SigningTicketRequest,
+    DefineSystemRequest, GasView, IsolationsView, JoinIsolationRequest, LockPointRequest,
+    PermitAbilities, PlanIsolationRequest, RecordGasTestRequest, ReportGasRequest,
+    ReportLostRequest, SignedRequest, Signing, SigningTicketRequest,
 };
 
 /// Shared by every request handler. Cheap to clone.
@@ -387,6 +389,18 @@ pub const ROUTES: &[Route] = &[
         method: "DELETE",
         path: "/api/sites/{site}/permits/{permit}/isolations/{certificate}",
     },
+    Route {
+        method: "GET",
+        path: "/api/sites/{site}/gas",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sites/{site}/gas-tests",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sites/{site}/gas-reports",
+    },
 ];
 
 /// Whether `route` executes a command (records an event). A timed-out
@@ -454,6 +468,9 @@ pub fn handler_of(route: &Route) -> Option<MethodRouter<AppState>> {
         ("DELETE", "/api/sites/{site}/permits/{permit}/isolations/{certificate}") => {
             delete(leave_isolation)
         }
+        ("GET", "/api/sites/{site}/gas") => get(gas),
+        ("POST", "/api/sites/{site}/gas-tests") => post(record_gas_test),
+        ("POST", "/api/sites/{site}/gas-reports") => post(report_gas),
         _ => return None,
     })
 }
@@ -1207,6 +1224,24 @@ async fn leave_isolation(
     execute_signed(&state, &site, principal, req.with(command)).await
 }
 
+async fn record_gas_test(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path(site): Path<SiteId>,
+    StrictJson(req): StrictJson<RecordGasTestRequest>,
+) -> Result<Response, ApiError> {
+    execute_signed(&state, &site, principal, req.into_command()?).await
+}
+
+async fn report_gas(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path(site): Path<SiteId>,
+    StrictJson(req): StrictJson<ReportGasRequest>,
+) -> Result<Response, ApiError> {
+    execute_signed(&state, &site, principal, req.into_command()).await
+}
+
 async fn check(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
@@ -1347,8 +1382,37 @@ fn permit_view(
             can_confirm: runtime.confirmable_controls(caller, &p.id, now),
             can_join: runtime.joinable_certificates(caller, &p.id),
             can_leave: runtime.leavable_certificates(caller, &p.id),
+            override_blocked: runtime.override_blocked(caller, &p.id, now),
+            evidence_kinds: p
+                .controls
+                .iter()
+                .map(|c| &c.control.kind)
+                .filter(|k| evidence_linked(runtime.site.packs(), k))
+                .cloned()
+                .collect(),
+            evidence: runtime.gas_evidence(&p.id, now).unwrap_or(Evidence {
+                covered: Vec::new(),
+                missing: Vec::new(),
+            }),
         },
     )
+}
+
+/// `GET /gas`: the gases, every leaf space's atmosphere, tests and reports.
+async fn gas(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    min_seq: MinSeq,
+    Path(site): Path<SiteId>,
+) -> Result<Json<GasView>, ApiError> {
+    let snapshot = readable_at(&state, &site, &principal, min_seq).await?;
+    let runtime = &snapshot.state.runtime;
+    Ok(Json(GasView::new(
+        runtime.gas(),
+        &runtime.model,
+        runtime.site.packs(),
+        state.clock.now(),
+    )))
 }
 
 /// `GET /isolations`: every system and isolation certificate of the site.

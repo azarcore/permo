@@ -23,8 +23,10 @@ engine-variant-tests = ["permo-events/test-engine-variant"]
 chrono = { workspace = true }
 permo-core = { path = "../permo-core" }
 permo-events = { path = "../permo-events" }
+permo-mod-gas-tests = { path = "../../modules/permo-mod-gas-tests" }
 permo-mod-isolations = { path = "../../modules/permo-mod-isolations" }
 permo-mod-permits = { path = "../../modules/permo-mod-permits" }
+permo-mod-zones = { path = "../../modules/permo-mod-zones" }
 permo-pack = { path = "../permo-pack" }
 permo-service = { path = "../permo-service" }
 permo-spatial = { path = "../permo-spatial" }
@@ -56,5 +58,4 @@ serde_json = { workspace = true }
 tower = { workspace = true, features = ["util"] }
 chrono = { workspace = true }
 tokio = { workspace = true, features = ["time", "test-util"] }
-permo-mod-zones = { path = "../../modules/permo-mod-zones" }
 reqwest = { workspace = true }

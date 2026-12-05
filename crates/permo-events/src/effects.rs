@@ -9,8 +9,9 @@
 //! every activity removed, the role grants and revocations, the areas closed
 //! and reopened, every system and isolation certificate defined or changed
 //! (engine 0.4.0 on; whole values), every gas test and gas report recorded
-//! and every leaf space whose atmosphere state changed (engine 0.5.0 on;
-//! whole values), the active packs and the signer's resolved role.
+//! and every space (a leaf, or a level or the site marked floor-wide) whose
+//! atmosphere state changed (engine 0.5.0 on; whole values), the active
+//! packs and the signer's resolved role.
 //!
 //! **Rebuilt, not recorded:** an activity's hazard effect volumes, its reach
 //! bounds and the site's spatial index are derived deterministically from
@@ -60,7 +61,7 @@ use permo_core::{
     RoleId, SpaceId, SystemId, SystemNeed, TimeWindow, Timestamp, Verdict, WorkTypeId,
 };
 use permo_engine::{Activity, IndexedActivity};
-use permo_mod_gas_tests::{Atmosphere, GasBook, GasReport, GasTest, Outcome, leaf_spaces};
+use permo_mod_gas_tests::{Atmosphere, GasBook, GasReport, GasTest, Outcome};
 use permo_mod_isolations::{
     Certificate, CertificateState, IsolationBook, IsolationPoint, PointLock, System,
 };
@@ -123,8 +124,9 @@ pub struct Effects {
     /// The gas reports the event recorded, whole (engine 0.5.0 on).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gas_reports: Vec<GasReportRecord>,
-    /// Every leaf space whose atmosphere state the event changed, in space
-    /// id order, with its new state (engine 0.5.0 on).
+    /// Every space whose atmosphere state the event changed, in space id
+    /// order, with its new state (engine 0.5.0 on): a leaf, or a level or
+    /// the site marked floor-wide under a `mark_floor` gas pack.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub atmospheres: Vec<AtmosphereRecord>,
     /// The active pack pins after the event.
@@ -309,7 +311,7 @@ pub struct GasReportRecord {
     pub raised: Vec<String>,
 }
 
-/// A leaf space's atmosphere state.
+/// A space's atmosphere state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "name", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AtmosphereStateRecord {
@@ -326,7 +328,8 @@ pub enum AtmosphereStateRecord {
     },
 }
 
-/// A leaf space and its atmosphere state.
+/// A space (a leaf, or a level or the site marked floor-wide) and its
+/// atmosphere state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AtmosphereRecord {
@@ -334,7 +337,7 @@ pub struct AtmosphereRecord {
     pub state: AtmosphereStateRecord,
 }
 
-/// Every gas test and report (in log order) and every leaf space with an
+/// Every gas test and report (in log order) and every space with an
 /// atmosphere state (in space id order): a checkpoint's gas book; omitted
 /// from a checkpoint when all are empty.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1553,20 +1556,20 @@ pub(crate) fn check_state(state: &SiteState) -> Result<(), String> {
 }
 
 /// The gas book is well formed (gas tests design §5.2): tests and reports
-/// numbered `GT-1…` and `GR-1…` in log order, tests of leaf spaces and
-/// reports of known spaces; every atmosphere state is a leaf's, a Clear
-/// one names a pass of that space valid until the same time, an Unsafe one
+/// numbered `GT-1…` and `GR-1…` in log order, of known spaces (a test of a
+/// level or the site, and its floor-wide atmosphere state, is possible
+/// under a `mark_floor` gas pack, competency design §5.4); a Clear state
+/// names a pass of that space valid until the same time, an Unsafe one
 /// names only recorded tests and reports; and the site's atmosphere
 /// activities are exactly the book's.
 fn check_gas(state: &SiteState) -> Result<(), String> {
     let book = &state.runtime.gas;
     let model = &state.runtime.model;
-    let leaves = leaf_spaces(model);
     for (i, t) in book.tests().iter().enumerate() {
         if t.id.as_str() != format!("GT-{}", i + 1) {
             return Err(format!("gas test {} is out of sequence", t.id));
         }
-        if !leaves.contains(&t.space) {
+        if !model.spaces.contains_key(&t.space) {
             return Err(format!("gas test {}: unknown space {}", t.id, t.space));
         }
     }
@@ -1583,7 +1586,7 @@ fn check_gas(state: &SiteState) -> Result<(), String> {
             || book.reports().iter().any(|r| r.id.as_str() == id)
     };
     for (space, a) in book.atmospheres() {
-        if !leaves.contains(space) {
+        if !model.spaces.contains_key(space) {
             return Err(format!("atmosphere of unknown space {space}"));
         }
         let fine = match a {
@@ -2571,11 +2574,12 @@ fn apply_isolations(
 /// `body`, checking them against the command (gas tests design §5.2): only
 /// a successful gas command records any, exactly one test or report with
 /// the next id (`GT-<n>` or `GR-<n>`, as the event names it), in a known
-/// space (a leaf for a test), carrying the command's inputs, actor and
-/// time; a test by the gas-tester role (or site admin), judged under the
+/// space (for a test, one the active gas pack lets be tested: a leaf, or
+/// under `mark_floor` a level or the site too), carrying the command's
+/// inputs, actor and time; a test by the gas-tester role (or site admin), judged under the
 /// active gas pack, its outcome, raised tags and expiry those the recorded
 /// readings give under that pack; a report by an actor holding a site
-/// role. The atmospheres recorded must be exactly the leaves the state
+/// role. The atmospheres recorded must be exactly the spaces the state
 /// rule changes, to the states it gives.
 fn apply_gas(
     state: &mut SiteState,
@@ -2625,7 +2629,9 @@ fn apply_gas(
                 ));
             }
             let space_id = SpaceId::new(space.clone());
-            if !leaf_spaces(&rt.model).contains(&space_id) {
+            // A leaf, or under a `mark_floor` gas pack any known space: the
+            // probe below refuses what the active pack does not allow.
+            if !rt.model.spaces.contains_key(&space_id) {
                 return Err(format!("gas test of unknown space {space}"));
             }
             let inputs_ok = record.space == *space

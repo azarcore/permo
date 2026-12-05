@@ -23,7 +23,7 @@ use permo_core::{
 use permo_engine::{Activity, CheckRequest, Engine, EngineError, RecheckOutcome, Site, SiteError};
 use permo_mod_competency::{CompetencyBook, CompetencyError};
 use permo_mod_conflicts::ConflictsModule;
-use permo_mod_gas_tests::{Atmosphere, Evidence, GasBook, GasError, Outcome, leaves_overlapping};
+use permo_mod_gas_tests::{Atmosphere, Evidence, GasBook, GasError, Outcome};
 use permo_mod_isolations::{
     CertificateState, IsolationBook, IsolationError, IsolationsModule, System,
 };
@@ -1120,7 +1120,10 @@ impl SiteRuntime {
     }
 
     /// Records a signed gas test of a leaf space (gas tester or site
-    /// admin) as `GT-<n>`, judged against the active gas pack. A fail makes
+    /// admin) as `GT-<n>`, judged against the active gas pack; under a
+    /// `mark_floor` pack also of a level or the site, whose pass clears only
+    /// its own floor-wide marking and is never evidence (competency design
+    /// §5.4). A fail makes
     /// the space Unsafe, which re-checks every gated activity; a pass clears
     /// it and becomes evidence. Unchanged on error. A Fail or Incomplete
     /// makes the site safer and needs only the role held; a Pass needs it
@@ -1159,7 +1162,8 @@ impl SiteRuntime {
 
     /// Records a report of gas in any space, by any actor holding a role at
     /// the site (`NoSiteRole` otherwise), as `GR-<n>`: every leaf at or
-    /// beneath it becomes Unsafe, which re-checks every gated activity.
+    /// beneath it becomes Unsafe (and, under a `mark_floor` pack, a level or
+    /// the site itself), which re-checks every gated activity.
     /// Never refused otherwise, except for malformed input or an unknown
     /// space. Unchanged on error.
     pub fn report_gas(
@@ -1361,11 +1365,10 @@ impl SiteRuntime {
             } else {
                 None
             };
-            // A signature stands only while no space of the work is Unsafe:
-            // unsafe air voids it, in date or not (only a pass clears it).
-            let unsafe_air = leaves_overlapping(&self.model, &p.volume)
-                .iter()
-                .any(|leaf| matches!(self.gas.atmosphere(leaf), Atmosphere::Unsafe { .. }));
+            // A signature stands only while no space of the work is Unsafe
+            // (a room, or a level or the site marked floor-wide): unsafe air
+            // voids it, in date or not (only a pass clears it).
+            let unsafe_air = self.gas.unsafe_over(&self.model, &p.volume);
             // Whatever the control's previous state (confirmed, expired,
             // never confirmed): running work without a covering pass or a
             // valid signature is suspended.

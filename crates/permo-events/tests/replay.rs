@@ -3741,6 +3741,46 @@ fn gas_events_replay_exactly() {
     assert!(golden.state.same_state(&day.state));
 }
 
+/// Competency design §5.4 under the live pack (`mark_floor`): a report on
+/// L2 marks the level itself beside its rooms, and only a pass of the
+/// level clears that marking. The effects record the level's atmosphere
+/// in the existing shape, and the log replays and rebuilds exactly.
+#[test]
+fn floor_report_and_test_record_and_replay() {
+    let mut log = Log::new();
+    log.grant(at(7, 0), "alice", "requester");
+    log.grant(at(7, 0), "gus", "gas-tester");
+    let reported = log.report_gas(at(9, 0), "alice", "L2", &["h2s"]);
+    assert_eq!(outcome_any(&reported), OutcomeDto::Ok);
+    let fx = reported.effects().unwrap();
+    assert_eq!(fx.gas_reports[0].leaves, ["L2-office", "L2-plant-room"]);
+    let spaces: Vec<&str> = fx.atmospheres.iter().map(|a| a.space.as_str()).collect();
+    assert_eq!(spaces, ["L2", "L2-office", "L2-plant-room"]);
+    let room = log.gas_test(at(9, 4), "L2-office", &CLEAN);
+    let spaces: Vec<&str> = room
+        .effects()
+        .unwrap()
+        .atmospheres
+        .iter()
+        .map(|a| a.space.as_str())
+        .collect();
+    assert_eq!(spaces, ["L2-office"]);
+    let floor = log.gas_test(at(9, 5), "L2", &CLEAN);
+    let fx = floor.effects().unwrap();
+    assert_eq!(fx.gas_tests[0].space, "L2");
+    assert_eq!(fx.atmospheres.len(), 1);
+    assert_eq!(fx.atmospheres[0].space, "L2");
+    assert!(matches!(
+        fx.atmospheres[0].state,
+        AtmosphereStateRecord::Clear { .. }
+    ));
+    let replayed = replay(&log.bodies, &log.resolver).unwrap();
+    assert!(replayed.same_state(&log.state));
+    let rebuilt = recorded(&log.bodies, &log.resolver).unwrap();
+    assert!(rebuilt.same_state(&log.state));
+    assert_eq!(rebuilt.runtime.gas, log.state.runtime.gas);
+}
+
 /// The 0.5.0 day of `golden/zero_five_log.jsonl`, replayed.
 fn zero_five_day() -> Log {
     let sources = read_pack_sources(Path::new(GOLDEN_PACK_V4)).unwrap();

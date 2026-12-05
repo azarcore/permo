@@ -28,8 +28,8 @@ fn all_shipped_scenarios_pass() {
     files.sort();
     assert_eq!(
         files.len(),
-        24,
-        "expected twenty-four passing scenarios: {files:?}"
+        25,
+        "expected twenty-five passing scenarios: {files:?}"
     );
     for f in files {
         let report = run_scenario(&f).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
@@ -110,7 +110,8 @@ fn passing_scenarios() -> Vec<PathBuf> {
 }
 
 /// The gas scenarios (recorded from engine 0.5.0 like every other).
-const GAS_SCENARIOS: [&str; 6] = [
+const GAS_SCENARIOS: [&str; 7] = [
+    "floor-report-marks-corridors.toml",
     "gas-fail-blocks-beyond-one-permit.toml",
     "gas-fail-suspends-hot-work.toml",
     "gas-only-pass-clears.toml",
@@ -162,7 +163,7 @@ async fn sr_aud_005_all_scenarios_record_and_replay(pool: sqlx::PgPool) {
                 .is_none_or(|n| !TRAINING_SCENARIOS.contains(&n))
         })
         .collect();
-    assert_eq!(files.len(), 20, "{files:?}");
+    assert_eq!(files.len(), 21, "{files:?}");
     for f in files {
         let report = permo_cli::scenario::run_scenario_recorded(&f, &store)
             .await

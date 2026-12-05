@@ -16,7 +16,8 @@ pub enum Outcome {
     Incomplete { missing: Vec<GasId> },
 }
 
-/// One recorded test of a leaf space's air.
+/// One recorded test of a leaf space's air (or, when the gas pack marks
+/// floors, of a level's or the site's own floor-wide marking).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GasTest {
     pub id: GasTestId,
@@ -49,7 +50,9 @@ pub struct GasReport {
     pub raised: BTreeSet<HazardTag>,
 }
 
-/// A leaf space's atmosphere state, from its history (design §5.2).
+/// A space's atmosphere state, from its history (design §5.2): a leaf's,
+/// or a level's or the site's own floor-wide marking (competency design
+/// §5.4), which only a pass of that same space clears.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Atmosphere {
     NeverTested,
@@ -99,7 +102,8 @@ impl Evidence {
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum GasError {
-    /// Not in the site model, or (for a test) not a leaf space.
+    /// Not in the site model, or (for a test, unless the gas pack marks
+    /// floors) not a leaf space.
     #[error("unknown space {0} (gas tests need a leaf space)")]
     UnknownSpace(SpaceId),
     #[error("unknown gas {0}")]

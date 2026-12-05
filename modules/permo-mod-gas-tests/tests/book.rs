@@ -395,13 +395,14 @@ fn sr_gas_008_level_report_marks_every_leaf() {
     assert_eq!(book.reports().len(), 2);
 }
 
+/// Under a pack without `mark_floor` (0.4.0); with it, see `floor.rs`.
 #[test]
-fn test_on_level_refused() {
+fn test_on_level_refused_without_mark_floor() {
     let mut book = GasBook::new();
     for space in ["L2", "building", "nope"] {
         let r = book.record_test(
             &model(),
-            &packs(),
+            &packs_from(&[FACILITY_0_4]),
             &sp(space),
             clean(),
             "meter".into(),
@@ -491,7 +492,7 @@ fn pack_without_gases_refuses_tests() {
 }
 
 #[test]
-fn activities_one_per_unsafe_leaf() {
+fn activities_one_per_unsafe_space() {
     let m = model();
     let mut book = GasBook::new();
     record(
@@ -513,19 +514,23 @@ fn activities_one_per_unsafe_leaf() {
     record(&mut book, "L2-office", clean(), ts(2));
     let acts = book.activities(&m);
     let ids: Vec<_> = acts.iter().map(|a| a.id.clone()).collect();
+    // The level report marks the level itself too (`mark_floor`).
     assert_eq!(
         ids,
         [
+            ActivityId::new("atmosphere:L1"),
             ActivityId::new("atmosphere:L1-plant-room"),
             ActivityId::new("atmosphere:L2-plant-room")
         ]
     );
-    let l1 = &acts[0];
+    assert_eq!(&acts[0].volume, m.space_shape(&sp("L1")).unwrap());
+    assert_eq!(acts[0].label, "Gas reported in Level 1 (report GR-1)");
+    let l1 = &acts[1];
     assert_eq!(l1.label, "Gas reported in Level 1 (report GR-1)");
     assert_eq!(l1.creates, tags(&["toxic-atmosphere"]));
     assert_eq!(&l1.volume, m.space_shape(&sp("L1-plant-room")).unwrap());
     assert_eq!(l1.window, TimeWindow::new(ts(1), None).unwrap());
-    let l2 = &acts[1];
+    let l2 = &acts[2];
     assert_eq!(
         l2.label,
         "Flammable gas 14 % LEL in Level 2 plant room (test GT-1)"
@@ -550,10 +555,10 @@ fn activities_one_per_unsafe_leaf() {
     );
     let acts = book.activities(&m);
     assert_eq!(
-        acts[1].label,
+        acts[2].label,
         "Oxygen 25 % vol in Level 2 plant room (test GT-3)"
     );
-    assert_eq!(acts[1].window.start, ts(0));
+    assert_eq!(acts[2].window.start, ts(0));
 }
 
 #[test]
@@ -595,5 +600,10 @@ fn book_rebuilt_from_parts_equals_the_original() {
         rebuilt.atmosphere(&sp("L2-office")),
         Atmosphere::Clear { .. }
     ));
-    assert_eq!(rebuilt.atmospheres().len(), 3);
+    // Three leaves and the level's own marking.
+    assert_eq!(rebuilt.atmospheres().len(), 4);
+    assert!(matches!(
+        rebuilt.atmosphere(&sp("L2")),
+        Atmosphere::Unsafe { .. }
+    ));
 }

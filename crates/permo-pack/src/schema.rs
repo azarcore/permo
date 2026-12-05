@@ -321,7 +321,10 @@ impl GasDef {
 #[serde(deny_unknown_fields)]
 pub struct GasTestSettings {
     pub valid_for_minutes: u32,
-    /// Whether a failed gas test marks the floor of the space it was taken in.
+    /// Whether a gas report on a level or the site also marks that space's
+    /// own shape Unsafe, and such a space may be tested to clear it
+    /// (competency design §5.4). Absent (false) in packs before
+    /// facility-maintenance 0.5.0.
     #[serde(default)]
     pub mark_floor: bool,
 }

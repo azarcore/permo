@@ -16,6 +16,12 @@ pub const FACILITY: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../packs/facility-maintenance"
 );
+/// The facility-maintenance 0.4.0 pack, vendored for golden replays: gases
+/// without `mark_floor`, so a report marks leaves only.
+pub const FACILITY_0_4: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../crates/permo-events/tests/golden/facility-maintenance-v4"
+);
 /// A pack that defines no gases.
 pub const OTHER: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),

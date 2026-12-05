@@ -1,0 +1,103 @@
+# Competency §5.4 (SR-GAS-013): someone smelling gas on a floor needn't know
+# the room, and the corridor they smelt it in is not drawn as a room. A
+# report on the whole level marks the level itself as well as its rooms, so
+# hot work in the corridor is Red. Passes of the rooms leave the corridor
+# marked; an incomplete test of the level changes nothing; only a complete
+# pass of the level clears it.
+[scenario]
+name = "floor report marks corridors"
+site = "sites/demo-building.toml"
+packs = ["../packs/facility-maintenance"]
+vocabulary = "../packs/_vocabulary/hazards.toml"
+start = "2026-11-23T07:00:00Z"
+
+[[actor]]
+id = "carol"
+roles = ["requester"]
+
+[[actor]]
+id = "gus"
+roles = ["gas-tester"]
+
+# The L2 corridor, far from both rooms: clear before the report.
+[[step]]
+action = "check"
+work_type = "facility-maintenance/hot-work"
+shape = { type = "box", min = { x = 52, y = 20, z = 5 }, max = { x = 54, y = 22, z = 7 } }
+from = "2026-11-23T09:00:00Z"
+to = "2026-11-23T10:00:00Z"
+expect = "green"
+
+[[step]]
+at = "2026-11-23T08:00:00Z"
+action = "report_gas"
+actor = "carol"
+space = "L2"
+gases = ["h2s"]
+note = "Smell of eggs in the corridor"
+
+[[step]]
+action = "check"
+work_type = "facility-maintenance/hot-work"
+shape = { type = "box", min = { x = 52, y = 20, z = 5 }, max = { x = 54, y = 22, z = 7 } }
+from = "2026-11-23T09:00:00Z"
+to = "2026-11-23T10:00:00Z"
+expect = "red"
+expect_reason = "atmosphere-unsafe:toxic-atmosphere:L2"
+
+# Each room passes: the corridor is still marked.
+[[step]]
+action = "record_gas_test"
+actor = "gus"
+space = "L2-office"
+readings = { o2 = "20.9", lel = "0", h2s = "0", co = "0" }
+instrument = "PID-7"
+
+[[step]]
+action = "record_gas_test"
+actor = "gus"
+space = "L2-plant-room"
+readings = { o2 = "20.9", lel = "0", h2s = "0", co = "0" }
+instrument = "PID-7"
+
+[[step]]
+action = "check"
+work_type = "facility-maintenance/hot-work"
+shape = { type = "box", min = { x = 52, y = 20, z = 5 }, max = { x = 54, y = 22, z = 7 } }
+from = "2026-11-23T09:00:00Z"
+to = "2026-11-23T10:00:00Z"
+expect = "red"
+expect_reason = "atmosphere-unsafe:toxic-atmosphere:L2"
+
+# An incomplete test of the level (no CO reading) changes nothing.
+[[step]]
+action = "record_gas_test"
+actor = "gus"
+space = "L2"
+readings = { o2 = "20.9", lel = "0", h2s = "0" }
+instrument = "PID-7"
+
+[[step]]
+action = "check"
+work_type = "facility-maintenance/hot-work"
+shape = { type = "box", min = { x = 52, y = 20, z = 5 }, max = { x = 54, y = 22, z = 7 } }
+from = "2026-11-23T09:00:00Z"
+to = "2026-11-23T10:00:00Z"
+expect = "red"
+expect_reason = "atmosphere-unsafe:toxic-atmosphere:L2"
+
+# A complete pass of the level clears it.
+[[step]]
+action = "record_gas_test"
+actor = "gus"
+space = "L2"
+readings = { o2 = "20.9", lel = "0", h2s = "0", co = "0" }
+instrument = "PID-7"
+
+[[step]]
+action = "check"
+work_type = "facility-maintenance/hot-work"
+shape = { type = "box", min = { x = 52, y = 20, z = 5 }, max = { x = 54, y = 22, z = 7 } }
+from = "2026-11-23T09:00:00Z"
+to = "2026-11-23T10:00:00Z"
+expect = "green"

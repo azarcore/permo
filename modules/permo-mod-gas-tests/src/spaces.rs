@@ -69,7 +69,7 @@ pub fn leaves_overlapping(model: &SiteModel, volume: &Shape) -> Vec<SpaceId> {
 /// open intervals and the shapes intersect. The shape test is the
 /// conservative one the conflict constraints use, so for round shapes it
 /// may count a mere touch as overlap: that only ever asks for more tests.
-fn overlaps(a: &Shape, b: &Shape) -> bool {
+pub(crate) fn overlaps(a: &Shape, b: &Shape) -> bool {
     match (a, b) {
         (Shape::Union { parts }, other) | (other, Shape::Union { parts }) => {
             parts.iter().any(|p| overlaps(p, other))

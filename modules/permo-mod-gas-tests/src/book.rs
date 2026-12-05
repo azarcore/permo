@@ -10,7 +10,7 @@ use permo_pack::{GasDef, PackSet};
 use permo_spatial::Shape;
 
 use crate::model::{Atmosphere, Evidence, GasError, GasReport, GasTest, Outcome};
-use crate::spaces::{leaf_spaces, leaves_overlapping, leaves_under, outside_leaves};
+use crate::spaces::{leaf_spaces, leaves_overlapping, leaves_under, outside_leaves, overlaps};
 
 static NEVER_TESTED: Atmosphere = Atmosphere::NeverTested;
 
@@ -89,6 +89,12 @@ impl GasBook {
     /// of the active pack that defines them. A Fail makes the space Unsafe
     /// (or adds its tags), a Pass makes it Clear until `now` plus the pack's
     /// validity, and an Incomplete changes nothing.
+    ///
+    /// When that pack marks floors (`mark_floor`, competency design §5.4),
+    /// a level or the site may be tested too, judged the same way: its
+    /// state is that space's own marking, so a pass clears only that
+    /// marking (never the rooms beneath it) and is never evidence, which
+    /// reads leaves only. Otherwise a non-leaf space is `UnknownSpace`.
     #[allow(clippy::too_many_arguments)]
     pub fn record_test(
         &mut self,
@@ -100,7 +106,12 @@ impl GasBook {
         by: &ActorId,
         now: Timestamp,
     ) -> Result<&GasTest, GasError> {
-        if !leaf_spaces(model).contains(space) {
+        let testable = if marks_floor(packs) {
+            model.spaces.contains_key(space)
+        } else {
+            leaf_spaces(model).contains(space)
+        };
+        if !testable {
             return Err(GasError::UnknownSpace(space.clone()));
         }
         let (pack_ref, pack) = packs.gas_pack().ok_or(GasError::NoGases)?;
@@ -146,6 +157,12 @@ impl GasBook {
     /// Records a report of gas in any space as `GR-<n>`; every leaf at or
     /// beneath the space becomes Unsafe with every tag either limit of each
     /// reported gas raises. At least one gas, each defined by the pack.
+    ///
+    /// When the gas pack marks floors (`mark_floor`, competency design
+    /// §5.4), a report on a level or the site also makes that space itself
+    /// Unsafe, so its open floor and corridors not drawn as rooms are
+    /// covered; only a passing test of that same space clears it. The
+    /// report's `leaves` still lists the leaves only.
     #[allow(clippy::too_many_arguments)]
     pub fn report(
         &mut self,
@@ -189,6 +206,9 @@ impl GasBook {
         for leaf in &leaves {
             self.mark_unsafe(leaf, &raised, now, id.as_str(), &label);
         }
+        if marks_floor(packs) && !leaves.contains(space) {
+            self.mark_unsafe(space, &raised, now, id.as_str(), &label);
+        }
         self.reports.push(GasReport {
             id,
             space: space.clone(),
@@ -202,12 +222,12 @@ impl GasBook {
         self.reports.last().ok_or(GasError::NoGases)
     }
 
-    /// Makes `leaf` Unsafe with `tags` from `now`, or adds them to its
+    /// Makes `space` Unsafe with `tags` from `now`, or adds them to its
     /// existing Unsafe state (keeping its `since`); `label` becomes its
     /// text.
     fn mark_unsafe(
         &mut self,
-        leaf: &SpaceId,
+        space: &SpaceId,
         tags: &BTreeSet<HazardTag>,
         now: Timestamp,
         source: &str,
@@ -215,7 +235,7 @@ impl GasBook {
     ) {
         let state = self
             .atmospheres
-            .entry(leaf.clone())
+            .entry(space.clone())
             .or_insert(Atmosphere::NeverTested);
         match state {
             Atmosphere::Unsafe {
@@ -239,12 +259,14 @@ impl GasBook {
         }
     }
 
-    /// The atmosphere state of a leaf space (NeverTested when it has none).
-    pub fn atmosphere(&self, leaf: &SpaceId) -> &Atmosphere {
-        self.atmospheres.get(leaf).unwrap_or(&NEVER_TESTED)
+    /// The atmosphere state of a space (NeverTested when it has none): a
+    /// leaf's, or a level's or the site's own floor-wide marking.
+    pub fn atmosphere(&self, space: &SpaceId) -> &Atmosphere {
+        self.atmospheres.get(space).unwrap_or(&NEVER_TESTED)
     }
 
-    /// One atmosphere activity per Unsafe leaf space, in space id order:
+    /// One atmosphere activity per Unsafe space (leaf, or a marked level or
+    /// site), in space id order:
     /// over the space's shape, open-ended from `since`, creating its tags,
     /// labelled with its newest source's text.
     pub fn activities(&self, model: &SiteModel) -> Vec<Activity> {
@@ -300,8 +322,24 @@ impl GasBook {
         Evidence { covered, missing }
     }
 
-    /// Every leaf space with a state, in id order (NeverTested leaves are
-    /// absent).
+    /// Whether any Unsafe space (a leaf, or a marked level or site)
+    /// overlaps `volume` with positive volume; a malformed volume overlaps
+    /// every one (fail closed).
+    pub fn unsafe_over(&self, model: &SiteModel, volume: &Shape) -> bool {
+        let malformed = volume.validate().is_err();
+        self.atmospheres.iter().any(|(space, state)| {
+            matches!(state, Atmosphere::Unsafe { .. })
+                && (malformed
+                    || model
+                        .space_shape(space)
+                        .is_some_and(|shape| overlaps(shape, volume)))
+        })
+    }
+
+    /// Every space with a state, in id order (NeverTested spaces are
+    /// absent): leaf spaces, and levels or the site marked by a floor-wide
+    /// report or test (competency design §5.4). [`crate::leaf_spaces`] of
+    /// the site model tells them apart.
     pub fn atmospheres(&self) -> &BTreeMap<SpaceId, Atmosphere> {
         &self.atmospheres
     }
@@ -315,6 +353,17 @@ impl GasBook {
     pub fn reports(&self) -> &[GasReport] {
         &self.reports
     }
+}
+
+/// Whether the active gas pack marks a level's or the site's own shape on
+/// a report there, and lets it be tested (`[gas_test] mark_floor`; false
+/// for packs before facility-maintenance 0.5.0, so their logs replay as
+/// recorded).
+fn marks_floor(packs: &PackSet) -> bool {
+    packs
+        .gas_pack()
+        .and_then(|(_, pack)| pack.gas_test)
+        .is_some_and(|settings| settings.mark_floor)
 }
 
 /// "{Gas name} {value} {unit} in {space name} (test {id})", naming the

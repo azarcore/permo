@@ -39,6 +39,12 @@ const FACILITY_0_3: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../permo-events/tests/golden/facility-maintenance-v3"
 );
+/// The 0.4.0 pack (gases without `mark_floor`), vendored for golden
+/// replays.
+const FACILITY_0_4: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../permo-events/tests/golden/facility-maintenance-v4"
+);
 const BUILDING: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../scenarios/sites/demo-building.toml"
@@ -519,6 +525,111 @@ fn sr_gas_004_fail_and_report_never_refused() {
     ));
     assert_eq!(rt.gas().tests().len(), 1);
     assert_eq!(rt.gas().reports().len(), 1);
+}
+
+/// The L2 corridor: on level 2, outside both of its rooms and more than
+/// the toxic reach (10 m) from either.
+fn l2_corridor() -> Shape {
+    Shape::Box(Aabb {
+        min: Vec3 {
+            x: 52.0,
+            y: 20.0,
+            z: 5.0,
+        },
+        max: Vec3 {
+            x: 54.0,
+            y: 22.0,
+            z: 7.0,
+        },
+    })
+}
+
+fn report_h2s_on_l2(rt: &mut SiteRuntime) {
+    rt.report_gas(
+        &carol(),
+        &sp("L2"),
+        vec![GasId::new("h2s")],
+        "Smell of eggs by the lifts".into(),
+        at(9, 0),
+    )
+    .unwrap();
+}
+
+/// Competency design §5.4: an h2s report on L2 marks the level itself, so
+/// hot work in its corridor, outside every room, is Red; a pass of the
+/// level clears it. Under pack 0.4.0 (no `mark_floor`) it stays as before.
+#[test]
+fn sr_gas_013_floor_report_marks_unmodelled_floor() {
+    let mut rt = runtime();
+    let green = rt.check(&WorkTypeId::new(HOT), l2_corridor(), win(9, 10), at(8, 59));
+    assert!(!green.verdict.is_red(), "{green:?}");
+    report_h2s_on_l2(&mut rt);
+    assert!(
+        rt.site
+            .activity(&ActivityId::new("atmosphere:L2"))
+            .is_some()
+    );
+    let d = rt.check(&WorkTypeId::new(HOT), l2_corridor(), win(9, 10), at(9, 1));
+    assert!(d.verdict.is_red(), "{d:?}");
+    assert!(
+        d.reasons.iter().any(|r| matches!(
+            &r.code,
+            ReasonCode::AtmosphereUnsafe { spaces, .. } if spaces == &vec![sp("L2")]
+        )),
+        "{d:?}"
+    );
+    // The rooms' passes leave the level marked; the level's own pass
+    // clears it.
+    pass(&mut rt, PLANT, at(9, 5));
+    pass(&mut rt, OFFICE, at(9, 6));
+    let d = rt.check(&WorkTypeId::new(HOT), l2_corridor(), win(9, 10), at(9, 7));
+    assert!(d.verdict.is_red(), "{d:?}");
+    assert_eq!(pass(&mut rt, "L2", at(9, 8)), GasTestId::new("GT-3"));
+    assert!(
+        rt.site
+            .activity(&ActivityId::new("atmosphere:L2"))
+            .is_none()
+    );
+    let d = rt.check(&WorkTypeId::new(HOT), l2_corridor(), win(9, 10), at(9, 9));
+    assert!(!d.verdict.is_red(), "{d:?}");
+
+    // Pack 0.4.0: the report marks the rooms only, and the level can't be
+    // tested.
+    let mut old = runtime_with(FACILITY_0_4);
+    report_h2s_on_l2(&mut old);
+    assert!(
+        old.site
+            .activity(&ActivityId::new("atmosphere:L2"))
+            .is_none()
+    );
+    let d = old.check(&WorkTypeId::new(HOT), l2_corridor(), win(9, 10), at(9, 1));
+    assert!(!d.verdict.is_red(), "{d:?}");
+    assert_eq!(
+        old.record_gas_test(&gus(), &sp("L2"), clean(), "PID-7".into(), at(9, 5)),
+        Err(RuntimeError::Gas(GasError::UnknownSpace(sp("L2"))))
+    );
+}
+
+/// A pass of the level never confirms a permit's gas-test control: the
+/// rooms of its work still need their own passes.
+#[test]
+fn floor_pass_never_confirms_a_permit() {
+    let mut rt = runtime();
+    let volume = space(&rt, PLANT);
+    approved(&mut rt, "cse", CONFINED, volume);
+    pass(&mut rt, "L2", at(8, 0));
+    pass(&mut rt, "building", at(8, 1));
+    assert_eq!(gas_control(&rt, "cse").confirmed_by, None);
+    let err = rt
+        .permit_transition(&ivan(), &pid("cse"), Transition::Issue, at(8, 5))
+        .unwrap_err();
+    assert_eq!(
+        err,
+        RuntimeError::Permit(PermitError::ControlsNotConfirmed(vec![gas_test()]))
+    );
+    pass(&mut rt, PLANT, at(8, 6));
+    go(&mut rt, &ivan(), "cse", Transition::Issue, at(8, 7));
+    assert_eq!(state(&rt, "cse"), PermitState::Active);
 }
 
 #[test]

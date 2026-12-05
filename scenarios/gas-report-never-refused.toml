@@ -1,6 +1,7 @@
 # Gas tests §1, anti-goal 5: a gas report, and a failing test, are never
 # refused except for malformed input or an unknown space. Anyone with a site
-# role may report gas on a whole level; every room on it becomes unsafe and
+# role may report gas on a whole level; every room on it, and the level
+# itself (competency §5.4, pack 0.5.0 `mark_floor`), becomes unsafe and
 # active work there is suspended.
 [scenario]
 name = "gas report never refused"
@@ -76,7 +77,7 @@ note = "Smell of gas by the lift"
 action = "expect_state"
 permit = "HOT"
 state = "suspended_system"
-expect_reason = "atmosphere-unsafe:flammable-atmosphere:L2-office,L2-plant-room"
+expect_reason = "atmosphere-unsafe:flammable-atmosphere:L2,L2-office,L2-plant-room"
 
 # A failing test while the work is suspended is recorded too.
 [[step]]

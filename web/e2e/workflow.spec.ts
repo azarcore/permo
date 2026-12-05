@@ -1,14 +1,19 @@
 // The web UI against a real server and database (scripts/e2e.sh). The demo
 // seed has GAS-1 (gas-line work) active in the level 2 plant room, joined to
 // isolation ISO-1 (the level 2 gas supply, locked out: the plant room is
-// marked locked out), and the system LV-2 defined but not locked out. Tests
-// run in this order and share the site; each makes its own permits.
+// marked locked out), and the system LV-2 defined but not locked out; gary's
+// passing gas tests of the plant room and the level 3 roof access, CSE-1
+// (confined-space entry) active at the roof access on that evidence, and a
+// failed test of the level 1 plant room (flammable gas 14 % LEL: its air is
+// unsafe). Tests run in this order and share the site; each makes its own
+// permits.
 
 import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
 
 import { EVENT_KINDS, isEventOf, type EventKind } from "../src/api/events";
 import {
+  ABOVE_PLANT_ROOM,
   DEMO_PASSWORD,
   FAR_BOX,
   PACK_ID,
@@ -98,6 +103,20 @@ async function assertVerdictOnScreen(page: Page) {
   expect(fit.bottom, `the verdict ends above the tab bar of the first screen (${fit.limit} px)`).toBeLessThanOrEqual(fit.limit);
 }
 
+/**
+ * On a phone, the "Air here" card of Check here follows the answer: the
+ * verdict is on the first screen (above the tab bar) and the card starts
+ * below the verdict box.
+ */
+async function assertAirBelowVerdict(page: Page) {
+  await assertVerdictOnScreen(page);
+  const air = page.getByRole("region", { name: "Air here" });
+  await expect(air).toBeVisible();
+  const verdictBottom = await page.locator(".phone-verdict").evaluate((el) => el.getBoundingClientRect().bottom);
+  const airTop = await air.evaluate((el) => el.getBoundingClientRect().top);
+  expect(airTop, "the Air here card is below the verdict").toBeGreaterThanOrEqual(verdictBottom);
+}
+
 async function showView(page: Page, name: "Plans" | "3D") {
   await page
     .getByRole("radiogroup", { name: "View" })
@@ -114,8 +133,9 @@ test("sr_web_002_map_shows_red_with_reasons", async ({ page }) => {
   await expect(plantRoom).toHaveClass(/room--red/);
   // The seed's gas supply isolation locks the plant room out: said, not coloured.
   await expect(plantRoom).toHaveAttribute("aria-label", "Level 2 plant room, Not allowed, locked out");
-  // A space out of the gas-line work's reach stays green.
-  await expect(room(page, "L3-roof-access")).toHaveClass(/room--green/);
+  // A space out of the gas-line work's reach is not red: hot work beside the
+  // seed's confined-space entry CSE-1 is conditional on a gas test.
+  await expect(room(page, "L3-roof-access")).toHaveClass(/room--conditional/);
 
   await plantRoom.click();
   const panel = page.locator("section.answer");
@@ -297,7 +317,8 @@ test("close_area_turns_spaces_red", async ({ browser }) => {
   // Hot work, GAS-1 would make the room red and this check vacuous).
   await expect(page.locator(".ask__pick").first()).toHaveText("General maintenance");
   await expect(l1).toHaveClass(/room--red/);
-  await expect(l1).toHaveAttribute("aria-label", "Level 1 plant room, Not allowed");
+  // The seed's failed gas test left the room's air unsafe: said, not coloured.
+  await expect(l1).toHaveAttribute("aria-label", "Level 1 plant room, Not allowed, unsafe air");
 
   // Reopening asks first, then the space is allowed again.
   await page
@@ -361,7 +382,9 @@ test("stale_feed_greys_map", async ({ browser }) => {
 
 test("override_with_countdown_and_report", async ({ browser }) => {
   const alice = await apiAs("alice");
-  await hotWorkPermit(alice, "HOT-2", await spaceShape(alice, "L2-plant-room"));
+  // On level 3 above the plant room: blocked by GAS-1, out of the reach of
+  // the level 1 plant room's unsafe air (which no override covers).
+  await hotWorkPermit(alice, "HOT-2", ABOVE_PLANT_ROOM);
   await alice.transitionOk(SITE, "HOT-2", "request");
   await alice.signOut();
   // The area authority's approval is blocked by the gas-line work.
@@ -471,6 +494,8 @@ test("event_bodies_match_types", async () => {
     "point_locked",
     "isolation_verified",
     "isolation_joined",
+    // The seed's gas tests (two passes, one fail).
+    "gas_test_recorded",
   ]) {
     expect(kinds, `the run produced ${k}`).toContain(k);
   }
@@ -782,4 +807,166 @@ test("isolation_lockout_join_issue_and_report_lost", async ({ browser }) => {
   await expect(currentStep(fp)).toContainText("suspended by the system");
   await expect(fp.getByRole("region", { name: "Isolation", exact: true })).toContainText("reported lost");
   await fiona.context.close();
+});
+
+// Gas tests, end to end (gas tests design §5, §7): the map marks the seed's
+// unsafe air in the level 1 plant room (a gas symbol and wavy lines, never a
+// verdict colour; said in words for assistive technology); the Gas tests
+// screen lists every space's air; a fire watch on a phone reports gas from
+// "check here" (the answer first, "Air here" below it), which suspends the
+// seed's confined-space entry CSE-1; a second confined-space entry cannot be
+// issued until gary's passing test of the space, recorded on the Gas tests
+// screen (an out-of-limit reading is flagged before signing), clears it.
+// After the isolation test: its labels assume no unsafe air at the roof access.
+test("gas_report_suspends_and_test_clears_for_issue", async ({ browser }) => {
+  test.setTimeout(150_000);
+  /** Clicks `button`, signs `statement` and closes the dialog on its outcome. */
+  async function signed(p: Page, button: ReturnType<Page["getByRole"]>, statement: string, outcome = "Done") {
+    await button.click();
+    const dialog = await signInDialog(p, statement);
+    await expect(dialog).toContainText(outcome);
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(p.getByRole("dialog")).toHaveCount(0);
+  }
+
+  // A second confined-space entry at the roof access, requested and approved
+  // through the API (the seed's pass still clears the space).
+  const aliceApi = await apiAs("alice");
+  const now = Date.now();
+  await aliceApi.createPermit(SITE, {
+    permit: "CSE-2",
+    permitType: `${PACK_ID}/confined-space-entry`,
+    holder: aliceApi.actor,
+    volume: await spaceShape(aliceApi, "L3-roof-access"),
+    start: now,
+    end: now + 4 * 3_600_000,
+  });
+  await aliceApi.transitionOk(SITE, "CSE-2", "request");
+  await aliceApi.signOut();
+  const bobApi = await apiAs("bob");
+  await bobApi.transitionOk(SITE, "CSE-2", "approve");
+  await bobApi.signOut();
+
+  // The map: the level 1 plant room's air is unsafe (the seed's failed test).
+  const alice = await contextAs(browser, "alice");
+  await waitLive(alice.page);
+  await chooseWork(alice.page, "General maintenance");
+  await expect(room(alice.page, "L1-plant-room")).toHaveAttribute("aria-label", /, unsafe air$/);
+  await expect(alice.page.locator('g.plan__unsafe[data-space="L1-plant-room"]')).toHaveCount(1);
+  await expect(space(alice.page, "L1-plant-room")).toContainText("Unsafe air");
+  await expect(alice.page.locator('g.plan__unsafe[data-space="L3-roof-access"]')).toHaveCount(0);
+  // Unsafe air is never a verdict colour: general maintenance is not sensitive
+  // to a flammable atmosphere, so the room stays green under the marking.
+  await expect(room(alice.page, "L1-plant-room")).toHaveClass(/room--green/);
+
+  // The Gas tests screen: every leaf space's air and the tests behind it.
+  // gary has two sites since the axe test (the annex): the picker first.
+  const garyContext = await browser.newContext({ baseURL: baseUrl() });
+  const gp = await garyContext.newPage();
+  await gp.goto("/sign-in");
+  await gp.getByLabel("Username").fill("gary");
+  await gp.getByLabel("Password", { exact: true }).fill(DEMO_PASSWORD);
+  await gp.getByRole("button", { name: "Sign in" }).click();
+  await expect(gp.getByRole("heading", { name: "Your sites" })).toBeVisible();
+  await gp.goto(`/sites/${SITE}/map`);
+  await waitLive(gp);
+  await gp.getByRole("navigation", { name: "Site sections" }).getByRole("link", { name: "Gas tests" }).click();
+  await expect(gp).toHaveURL(new RegExp(`/sites/${SITE}/gas`));
+  const spaces = gp.getByRole("region", { name: "Spaces", exact: true });
+  const row = (name: string) => spaces.getByRole("listitem").filter({ hasText: name });
+  await expect(row("Level 1 plant room")).toContainText("Unsafe air: Flammable gas");
+  await expect(row("Level 3 roof access")).toContainText("Clear until");
+  await expect(row("Level 2 office")).toContainText("Never tested");
+  const axe = await new AxeBuilder({ page: gp }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+  expect(
+    axe.violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => `gas tests: ${v.id}`),
+  ).toEqual([]);
+
+  // A fire watch at the roof access on a phone: the answer first, "Air here"
+  // below it, and "Report gas" two steps from the signature.
+  const fiona = await contextAs(browser, "fiona", {
+    viewport: { width: 375, height: 812 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  const fp = fiona.page;
+  await fp.goto(`/sites/${SITE}/check`);
+  await waitLive(fp);
+  await fp.getByRole("button", { name: "Level 3 roof access" }).click();
+  await fp.getByRole("button", { name: "Confined space entry" }).click();
+  // Allowed (with controls: HOT-1's hot work is at the roof access too).
+  await expect(fp.locator(".phone-verdict__word")).toHaveText(/^Yes/);
+  const air = fp.getByRole("region", { name: "Air here" });
+  await expect(air).toContainText("Clear until");
+  await assertAirBelowVerdict(fp);
+  await assertPhoneLayout(fp);
+  await air.getByRole("button", { name: "Report gas" }).click();
+  const report = air.getByRole("form", { name: "Report gas" });
+  await report.getByLabel("Hydrogen sulphide").check();
+  await report.getByLabel("What did you notice?").fill("Smell of rotten eggs by the hatch");
+  await signed(
+    fp,
+    report.getByRole("button", { name: "Continue to sign" }),
+    "I report that I smelled, saw or measured gas in this space",
+  );
+  await expect(air).toContainText("Unsafe air: Hydrogen sulphide");
+  await assertPhoneLayout(fp);
+  // Checking again: the work is not allowed now, and the answer still comes first.
+  await fp.getByRole("button", { name: "Check again" }).click();
+  await expect(fp.locator(".phone-verdict__word")).toHaveText("No.");
+  await assertAirBelowVerdict(fp);
+  // The report suspended the confined-space entry relying on the old pass.
+  await fp.goto(`/sites/${SITE}/permits/CSE-1`);
+  await expect(currentStep(fp)).toContainText("suspended by the system");
+  await fiona.context.close();
+
+  // The map marks the roof access too now.
+  await expect(alice.page.locator('g.plan__unsafe[data-space="L3-roof-access"]')).toHaveCount(1);
+  await expect(room(alice.page, "L3-roof-access")).toHaveAttribute("aria-label", /, unsafe air$/);
+
+  // The issuer is told why Issue would be refused: no passing test covers the space.
+  const ivan = await contextAs(browser, "ivan");
+  await ivan.page.goto(`/sites/${SITE}/permits/CSE-2`);
+  await waitLive(ivan.page);
+  const gate = ivan.page.getByText(
+    "Issue is refused until a passing gas test covers every space of the work. Not covered: Level 3 roof access.",
+  );
+  await expect(gate).toBeVisible();
+
+  // gary tests the roof access: an out-of-limit reading is flagged before
+  // signing; corrected, the test passes and clears the space.
+  await expect(row("Level 3 roof access")).toContainText("Unsafe air: Hydrogen sulphide");
+  const form = gp.getByRole("form", { name: "Record gas test" });
+  await form.getByLabel("Space").selectOption({ label: "Level 3 roof access" });
+  await form.getByLabel("Instrument").fill("Detector GD-7, serial 4411");
+  await form.getByLabel("Oxygen (% vol)").fill("20.9");
+  await form.getByLabel("Flammable gas (% LEL)").fill("14");
+  await expect(form).toContainText("Out of limit: the safe range is below 10 % LEL.");
+  await form.getByLabel("Flammable gas (% LEL)").fill("0");
+  await expect(form).not.toContainText("Out of limit");
+  await form.getByLabel("Hydrogen sulphide (ppm)").fill("0");
+  await form.getByLabel("Carbon monoxide (ppm)").fill("0");
+  await signed(
+    gp,
+    form.getByRole("button", { name: "Continue to sign" }),
+    "I tested the air in these spaces myself with a calibrated instrument",
+  );
+  await expect(gp.getByText(/^GT-\d+: Pass$/)).toBeVisible();
+  await expect(row("Level 3 roof access")).toContainText("Clear until");
+  await garyContext.close();
+
+  // Now Issue goes through, on the new test's evidence.
+  await expect(gate).toHaveCount(0);
+  await signed(
+    ivan.page,
+    ivan.page.getByRole("button", { name: "Issue", exact: true }),
+    "I confirm the area, the controls and the people are ready",
+    "Done. The permit is now active.",
+  );
+  await expect(currentStep(ivan.page)).toContainText("Active");
+  await ivan.context.close();
+
+  // The pass cleared the roof access's marking.
+  await expect(alice.page.locator('g.plan__unsafe[data-space="L3-roof-access"]')).toHaveCount(0);
+  await alice.context.close();
 });

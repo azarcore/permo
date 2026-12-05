@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 
 import type { Browser, Page } from "@playwright/test";
 
-import { FAR_BOX, SITE, apiAs, contextAs, expect, hotWorkPermit, spaceShape, test, waitLive } from "./fixtures";
+import { ABOVE_PLANT_ROOM, FAR_BOX, SITE, apiAs, contextAs, expect, hotWorkPermit, test, waitLive } from "./fixtures";
 
 const OUT = resolve(import.meta.dirname, "../../docs/web-ui/screenshots");
 
@@ -133,12 +133,37 @@ async function isolationScreens(browser: Browser) {
   await context.close();
 }
 
+/**
+ * The Gas tests screen (a gas tester's view, with the forms) and the 3D
+ * cutaway with unsafe air marked: the seed's failed test of the level 1
+ * plant room, on the hot work question (blocked there).
+ */
+async function gasScreens(browser: Browser) {
+  const { context, page } = await contextAs(browser, "gary", SIZES.desktop);
+  await waitLive(page);
+  await page.goto(`/sites/${SITE}/gas`);
+  await expect(page.getByRole("region", { name: "Spaces", exact: true })).toContainText("Unsafe air: Flammable gas");
+  await shot(page, "gas", "desktop");
+
+  await page.goto(`/sites/${SITE}/map`);
+  await page.locator(".ask__pick").first().click();
+  await page.locator(".ask__options").getByRole("button", { name: "Hot work", exact: true }).click();
+  await expect(page.locator('g.plan__unsafe[data-space="L1-plant-room"]')).toHaveCount(1);
+  await page.locator('button[data-space="L1-plant-room"]').click();
+  await expect(page.locator("section.answer .answer__verdict--red")).toBeVisible();
+  await page.getByRole("radiogroup", { name: "View" }).getByRole("radio", { name: "3D", exact: true }).click();
+  await expect(page.locator(".scene__canvas canvas")).toBeVisible({ timeout: 20_000 });
+  await shot(page, "map-3d-unsafe-air", "desktop", "map-3d-unsafe-air.png");
+  await context.close();
+}
+
 test("screenshots", async ({ browser }) => {
-  test.setTimeout(330_000);
+  test.setTimeout(400_000);
   const alice = await apiAs("alice");
   await hotWorkPermit(alice, "SHOT-1", FAR_BOX);
   await alice.transitionOk(SITE, "SHOT-1", "request");
-  await hotWorkPermit(alice, "SHOT-OV", await spaceShape(alice, "L2-plant-room"));
+  // Above the plant room: blocked by GAS-1, out of the unsafe air's reach.
+  await hotWorkPermit(alice, "SHOT-OV", ABOVE_PLANT_ROOM);
   await alice.transitionOk(SITE, "SHOT-OV", "request");
   await alice.signOut();
 
@@ -159,5 +184,6 @@ test("screenshots", async ({ browser }) => {
   await overrideScreens(browser, "desktop");
   await overrideScreens(browser, "phone");
 
+  await gasScreens(browser);
   await isolationScreens(browser);
 });

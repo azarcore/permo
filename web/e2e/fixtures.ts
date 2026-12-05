@@ -29,6 +29,15 @@ const HOUR = 3_600_000;
 /** A box on level 2, 45 m from the plant room: green for hot work in the demo. */
 export const FAR_BOX = { type: "box", min: { x: 55, y: 0, z: 4 }, max: { x: 58, y: 5, z: 8 } } as const;
 
+/**
+ * Level 3, right above the level 2 plant room: hot work here is blocked by
+ * the seed's gas-line work GAS-1 (its sparks reach one floor down, GAS-1's
+ * flammable atmosphere reaches 3 m up) but stays out of the reach of the
+ * level 1 plant room's failed gas test (flammable gas reaching up to 7 m),
+ * so an emergency override can cover it (an override never covers unsafe air).
+ */
+export const ABOVE_PLANT_ROOM = { type: "box", min: { x: 0, y: 0, z: 8 }, max: { x: 10, y: 10, z: 12 } } as const;
+
 export function baseUrl(): string {
   return process.env.PERMO_E2E_BASE_URL ?? "http://127.0.0.1:8080";
 }

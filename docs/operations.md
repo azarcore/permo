@@ -3,7 +3,8 @@
 Notes for whoever runs `permo serve`. Design and rules:
 `docs/design/2026-11-24-permo-multi-instance-design.md`. Safety
 requirements: SR-SRV-013 to SR-SRV-017, SR-ENG-011 to SR-ENG-013 in `docs/safety/requirements.md`.
-Isolations (lockout/tagout) are at the end: [Isolations](#isolations).
+Isolations (lockout/tagout) and gas tests are at the end: [Isolations](#isolations),
+[Gas tests](#gas-tests).
 
 ## Running several instances
 
@@ -359,3 +360,110 @@ state is unknown, so work needing them live stays Red. To restart work:
 Reporting the same certificate again, or one that holds nothing, is accepted
 and changes nothing. Permo sees only what people sign: it cannot notice a lost
 isolation itself, and work that never named the system is not suspended.
+
+## Gas tests
+
+Design: `docs/design/2026-12-05-permo-gas-tests-design.md`.
+Safety requirements SR-GAS-001 to SR-GAS-012, hazards H26 to H29 (with their
+residual risks) in `docs/safety/`. Recording a test and reporting gas are both
+signed (a fresh signing ticket and the statement shown) and recorded, refusals
+included. The web app's Gas tests screen does all of it, and "Check here"
+offers "Report gas" in the chosen space; the HTTP routes are under
+`/api/sites/{site}/` (see `GET /api/openapi.json`).
+
+Grant the pack role `gas-tester` ("Gas tester") to the people who test the air
+(`POST /roles`); site admins may test too. Reporting gas needs only a role at
+the site.
+
+The gases, their limits and how long a pass counts come from the active rule
+pack (facility-maintenance 0.4.0: oxygen at least 19.5 and at most 23.5 % vol,
+flammable gas below 10 % LEL, hydrogen sulphide below 5 ppm, carbon monoxide
+below 20 ppm; a pass counts for 120 minutes). Permo applies them exactly; a
+competent person must check that they suit the site before the pack is
+activated. Permo keeps no calibration record: the instrument is free text, and
+the tester signs that it was calibrated.
+
+### Recording a test
+
+`POST /gas-tests` (gas tester): the space (a room: a leaf space of the site
+model; a level or the site is refused, `UnknownSpace`), the instrument, and
+what it read for each gas, as decimal strings with at most three decimals
+("19.5", "0", "14.25"; anything else is `400`). The server records the time
+and the id (`GT-1`, `GT-2`, ...): the tester cannot enter either, so a pass
+cannot be backdated past a newer fail. The result is worked out against the
+pack's limits when it is recorded:
+
+- **Pass**: every gas read, all within limits. The room is clear, and the test
+  counts as evidence until its "clear until" time.
+- **Fail**: some reading outside its limit. The room's air is unsafe, for the
+  hazard each failed gas raises (flammable gas: flammable atmosphere; hydrogen
+  sulphide and carbon monoxide: toxic atmosphere; oxygen: deficiency or
+  enrichment). A fail is recorded even while work relies on the room.
+- **Incomplete**: a gas left out and no reading failed. It changes nothing: it
+  neither clears unsafe air nor counts as evidence. Test every gas.
+
+Confined-space entry (and any permit type the pack marks
+`gas_test = "required"`, read from the pack version the permit was created
+under) carries a `gas-test` control that only test evidence satisfies: nobody
+confirms it by signature (`EvidenceLinked`). The control holds while every room
+the work overlaps is clear with a pass still valid; Issue and Resume are
+refused until then (`ControlsNotConfirmed`), and the permit view lists each
+room's test and the rooms no pass covers. A permit spanning two rooms needs a
+pass of each, and its control lasts until the earlier one ends. Work outside
+every room of the model can never be covered. The emergency override needs the
+same evidence (`GasEvidenceMissing`).
+
+When the pass stops counting (at its "clear until" time; a pass ending exactly
+now no longer counts), the site clock suspends every permit relying on it,
+overridden ones included ("control expired: gas-test"). Test again, then the
+issuer resumes the work. Plan retests before the 120 minutes run out.
+
+### Reporting gas
+
+Anyone with a role at the site who smells, sees or measures gas reports it:
+"Report gas" on the Gas tests screen, or on "Check here" in the chosen space
+(two steps on a phone). `POST /gas-reports`: the space, the gases (at least
+one) and a note (what was noticed, no personal data; it stays in the log). The
+report is never refused for a known space and gas, but it is signed: the
+reporter re-enters their password. Someone who cannot sign (forgotten password,
+throttled) stops the work by other means and tells a gas tester or the area
+authority.
+
+A report may name a level or the whole site: every room beneath it becomes
+unsafe, each to be cleared by its own test. A reported gas raises the hazards
+of both its limits (a report of oxygen raises deficiency and enrichment).
+
+### Unsafe air
+
+An unsafe room's air reaches as far as the pack says for its hazards (for a
+flammable atmosphere: 15 m across, 3 m up and one floor down; a toxic
+atmosphere: 10 m across and one floor down; oxygen: the room only). Within
+that reach:
+
+- new work sensitive to the hazard is Red, with the reason "Unsafe air:
+  Flammable gas 14 % LEL in Level 1 plant room (test GT-3)" (or "Gas reported
+  in ... (report GR-1)");
+- active work sensitive to it is suspended by the system, and overridden work
+  too: an emergency override never covers unsafe air (`AtmosphereUnsafe`).
+
+Which work is sensitive is pack data: in facility-maintenance 0.4.0 every work
+type is sensitive to toxic air and oxygen deficiency, hot work and electrical
+work also to oxygen enrichment, and hot work, electrical work and
+confined-space entry to a flammable atmosphere. The reach is a fixed distance,
+not how gas spreads: ventilation, drains and ducts can carry it further.
+
+The map marks an unsafe room with a gas symbol and wavy lines (never a verdict
+colour) and says "Unsafe air" in the list of spaces; the Gas tests screen lists
+every room's air.
+
+### Clearing unsafe air
+
+Only a complete passing test of the room clears it: make the room safe
+(isolate the source, ventilate), then a gas tester records a test of every gas.
+The pass clears all of the room's hazards at once, including those from other
+people's reports. Suspended work stays suspended until the issuer resumes it.
+A later fail or report makes the room unsafe again at once, whatever earlier
+pass it had. Unsafe air never clears with time, and closing and reopening an
+area does not touch it. While any room is unsafe, packs without the gases or
+the gas statements cannot be activated (`GasStatementsRequired`), so the
+clearing test stays recordable.

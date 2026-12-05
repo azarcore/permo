@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Seeds the Permo demo: the demo building, its people and a starting
 // scenario (gas-line work active in the level 2 plant room, under a verified
-// isolation of the level 2 gas supply). Used by
+// isolation of the level 2 gas supply; confined-space entry active at the
+// level 3 roof access on a passing gas test; unsafe air in the level 1 plant
+// room after a failed gas test). Used by
 // scripts/demo.sh and scripts/e2e.sh; the e2e fixtures import the HTTP
 // helpers below. Node standard library only.
 //
@@ -12,7 +14,10 @@
 //       (server running) creates the demo site, grants roles, defines the
 //       systems LV-2 and GAS-L2, locks and verifies isolation ISO-1 on
 //       GAS-L2 and walks GAS-1 (gas-line work, level 2 plant room, joined
-//       to ISO-1) to Active. Skips what exists.
+//       to ISO-1, after gary's passing gas test there) to Active; gary tests
+//       the roof access (pass) and CSE-1 (confined-space entry there) goes
+//       Active on that evidence; gary's test of the level 1 plant room fails
+//       (flammable gas 14 % LEL), so its air is unsafe. Skips what exists.
 //
 // Every step is idempotent: re-running reuses what is already there.
 //
@@ -74,6 +79,19 @@ export const GAS_SYSTEM = "GAS-L2";
 
 /** The starting scenario's permit. */
 export const GAS_PERMIT = "GAS-1";
+
+/** The confined-space entry relying on a passing gas test (roof access). */
+export const CSE_PERMIT = "CSE-1";
+export const CSE_SPACE = "L3-roof-access";
+
+/** The room whose gas test fails (flammable gas over its limit). */
+export const UNSAFE_SPACE = "L1-plant-room";
+
+/** The demo's gas detector (free text on every test). */
+export const GAS_INSTRUMENT = "Detector GD-7, serial 4411";
+
+/** Readings within every limit of facility-maintenance 0.4.0. */
+export const CLEAR_READINGS = { o2: "20.9", lel: "0", h2s: "0", co: "0" };
 
 const HOUR = 3_600_000;
 
@@ -225,6 +243,20 @@ export class PermoApi {
     return PermoApi.expectOk(recorded, `${action} ${path}`);
   }
 
+  /** The gases, every leaf space's air, the gas tests and reports. */
+  gas(site) {
+    return this.get(`/api/sites/${site}/gas`);
+  }
+
+  /**
+   * Records a signed gas test (gas tester) whose recorded outcome must be ok
+   * (a failing reading is still an ok recording: the test's own result is a
+   * fail). `readings` by gas id, decimal strings.
+   */
+  recordGasTest(site, { space, readings, instrument = GAS_INSTRUMENT }) {
+    return this.signedOk(site, "record_gas_test", "/gas-tests", { space, readings, instrument });
+  }
+
   /** The site's systems and isolation certificates. */
   isolations(site) {
     return this.get(`/api/sites/${site}/isolations`);
@@ -279,7 +311,7 @@ function accounts(bin, db) {
   }
 }
 
-/** Phase 2 (server running): site, roles, GAS-1 active. */
+/** Phase 2 (server running): site, roles, GAS-1 and CSE-1 active, unsafe air. */
 async function scenario(bin, db, base) {
   const ids = {};
   const apis = {};
@@ -351,10 +383,49 @@ async function scenario(bin, db, base) {
       await apis.alice.signedOk(SITE, "join_isolation", `/permits/${GAS_PERMIT}/isolations`, {
         certificate: GAS_ISOLATION,
       });
+      // The plant room's air, tested by gary before the work starts.
+      await apis.gary.recordGasTest(SITE, { space: "L2-plant-room", readings: CLEAR_READINGS });
+      console.log("gas test L2-plant-room: pass");
       await apis.ivan.transitionOk(SITE, GAS_PERMIT, "issue");
       console.log(`permit ${GAS_PERMIT}: active (gas-line work, level 2 plant room)`);
     } else {
       console.log(`permit ${GAS_PERMIT}: exists`);
+    }
+
+    // Confined-space entry needs a passing gas test of its space: gary tests
+    // the roof access (out of the gas-line work's reach), then CSE-1 is
+    // issued on that evidence (valid 120 minutes, then the clock suspends it).
+    if (!permits.some((p) => p.id === CSE_PERMIT)) {
+      await apis.gary.recordGasTest(SITE, { space: CSE_SPACE, readings: CLEAR_READINGS });
+      console.log(`gas test ${CSE_SPACE}: pass`);
+      const now = Date.now();
+      await apis.alice.createPermit(SITE, {
+        permit: CSE_PERMIT,
+        permitType: `${PACK_ID}/confined-space-entry`,
+        holder: ids.alice,
+        volume: await spaceShape(root, CSE_SPACE),
+        start: now,
+        end: now + 11 * HOUR,
+      });
+      await apis.alice.transitionOk(SITE, CSE_PERMIT, "request");
+      await apis.bob.transitionOk(SITE, CSE_PERMIT, "approve");
+      await apis.ivan.transitionOk(SITE, CSE_PERMIT, "issue");
+      console.log(`permit ${CSE_PERMIT}: active (confined-space entry, level 3 roof access)`);
+    } else {
+      console.log(`permit ${CSE_PERMIT}: exists`);
+    }
+
+    // A failed test in the level 1 plant room: flammable gas over its limit,
+    // so the room's air is unsafe (and hot work near it blocked) until a
+    // passing test. Its reach misses the roof access, so CSE-1 carries on.
+    const failed = (await root.gas(SITE)).tests.some(
+      (t) => t.space === UNSAFE_SPACE && t.outcome.result === "fail",
+    );
+    if (!failed) {
+      await apis.gary.recordGasTest(SITE, { space: UNSAFE_SPACE, readings: { ...CLEAR_READINGS, lel: "14" } });
+      console.log(`gas test ${UNSAFE_SPACE}: fail (flammable gas 14 % LEL)`);
+    } else {
+      console.log(`gas test ${UNSAFE_SPACE}: failed test exists`);
     }
   } finally {
     await Promise.all(Object.values(apis).map((a) => a.signOut()));

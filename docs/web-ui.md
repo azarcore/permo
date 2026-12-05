@@ -232,6 +232,50 @@ card after it, so on a phone the verdict is on screen without scrolling in a
 locked-out space too (before a work type is picked, the card follows the list
 of work types).
 
+**Gas tests** is its own screen, `/sites/<site>/gas`, in the sidebar for
+everyone with a role at the site. It lists every room (leaf space) with its
+air: "Never tested", "Clear until <time>", "Test expired at <time>", or
+"Unsafe air: Flammable gas" (an ink bar and weight, with the hazards, since
+when and the tests and reports behind it), and the latest test; then the gas
+tests, newest first (id, room, Pass, Fail or Incomplete in words, the gases
+out of limit or not read, every reading, when, who and the instrument, and
+"Clear until" for a pass); the reports of gas; and the gases with their safe
+limits ("at least 19.5 and at most 23.5 % vol", "below 10 % LEL"). Gas
+testers (and site admins) also get "Record gas test": the room, the
+instrument and a reading per gas (empty means not read, so the test is
+incomplete). A reading outside its gas's limits is flagged as it is typed
+("Out of limit: the safe range is below 10 % LEL. The test will be recorded as
+a fail."), and one the server would refuse (not a plain decimal with at most
+three decimals) stops the form before signing. Everyone with a role gets
+"Report gas": where, which gases and what was noticed. Both go through the
+signing dialog and show their recorded outcome. Fail and Unsafe air are said
+in words with weight, never a verdict colour.
+
+On a **permit** with a gas-test control (confined-space entry, or work the
+matrix allows only after a gas test), the Controls card lists each room of the
+work covered by a passing test ("Level 2 office: clear until 16:35 (GT-1)")
+and the rooms no pass covers ("No passing gas test: Level 2 plant room");
+evidence the server could not give is never shown as covered. While Issue or Resume is offered and a
+room is not covered, the Waiting on panel says the step will be refused until a
+passing gas test covers every space of the work, naming them (SR-GAS-012).
+
+**Unsafe-air marking on the map.** A room whose air is unsafe (a failed test or
+a report, until a passing test) is marked: on the plans a gas symbol and wavy
+lines in `--ink-2` over the room, in 3D the same wavy lines over the room's
+volume with a gas symbol above it. Like the lockout marking it is never green
+or red and sits on top of the verdict fill: the verdict is about the asked
+work (general maintenance stays "Allowed" beside a flammable atmosphere it is
+not sensitive to; hot work there is "Not allowed" with the reason "Unsafe air:
+Flammable gas 14 % LEL in Level 1 plant room (test GT-3)"). "Show unsafe air
+(N)" turns the marking off and on, and the legend has "Unsafe air (gas symbol,
+wavy lines)". The overlays are `aria-hidden`: in words the room's name becomes
+"<room>, <verdict>, unsafe air" and the list of spaces says "Unsafe air" under
+the verdict. A failed or pending read of the gas tests draws no marking and
+says so. "Check here" shows an "Air here" card for the chosen space (the air of
+each room in it) with "Report gas", two steps from the signature. The order on
+the page is fixed: the answer first, then "Air here", then "Locked out here",
+so on a phone the verdict is on screen without scrolling.
+
 **On a phone** (under 768 px) the sidebar is a sheet and a bottom tab bar
 offers Map, Check here, Permits (with the count of permits that are not closed,
 rejected or cancelled) and Me. "Check here" answers with one full-width word,
@@ -283,10 +327,19 @@ breakers `CB-2.4` and `CB-2.5` in the plant room) and `GAS-L2` "Gas supply L2"
 `GAS-L2` is locked and verified by iris, so the plant room is marked locked
 out. Permit `GAS-1` (gas-line work, alice, needing `GAS-L2` isolated) joined
 `ISO-1` before it was issued, and is active in the
-level 2 plant room for 11 hours from seeding. Pick "Hot work" on the map:
-the plant room, the rest of level 2 and level 1 are red ("flammable-atmosphere
-from permit:GAS-1 reaches the requested work"); the level 3 roof access stays
-green. After 11 hours GAS-1 expires; drop the database and re-run to reset.
+level 2 plant room for 11 hours from seeding; gary tested the plant room's air
+(a pass) before it was issued. Gary also tested the level 3 roof access (a
+pass), and permit `CSE-1` (confined-space entry, alice) is active there on that
+evidence. Gary's test of the level 1 plant room failed (flammable gas
+14 % LEL), so its air is unsafe: the map marks it with a gas symbol and wavy
+lines. Pick "Hot work" on the map: the plant room, the rest of level 2 and
+level 1 are red ("flammable-atmosphere from permit:GAS-1 reaches the requested
+work"; in the level 1 plant room also "Unsafe air: Flammable gas 14 % LEL in
+Level 1 plant room (test GT-3)"); the level 3 roof access is "Allowed with
+controls" (hot work beside CSE-1 needs a gas test). A pass counts for 120
+minutes: about two hours after seeding the site clock suspends CSE-1 ("control
+expired: gas-test") until gary tests the roof access again and ivan resumes it.
+After 11 hours GAS-1 expires; drop the database and re-run to reset.
 
 A walk-through: as alice create a hot-work permit in the level 3 roof access
 and request it (each signed step shows the statement before asking for the
@@ -305,6 +358,18 @@ join `ISO-2` from the permit's Isolation card; ivan can now issue it. As anyone
 (fiona on a phone, say) open Check here, pick the roof access, and "Report lost
 isolation" `ISO-2`: the electrical permit is suspended by the system and cannot
 be resumed until it leaves `ISO-2` and joins a fresh verified isolation.
+
+A gas walk-through: as gary open Gas tests: the level 1 plant room's air is
+unsafe, the plant room and roof access are clear. As alice create a
+confined-space entry in the level 3 roof access and request it; as bob approve
+it. As fiona on a phone open Check here, pick the roof access and "Report gas"
+in the "Air here" card (say hydrogen sulphide): the roof access is now unsafe
+on the map, CSE-1 is suspended by the system, and as ivan the new permit says
+Issue will be refused until a passing gas test covers the roof access. As gary
+record a gas test of the roof access with every reading within limits (type
+14 for flammable gas first to see it flagged); the roof access is clear again
+and ivan can issue the permit (and resume CSE-1). To clear the level 1 plant
+room, gary records a passing test there.
 
 ## Development
 
@@ -377,16 +442,30 @@ matching its type, an axe scan (no serious or critical WCAG 2.1 AA violations)
 of sign-in, the Overview, the map (plans and 3D), the permits workspace, permit
 detail, check here and the site picker, the 3D view loading and keeping its selection when switching
 back to Plans, the phone check showing "No." (on screen without scrolling,
-above the tab bar, also in the locked-out plant room), and an isolation flow (last, as
-it leaves LV board 2 locked out): iris plans, locks point by point and
+above the tab bar, also in the locked-out plant room), an isolation flow (it
+leaves LV board 2 locked out): iris plans, locks point by point and
 verifies `ISO-2` over LV board 2 on the Isolations screen (axe-scanned too),
 the issuer sees the isolation gate line on an electrical permit until its
 holder joins `ISO-2`, Issue then goes through, the map names and marks the
 office locked out, and fiona on a phone reports `ISO-2` lost from check here,
 which suspends the permit by the system; checking work there afterwards still
 shows the verdict on screen first. It starts by asserting LV board 2 is not
-yet locked out, so a reorder fails loudly. The seed's isolation also shows in
-the first test (the plant room is "Not allowed, locked out").
+yet locked out, so a reorder fails loudly. Last, a gas flow (after the
+isolation flow, whose labels assume no unsafe air at the roof access): the map
+names and marks the seed's unsafe air in the level 1 plant room (still
+"Allowed" for general maintenance: never a verdict colour), gary's Gas tests
+screen lists every room's air (axe-scanned too), fiona on a phone checks
+confined-space entry at the roof access (the verdict on screen above the tab
+bar, the "Air here" card below it), reports hydrogen sulphide from "Air here"
+(the roof access turns unsafe and CSE-1 is suspended by the system), the
+issuer sees the gas gate line on a second confined-space entry, gary records
+a test on the Gas tests screen (an out-of-limit flammable gas reading flagged
+before signing, then corrected), the pass clears the roof access and Issue
+goes through. The seed's isolation also shows in the first test (the plant
+room is "Not allowed, locked out"), and its unsafe air in closing an area (the
+level 1 plant room is "Not allowed, unsafe air" while closed). The emergency
+override test overrides hot work on level 3 above the plant room: blocked by
+GAS-1, out of reach of the unsafe air (which no override covers).
 
 ## Screenshots
 
@@ -398,4 +477,8 @@ activity),
 `me-phone.png`, `isolations-desktop.png` (the Isolations screen as an
 isolation authority, with ISO-1 and a verified ISO-2 over LV board 2) and
 `map-3d-isolations.png` (the 3D cutaway with the spaces LV board 2 and the gas
-supply serve marked locked out) (`scripts/e2e.sh --screenshots` refreshes them).
+supply serve marked locked out), `gas-desktop.png` (the Gas tests screen as a
+gas tester, with the seed's two passes and the failed test of the level 1 plant
+room) and `map-3d-unsafe-air.png` (the 3D cutaway on the hot work question, the
+level 1 plant room selected and marked unsafe air) (`scripts/e2e.sh
+--screenshots` refreshes them).

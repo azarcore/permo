@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use chrono::Datelike;
 use permo_core::{
-    ActivityId, ActorId, CertificateId, ControlKindId, GasId, PermitId, PointId, RoleId, SiteId,
-    SpaceId, SystemId, TimeError, TimeWindow, Timestamp, WorkTypeId,
+    ATMOSPHERE_ACTIVITY_PREFIX, ActivityId, ActorId, CertificateId, ControlKindId, GasId, PermitId,
+    PointId, RoleId, SiteId, SpaceId, SystemId, TimeError, TimeWindow, Timestamp, WorkTypeId,
 };
 use permo_mod_permits::{ActorContext, PermitError, Transition};
 use permo_mod_zones::{SiteModel, ZonesError};
@@ -497,6 +497,24 @@ fn check_system_input(system: &SystemDto) -> Result<(), CommandRejected> {
         check_text("point method", &point.method)?;
     }
     Ok(())
+}
+
+/// Ids the system reserves, checked on new commands only (never on replay,
+/// so a log recorded before the reservation replays unchanged): an area id
+/// starting [`ATMOSPHERE_ACTIVITY_PREFIX`] would take the id of a leaf
+/// space's atmosphere activity, and a later fail or report there would be
+/// refused as a duplicate (gas tests ruling F5).
+fn check_reserved_ids(command: &Command) -> Result<(), CommandRejected> {
+    match command {
+        Command::CloseArea { area, .. }
+            if area.as_str().starts_with(ATMOSPHERE_ACTIVITY_PREFIX) =>
+        {
+            Err(invalid(format!(
+                "area id {area} is reserved: ids starting {ATMOSPHERE_ACTIVITY_PREFIX:?} are the gas tests' atmospheres"
+            )))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Input validation: every value the event will record must be recordable.
@@ -1359,6 +1377,9 @@ impl SiteState {
         replaying: bool,
     ) -> Result<EventBody, Refusal> {
         validate_input(&env).map_err(Refusal::Rejected)?;
+        if !replaying {
+            check_reserved_ids(&env.command).map_err(Refusal::Rejected)?;
+        }
         let CommandEnvelope {
             actor,
             now,

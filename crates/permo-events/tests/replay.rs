@@ -4218,3 +4218,77 @@ fn floors_down_hazard_on_lowest_level_is_recordable() {
     let rebuilt = recorded(&log.bodies, &log.resolver).unwrap();
     assert!(rebuilt.same_state(&log.state));
 }
+
+/// Gas tests ruling F5: area ids starting `atmosphere:` are reserved for
+/// the gas tests' atmosphere activities, so no closure can take the id a
+/// later fail or report needs (which would refuse it as a duplicate).
+#[test]
+fn closure_named_like_atmosphere_cannot_block_a_fail() {
+    let mut log = staffed();
+    log.grant(at(7, 0), "gus", "gas-tester");
+    let office = SiteModel::from_toml_str("demo", &model_text())
+        .unwrap()
+        .space_shape(&SpaceId::new("L2-office"))
+        .unwrap()
+        .clone();
+    // Even the area authority's closure is rejected, recording nothing.
+    let seq = log.state.seq;
+    let env = CommandEnvelope {
+        actor: Some(ActorId::new("bob")),
+        now: at(7, 30),
+        command: Command::CloseArea {
+            area: ActivityId::new("atmosphere:L2-office"),
+            label: "Office".into(),
+            volume: office,
+            window: win(8, 12),
+        },
+    };
+    match log.state.execute(env, &log.resolver) {
+        Err(CommandRejected::InvalidInput { reason }) => {
+            assert!(reason.contains("atmosphere:"), "{reason}");
+        }
+        other => panic!("expected InvalidInput, got {other:?}"),
+    }
+    assert_eq!(log.state.seq, seq);
+    assert!(log.state.runtime.closed_areas().is_empty());
+    // The fail and the report are recorded, and the office's air is unsafe.
+    let failed = log.run(
+        Some("gus"),
+        at(8, 0),
+        Command::RecordGasTest {
+            space: SpaceId::new("L2-office"),
+            readings: [("o2", "20.9"), ("lel", "14"), ("h2s", "0"), ("co", "0")]
+                .into_iter()
+                .map(|(g, v)| (permo_core::GasId::new(g), v.parse().unwrap()))
+                .collect(),
+            instrument: "PID-7".into(),
+            signature: None,
+        },
+    );
+    let EventBody::GasTestRecorded { outcome, .. } = &failed else {
+        panic!("{failed:?}");
+    };
+    assert_eq!(outcome, &OutcomeDto::Ok, "{failed:?}");
+    let reported = log.run(
+        Some("alice"),
+        at(8, 5),
+        Command::ReportGas {
+            space: SpaceId::new("L2-office"),
+            gases: vec![permo_core::GasId::new("h2s")],
+            note: String::new(),
+            signature: None,
+        },
+    );
+    let EventBody::GasReported { outcome, .. } = &reported else {
+        panic!("{reported:?}");
+    };
+    assert_eq!(outcome, &OutcomeDto::Ok, "{reported:?}");
+    assert!(
+        log.state
+            .runtime
+            .site
+            .activity(&ActivityId::new("atmosphere:L2-office"))
+            .is_some()
+    );
+    assert!(replay(&log.bodies, &log.resolver).is_ok());
+}

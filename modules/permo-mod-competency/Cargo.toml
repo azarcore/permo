@@ -1,0 +1,15 @@
+[package]
+name = "permo-mod-competency"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+permo-core = { path = "../../crates/permo-core" }
+permo-pack = { path = "../../crates/permo-pack" }
+chrono = { workspace = true }
+thiserror = { workspace = true }

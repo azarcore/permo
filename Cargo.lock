@@ -1390,6 +1390,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "permo-mod-competency"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "permo-core",
+ "permo-pack",
+ "thiserror",
+]
+
+[[package]]
 name = "permo-mod-conflicts"
 version = "0.1.0"
 dependencies = [

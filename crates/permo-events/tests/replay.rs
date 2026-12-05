@@ -2717,6 +2717,9 @@ const GOLDEN_PACK_V3: &str = concat!(
     "/tests/golden/facility-maintenance-v3"
 );
 
+/// The vocabulary the 0.3.0 pack shipped with (the golden 0.4.0 log embeds it).
+const GOLDEN_VOCAB_V3: &str = include_str!("golden/vocabulary-v3.toml");
+
 /// A site on the running engine pinned to the vendored pack 0.3.0.
 fn vendored_v3_log() -> Log {
     let sources = read_pack_sources(Path::new(GOLDEN_PACK_V3)).unwrap();
@@ -2728,7 +2731,7 @@ fn vendored_v3_log() -> Log {
         site: model.site.as_str().to_string(),
         engine_version: ENGINE_VERSION.into(),
         site_model_toml: model_text(),
-        vocabulary_toml: std::fs::read_to_string(VOCAB).unwrap(),
+        vocabulary_toml: GOLDEN_VOCAB_V3.to_string(),
         packs: vec![pin],
         admins: vec!["root".into()],
     };

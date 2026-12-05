@@ -7,6 +7,7 @@ valid_for_minutes = 240
 kind = "gas-test"
 confirm_role = "gas-tester"
 valid_for_minutes = 120
+evidence = "gas-test"
 
 [[control]]
 kind = "barrier-erected"

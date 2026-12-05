@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use permo_core::{Control, ControlKindId, HazardTag, RoleId, Verdict, WorkTypeId};
+use permo_core::{Control, ControlKindId, GasId, HazardTag, Reading, RoleId, Verdict, WorkTypeId};
 use permo_spatial::Reach;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -154,6 +154,17 @@ pub struct ControlDef {
     pub confirm_role: RoleId,
     #[serde(default)]
     pub valid_for_minutes: Option<u32>,
+    /// Marks the control whose confirmation is gas-test evidence rather than
+    /// a signature.
+    #[serde(default)]
+    pub evidence: Option<EvidenceKind>,
+}
+
+/// What stands in for a signature when a control is confirmed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub enum EvidenceKind {
+    #[serde(rename = "gas-test")]
+    GasTest,
 }
 
 /// `roles.toml`, `[[role]]`. `"override-authority"` requires `overrides.toml`.
@@ -210,6 +221,8 @@ pub enum SignableAction {
     LeaveIsolation,
     RemoveIsolation,
     ReportIsolationLost,
+    RecordGasTest,
+    ReportGas,
 }
 
 /// The pack role that plans, verifies and removes isolations.
@@ -231,6 +244,63 @@ pub enum IsolationRule {
     #[default]
     None,
     Required,
+}
+
+/// Whether a permit type needs a current passing gas test before work may start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GasTestRule {
+    #[default]
+    None,
+    Required,
+}
+
+/// One side of a gas's safe range. The reading passes when it is on the
+/// passing side of `value`; `inclusive` says whether `value` itself passes.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limit {
+    pub value: Reading,
+    pub inclusive: bool,
+    /// The hazard raised in a space when this side fails.
+    pub raises: HazardTag,
+}
+
+/// `gases.toml`, `[[gas]]`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GasDef {
+    pub id: GasId,
+    pub name: String,
+    pub unit: String,
+    #[serde(default)]
+    pub low: Option<Limit>,
+    #[serde(default)]
+    pub high: Option<Limit>,
+}
+
+impl GasDef {
+    /// `None` when `r` passes; otherwise the hazard tag of the side it failed.
+    pub fn evaluate(&self, r: Reading) -> Option<&HazardTag> {
+        if let Some(l) = &self.low
+            && (r < l.value || (r == l.value && !l.inclusive))
+        {
+            return Some(&l.raises);
+        }
+        if let Some(h) = &self.high
+            && (r > h.value || (r == h.value && !h.inclusive))
+        {
+            return Some(&h.raises);
+        }
+        None
+    }
+}
+
+/// `gases.toml`, `[gas_test]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GasTestSettings {
+    pub valid_for_minutes: u32,
 }
 
 impl TransitionName {
@@ -304,6 +374,8 @@ pub struct PermitTypeDef {
     pub max_duration_hours: u32,
     #[serde(default)]
     pub isolation: IsolationRule,
+    #[serde(default)]
+    pub gas_test: GasTestRule,
 }
 
 /// A fully loaded pack (work type ids already namespaced).
@@ -318,4 +390,16 @@ pub struct Pack {
     pub permit_types: Vec<PermitTypeDef>,
     pub statements: Vec<StatementDef>,
     pub overrides: Option<OverrideRules>,
+    pub gases: Vec<GasDef>,
+    pub gas_test: Option<GasTestSettings>,
+}
+
+impl Pack {
+    /// The control kind confirmed by gas-test evidence, if the pack has one.
+    pub fn gas_test_control(&self) -> Option<&ControlKindId> {
+        self.controls
+            .iter()
+            .find(|c| c.evidence == Some(EvidenceKind::GasTest))
+            .map(|c| &c.kind)
+    }
 }

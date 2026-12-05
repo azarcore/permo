@@ -1469,17 +1469,14 @@ mod tests {
         let gm = |rt: &SiteRuntime| rt.permits.get(&pid("gm")).unwrap().state.clone();
         assert_eq!(gm(&rt), PermitState::Active);
 
-        // New version: hot work also creates toxic-atmosphere, and general
-        // maintenance is now sensitive to it. The matrix is unchanged.
+        // New version: hot work also creates toxic-atmosphere (general
+        // maintenance is already sensitive to it). The matrix is unchanged.
         let mut sources = permo_pack::read_pack_sources(Path::new(FACILITY)).unwrap();
         let hot_old = "creates = [\"ignition\", \"sparks\", \"hot-surface\"]";
         let hot_new = "creates = [\"ignition\", \"sparks\", \"hot-surface\", \"toxic-atmosphere\"]";
-        let gm_old =
-            "name = \"General maintenance\"\ncreates = []\nsensitive_to = [\"falling-objects\"]";
-        let gm_new = "name = \"General maintenance\"\ncreates = []\nsensitive_to = [\"falling-objects\", \"toxic-atmosphere\"]";
         let wt = &sources["work_types.toml"];
-        assert!(wt.contains(hot_old) && wt.contains(gm_old));
-        let wt = wt.replace(hot_old, hot_new).replace(gm_old, gm_new);
+        assert!(wt.contains(hot_old));
+        let wt = wt.replace(hot_old, hot_new);
         sources.insert("work_types.toml".into(), wt);
         let vocab = load_vocabulary(Path::new(VOCAB)).unwrap();
         let newer = PackSet::new(

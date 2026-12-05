@@ -559,12 +559,12 @@ async fn sr_pmt_007b_activation_recorded_and_replayed(pool: PgPool) {
     issue(&mut svc, "gm", 8).await;
     assert_eq!(permit_state(&svc, "gm"), "active");
 
-    // A stricter copy of the pack, published as 0.3.1: hot work forbids
+    // A stricter copy of the pack, published as 0.4.1: hot work forbids
     // general maintenance.
     let mut sources = facility();
-    let v1 = "version = \"0.3.0\"";
+    let v1 = "version = \"0.4.0\"";
     assert!(sources["pack.toml"].contains(v1));
-    let manifest = sources["pack.toml"].replace(v1, "version = \"0.3.1\"");
+    let manifest = sources["pack.toml"].replace(v1, "version = \"0.4.1\"");
     sources.insert("pack.toml".into(), manifest);
     let allowed = "a = \"hot-work\"\nb = \"general-maintenance\"\nverdict = \"allowed\"";
     let forbidden = "a = \"hot-work\"\nb = \"general-maintenance\"\nverdict = \"forbidden\"";
@@ -572,7 +572,7 @@ async fn sr_pmt_007b_activation_recorded_and_replayed(pool: PgPool) {
     let matrix = sources["matrix.toml"].replace(allowed, forbidden);
     sources.insert("matrix.toml".into(), matrix);
     let stricter = store.publish_pack(&sources, at(8, 0)).await.unwrap();
-    assert_eq!(stricter.version, "0.3.1");
+    assert_eq!(stricter.version, "0.4.1");
 
     let activated = run(
         &mut svc,
@@ -714,7 +714,7 @@ async fn sr_aud_007_unrecordable_input_rejected_and_site_reopens(pool: PgPool) {
 /// The facility pack republished as `version` (different content hash).
 async fn publish_as(store: &Store, version: &str) -> PackPin {
     let mut sources = facility();
-    let v1 = "version = \"0.3.0\"";
+    let v1 = "version = \"0.4.0\"";
     assert!(sources["pack.toml"].contains(v1));
     let manifest = sources["pack.toml"].replace(v1, &format!("version = \"{version}\""));
     sources.insert("pack.toml".into(), manifest);
@@ -753,7 +753,7 @@ async fn sr_aud_008_non_admin_activation_with_bogus_pin_rejected(pool: PgPool) {
 
     // A valid published pin by a non-admin is recorded as Forbidden and the
     // site still reopens.
-    let v2 = publish_as(&store, "0.3.1").await;
+    let v2 = publish_as(&store, "0.4.1").await;
     let body = run(
         &mut svc,
         Some("bob"),
@@ -778,7 +778,7 @@ async fn sr_aud_008_non_admin_activation_with_bogus_pin_rejected(pool: PgPool) {
 async fn failed_admin_activation_reopens(pool: PgPool) {
     let store = store_of(pool).await;
     let mut svc = created(&store).await;
-    let v2 = publish_as(&store, "0.3.1").await;
+    let v2 = publish_as(&store, "0.4.1").await;
     // The same pack twice: an invalid pack set, recorded as InvalidPack.
     let body = run(
         &mut svc,
@@ -804,11 +804,11 @@ async fn failed_admin_activation_reopens(pool: PgPool) {
 async fn tampered_pack_files_surface_as_store_error(pool: PgPool) {
     let store = store_of(pool.clone()).await;
     let mut svc = created(&store).await;
-    let v2 = publish_as(&store, "0.3.1").await;
+    let v2 = publish_as(&store, "0.4.1").await;
     for sql in [
         "ALTER TABLE pack_files DISABLE TRIGGER ALL",
         "UPDATE pack_files SET content = content || ' ' \
-         WHERE version = '0.3.1' AND file_name = 'matrix.toml'",
+         WHERE version = '0.4.1' AND file_name = 'matrix.toml'",
         "ALTER TABLE pack_files ENABLE TRIGGER ALL",
     ] {
         sqlx::query(sql).execute(&pool).await.unwrap();

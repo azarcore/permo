@@ -98,6 +98,9 @@ function single(reason: Reason, ctx: PhraseContext): ReasonLine {
     const name = ctx.systems?.get(system) ?? system;
     return { text: c.systemLockedOut(name, certificates.split(",").join(", ")), reasons: [reason] };
   }
+  if (code.startsWith("atmosphere-unsafe:")) {
+    return { text: c.atmosphereUnsafe(reason.message), reasons: [reason] };
+  }
   if (code.startsWith("constraint-failure:")) {
     return { text: c.constraint(code.slice("constraint-failure:".length)), reasons: [reason] };
   }

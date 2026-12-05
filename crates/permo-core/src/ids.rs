@@ -38,6 +38,9 @@ string_id!(
     SystemId,
     PointId,
     CertificateId,
+    GasTestId,
+    GasReportId,
+    GasId,
 );
 
 impl WorkTypeId {

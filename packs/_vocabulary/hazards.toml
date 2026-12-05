@@ -17,6 +17,9 @@ tag = "toxic-atmosphere"
 tag = "oxygen-deficiency"
 
 [[hazard]]
+tag = "oxygen-enrichment"
+
+[[hazard]]
 tag = "electrical"
 
 [[hazard]]

@@ -947,6 +947,7 @@ export const copy = {
     controlExpired: (k: string) => `${k} has expired. Confirm it again.`,
     systemLockedOut: (system: string, certificates: string) =>
       `${system} is locked out${certificates === "" ? "" : ` (${certificates})`}.`,
+    atmosphereUnsafe: (label: string) => `Unsafe air: ${label}`,
     constraint: (c: string) => `A site rule (${c}) is not met.`,
     cannotCheck: (message: string) => `Permo couldn't check this: ${message}`,
   },

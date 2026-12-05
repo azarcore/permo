@@ -141,3 +141,15 @@ id = "report-isolation-lost"
 action = "report_isolation_lost"
 version = 1
 text = "I report that this isolation can no longer be relied on; all work depending on it must stop."
+
+[[statement]]
+id = "record-gas-test"
+action = "record_gas_test"
+version = 1
+text = "I tested the air in these spaces myself with a calibrated instrument and I record exactly what it read."
+
+[[statement]]
+id = "report-gas"
+action = "report_gas"
+version = 1
+text = "I report that I smelled, saw or measured gas in this space; the space is unsafe until a passing test clears it."

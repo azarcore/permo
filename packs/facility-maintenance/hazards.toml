@@ -42,3 +42,13 @@ verdict = "forbidden"
 tag = "area-closed"
 reach = {}
 verdict = "forbidden"
+
+[[hazard]]
+tag = "oxygen-deficiency"
+reach = {}
+verdict = "forbidden"
+
+[[hazard]]
+tag = "oxygen-enrichment"
+reach = {}
+verdict = "forbidden"

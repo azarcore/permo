@@ -92,6 +92,16 @@ describe("phraseReasons", () => {
       "boiler-1 is locked out.",
     );
   });
+  it("atmosphere_unsafe_phrase_uses_the_label", () => {
+    const l = line([
+      r(
+        "atmosphere-unsafe:oxygen-deficiency:tank-1",
+        [],
+        "Oxygen 18 % vol in Tank 1 (test GT-1)",
+      ),
+    ]);
+    expect(l.text).toBe("Unsafe air: Oxygen 18 % vol in Tank 1 (test GT-1)");
+  });
   it("system_locked_out_phrase_names_the_system", () => {
     const named = { ...ctx, systems: new Map([["boiler-1", "Boiler 1"]]) };
     const l = phraseReasons([r("system-locked-out:boiler-1:cert-1")], named)[0];

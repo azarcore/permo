@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{ActivityId, CertificateId, ControlKindId, HazardTag, PackRef, SystemId};
+use crate::ids::{ActivityId, CertificateId, ControlKindId, HazardTag, PackRef, SpaceId, SystemId};
 use crate::time::Timestamp;
 
 /// A control (mitigation) that must be in place, with free-form parameters.
@@ -82,6 +82,10 @@ pub enum ReasonCode {
     SystemLockedOut {
         system: SystemId,
         certificates: Vec<CertificateId>,
+    },
+    AtmosphereUnsafe {
+        tag: HazardTag,
+        spaces: Vec<SpaceId>,
     },
 }
 

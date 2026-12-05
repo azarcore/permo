@@ -211,10 +211,10 @@ fn statement_hash_known_vector() {
 }
 
 #[test]
-fn shipped_pack_0_3_0_validates() {
+fn shipped_pack_0_4_0_validates() {
     let vocab = load_vocabulary(&packs_dir().join("_vocabulary/hazards.toml")).unwrap();
     let pack: Pack = load_pack(&packs_dir().join("facility-maintenance")).unwrap();
-    assert_eq!(pack.manifest.version.to_string(), "0.3.0");
+    assert_eq!(pack.manifest.version.to_string(), "0.4.0");
     assert!(
         pack.roles
             .iter()

@@ -8,8 +8,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::schema::{
-    ControlDef, HazardDef, MatrixRule, OverrideRules, Pack, PackManifest, PermitTypeDef, RoleDef,
-    StatementDef, Vocabulary, VocabularyFile, WorkTypeDef,
+    ControlDef, GasDef, GasTestSettings, HazardDef, MatrixRule, OverrideRules, Pack, PackManifest,
+    PermitTypeDef, RoleDef, StatementDef, Vocabulary, VocabularyFile, WorkTypeDef,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -38,8 +38,8 @@ const PACK_FILES: [&str; 7] = [
     "permit_types.toml",
 ];
 
-/// Optional pack files; absent means no statements / no override rules.
-const OPTIONAL_PACK_FILES: [&str; 2] = ["statements.toml", "overrides.toml"];
+/// Optional pack files; absent means no statements / no override rules / no gases.
+const OPTIONAL_PACK_FILES: [&str; 3] = ["statements.toml", "overrides.toml", "gases.toml"];
 
 fn parse<T: DeserializeOwned>(name: &str, text: &str) -> Result<T, PackError> {
     toml::from_str(text).map_err(|e| PackError::Parse {
@@ -116,6 +116,15 @@ struct StatementsFile {
     statement: Vec<StatementDef>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GasesFile {
+    #[serde(default)]
+    gas: Vec<GasDef>,
+    #[serde(default)]
+    gas_test: Option<GasTestSettings>,
+}
+
 fn namespace(pack: &str, local: &WorkTypeId, file: &str) -> Result<WorkTypeId, PackError> {
     let l = local.as_str();
     if l.is_empty() || l.contains('/') {
@@ -128,7 +137,7 @@ fn namespace(pack: &str, local: &WorkTypeId, file: &str) -> Result<WorkTypeId, P
 }
 
 /// Reads the seven required pack files from `dir` (a missing one is an error)
-/// plus `statements.toml` and `overrides.toml` when present.
+/// plus `statements.toml`, `overrides.toml` and `gases.toml` when present.
 pub fn read_pack_sources(dir: &Path) -> Result<PackSources, PackError> {
     let mut sources = PackSources::new();
     for name in PACK_FILES {
@@ -152,13 +161,13 @@ pub fn read_pack_sources(dir: &Path) -> Result<PackSources, PackError> {
 
 /// Loads `pack.toml`, `hazards.toml`, `work_types.toml`, `matrix.toml`,
 /// `controls.toml`, `roles.toml` and `permit_types.toml` (and the optional
-/// `statements.toml` and `overrides.toml`) from `dir`.
+/// `statements.toml`, `overrides.toml` and `gases.toml`) from `dir`.
 pub fn load_pack(dir: &Path) -> Result<Pack, PackError> {
     load_pack_from_sources(&read_pack_sources(dir)?)
 }
 
 /// Loads a pack from in-memory file contents keyed by file name. All seven
-/// files are required, `statements.toml` and `overrides.toml` are optional, and
+/// files are required, `statements.toml`, `overrides.toml` and `gases.toml` are optional, and
 /// no other file name is accepted.
 pub fn load_pack_from_sources(sources: &PackSources) -> Result<Pack, PackError> {
     if let Some(extra) = sources
@@ -202,6 +211,14 @@ pub fn load_pack_from_sources(sources: &PackSources) -> Result<Pack, PackError> 
         None => None,
     };
 
+    let (gases, gas_test) = match sources.get("gases.toml") {
+        Some(_) => {
+            let f = read::<GasesFile>(sources, "gases.toml")?;
+            (f.gas, f.gas_test)
+        }
+        None => (Vec::new(), None),
+    };
+
     Ok(Pack {
         manifest,
         hazards,
@@ -212,5 +229,7 @@ pub fn load_pack_from_sources(sources: &PackSources) -> Result<Pack, PackError> 
         permit_types,
         statements,
         overrides,
+        gases,
+        gas_test,
     })
 }

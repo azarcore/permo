@@ -6,7 +6,8 @@ use std::fmt;
 use permo_core::{AREA_CLOSED, HazardTag, WorkTypeId};
 
 use crate::schema::{
-    ISOLATION_AUTHORITY, IsolationRule, MatrixVerdict, Pack, SignableAction, Vocabulary,
+    EvidenceKind, GasTestRule, ISOLATION_AUTHORITY, IsolationRule, MatrixVerdict, Pack,
+    SignableAction, Vocabulary,
 };
 
 /// One validation finding, naming the pack file it concerns.
@@ -201,6 +202,9 @@ fn check_statements(pack: &Pack, issues: &mut Vec<PackIssue>) {
             SignableAction::ReportIsolationLost,
         ]);
     }
+    if !pack.gases.is_empty() {
+        required.extend([SignableAction::RecordGasTest, SignableAction::ReportGas]);
+    }
     for p in &pack.permit_types {
         required.extend(p.approvals.keys().map(|t| SignableAction::from(*t)));
     }
@@ -209,6 +213,87 @@ fn check_statements(pack: &Pack, issues: &mut Vec<PackIssue>) {
             issues.push(PackIssue::new(
                 FILE,
                 format!("action {action:?} has no statement"),
+            ));
+        }
+    }
+}
+
+/// Gases: unique ids, at least one limit each, known tags; the evidence
+/// control, its settings and the permit types that require a test agree.
+fn check_gases(pack: &Pack, vocab: &Vocabulary, issues: &mut Vec<PackIssue>) {
+    const FILE: &str = "gases.toml";
+    check_unique(
+        pack.gases.iter().map(|g| g.id.as_str()),
+        FILE,
+        "gas",
+        issues,
+    );
+    for g in &pack.gases {
+        let ctx = format!("gas {:?}", g.id.as_str());
+        if g.low.is_none() && g.high.is_none() {
+            issues.push(PackIssue::new(
+                FILE,
+                format!("{ctx}: needs a low or a high limit"),
+            ));
+        }
+        for l in [&g.low, &g.high].into_iter().flatten() {
+            check_tag(
+                pack.manifest.id.as_str(),
+                vocab,
+                &l.raises,
+                FILE,
+                &ctx,
+                issues,
+            );
+        }
+        if let (Some(lo), Some(hi)) = (&g.low, &g.high)
+            && lo.value > hi.value
+        {
+            issues.push(PackIssue::new(
+                FILE,
+                format!("{ctx}: low limit is above the high limit"),
+            ));
+        }
+    }
+    if !pack.gases.is_empty() && pack.gas_test.is_none() {
+        issues.push(PackIssue::new(
+            FILE,
+            "gases are defined but [gas_test] settings are missing",
+        ));
+    }
+    if pack.gas_test.is_some_and(|s| s.valid_for_minutes == 0) {
+        issues.push(PackIssue::new(
+            FILE,
+            "gas_test valid_for_minutes must be > 0",
+        ));
+    }
+    let evidence: Vec<&str> = pack
+        .controls
+        .iter()
+        .filter(|c| c.evidence == Some(EvidenceKind::GasTest))
+        .map(|c| c.kind.as_str())
+        .collect();
+    if evidence.len() > 1 {
+        issues.push(PackIssue::new(
+            "controls.toml",
+            format!("more than one control has evidence = \"gas-test\": {evidence:?}"),
+        ));
+    }
+    if !evidence.is_empty() && pack.gases.is_empty() {
+        issues.push(PackIssue::new(
+            "controls.toml",
+            "a control has evidence = \"gas-test\" but the pack defines no gases",
+        ));
+    }
+    for p in &pack.permit_types {
+        if p.gas_test == GasTestRule::Required && evidence.len() != 1 {
+            issues.push(PackIssue::new(
+                "permit_types.toml",
+                format!(
+                    "permit type {:?}: gas_test is required but the pack has {} controls with evidence = \"gas-test\" (need exactly one)",
+                    p.id,
+                    evidence.len()
+                ),
             ));
         }
     }
@@ -422,6 +507,7 @@ pub fn validate(pack: &Pack, vocab: &Vocabulary) -> Result<(), Vec<PackIssue>> {
         }
     }
 
+    check_gases(pack, vocab, &mut issues);
     check_statements(pack, &mut issues);
     check_overrides(pack, &mut issues);
 

@@ -1348,6 +1348,7 @@ dependencies = [
  "proptest",
  "semver",
  "serde",
+ "serde_json",
  "thiserror",
 ]
 

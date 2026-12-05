@@ -277,6 +277,10 @@ pub fn reason_code_short(code: &ReasonCode) -> String {
             let ids: Vec<&str> = certificates.iter().map(|c| c.as_str()).collect();
             format!("system-locked-out:{}:{}", system.as_str(), ids.join(","))
         }
+        ReasonCode::AtmosphereUnsafe { tag, spaces } => {
+            let ids: Vec<&str> = spaces.iter().map(|s| s.as_str()).collect();
+            format!("atmosphere-unsafe:{}:{}", tag.as_str(), ids.join(","))
+        }
     }
 }
 

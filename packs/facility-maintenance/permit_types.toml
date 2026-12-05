@@ -58,6 +58,7 @@ withdraw_handover = ["requester"]
 id = "confined-space-entry"
 work_type = "confined-space-entry"
 max_duration_hours = 12
+gas_test = "required"
 [permit_type.approvals]
 request = ["requester"]
 approve = ["area-authority"]

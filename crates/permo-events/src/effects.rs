@@ -605,6 +605,16 @@ fn reason_code(short: &str) -> Result<ReasonCode, String> {
                         .map(CertificateId::new)
                         .collect(),
                 }
+            } else if let Some(rest) = short.strip_prefix("atmosphere-unsafe:") {
+                let (tag, spaces) = rest.split_once(':').unwrap_or((rest, ""));
+                ReasonCode::AtmosphereUnsafe {
+                    tag: HazardTag::new(tag),
+                    spaces: spaces
+                        .split(',')
+                        .filter(|c| !c.is_empty())
+                        .map(SpaceId::new)
+                        .collect(),
+                }
             } else {
                 return Err(format!("unknown reason code {short:?}"));
             }
@@ -2342,5 +2352,23 @@ mod tests {
             };
             assert_eq!(reason_code(&reason_code_short(&code)), Ok(code));
         }
+    }
+
+    #[test]
+    fn atmosphere_unsafe_short_code_round_trips() {
+        for n in 0..=2 {
+            let code = ReasonCode::AtmosphereUnsafe {
+                tag: HazardTag::new("toxic-atmosphere"),
+                spaces: (1..=n).map(|i| SpaceId::new(format!("tank-{i}"))).collect(),
+            };
+            assert_eq!(reason_code(&reason_code_short(&code)), Ok(code));
+        }
+        assert_eq!(
+            reason_code_short(&ReasonCode::AtmosphereUnsafe {
+                tag: HazardTag::new("oxygen-deficiency"),
+                spaces: vec![SpaceId::new("a"), SpaceId::new("b")],
+            }),
+            "atmosphere-unsafe:oxygen-deficiency:a,b"
+        );
     }
 }

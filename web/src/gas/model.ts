@@ -154,13 +154,37 @@ export function useGasSign(site: string) {
 }
 
 /**
- * The spaces of a permit's work that no passing gas test covers, from its
- * evidence-linked controls (in id order, each once). A control whose
- * evidence the server could not give contributes nothing here and is never
- * read as covered either: it shows as unconfirmed.
+ * Whether a pass valid until `until` has run out by `now` (ms): the server
+ * said "clear" or "covered" when it answered, but time has passed since and
+ * no event says so. A pass whose until equals now is no longer evidence. An
+ * until that cannot be read counts as run out (never read as clear).
  */
-export function evidenceMissing(permit: PermitView): string[] {
+export function passExpired(until: string | null | undefined, now: number): boolean {
+  if (until == null) return false;
+  const end = Date.parse(until);
+  return Number.isNaN(end) || end <= now;
+}
+
+/**
+ * The spaces of a permit's work that no passing gas test covers at `now`,
+ * from its evidence-linked controls (in id order, each once): those the
+ * server listed, and those whose covering pass has run out since. A control
+ * whose evidence the server could not give contributes nothing here and is
+ * never read as covered either: it shows as unconfirmed.
+ */
+export function evidenceMissing(permit: PermitView, now: number): string[] {
   const out = new Set<string>();
-  for (const c of permit.controls) for (const s of c.evidence?.missing ?? []) out.add(s);
+  for (const c of permit.controls) {
+    for (const s of c.evidence?.missing ?? []) out.add(s);
+    for (const s of c.evidence?.covered ?? []) if (passExpired(s.until, now)) out.add(s.space);
+  }
   return [...out].sort();
+}
+
+/**
+ * Whether part of a permit's work is outside the mapped rooms, which no gas
+ * test can ever cover.
+ */
+export function evidenceOutside(permit: PermitView): boolean {
+  return permit.controls.some((c) => c.evidence?.outside === true);
 }

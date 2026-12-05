@@ -3,12 +3,13 @@ import { resolve } from "node:path";
 
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TOKEN_KEY } from "../api/auth";
 import type { Verdict } from "../api/queries";
 import { PlanSheets } from "../map/PlanSheets";
 import { spaces as planSpaces } from "../map/planFixture";
+import { NOW_TICK_MS } from "../app/useNow";
 import { whenShort } from "../permits/format";
 import { json, mockFetch, on, renderApp, type Route, type SeenRequest } from "../test/harness";
 
@@ -71,7 +72,8 @@ const statements = ACTIONS.map((action, i) => ({
   pack: "fm",
 }));
 
-const UNTIL = "2026-11-23T12:00:00Z";
+/** Far ahead of the test clock: still clear by the client's clock too. */
+const UNTIL = "2099-11-23T12:00:00Z";
 
 const gases = [
   {
@@ -216,6 +218,10 @@ async function signDialog(user: ReturnType<typeof userEvent.setup>) {
   return dialog;
 }
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 beforeEach(() => {
   sessionStorage.setItem(TOKEN_KEY, "tok");
   roles = ["requester"];
@@ -234,7 +240,7 @@ describe("gas tests", () => {
           kind: "gas-test",
           confirmed_by: null,
           valid_until: null,
-          evidence: { covered: [{ space: "L2-office", test: "GT-1", until: UNTIL }], missing: ["L2-plant"] },
+          evidence: { covered: [{ space: "L2-office", test: "GT-1", until: UNTIL }], missing: ["L2-plant"], outside: false },
         },
       ],
     });
@@ -470,6 +476,85 @@ describe("gas tests", () => {
     renderApp("/sites/s1/check?space=L2-store");
     here = await screen.findByRole("region", { name: "Air here" });
     expect(await within(here).findByText("Never tested")).toBeInTheDocument();
+  });
+
+  it("clear_turns_expired_by_the_client_clock", async () => {
+    // The server said clear until a minute from now; no event comes when
+    // that passes, so the client's clock decides, re-read on a timer.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const soon = new Date(Date.now() + 60_000).toISOString();
+    const office = { space: "L2-office", state: "clear", until: soon, since: null, sources: [], tags: [], latest_test: "GT-1" };
+    gasAnswer = () => json(200, { ...gasView, spaces: [office] });
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/check?space=L2-office");
+    const here = await screen.findByRole("region", { name: "Air here" });
+    expect(await within(here).findByText(`Clear until ${whenShort(soon)}`)).toBeInTheDocument();
+    act(() => {
+      vi.advanceTimersByTime(60_000 + NOW_TICK_MS);
+    });
+    expect(within(here).getByText(`Test expired at ${whenShort(soon)}`)).toBeInTheDocument();
+    expect(within(here).queryByText(/^Clear until/)).toBeNull();
+  });
+
+  it("permit_evidence_run_out_is_not_covered", async () => {
+    // Covered when the server answered, run out by the client's clock.
+    roles = ["requester", "issuer"];
+    const past = "2026-11-23T09:00:00Z";
+    current = permitView({
+      allowed_transitions: ["issue"],
+      controls: [
+        {
+          kind: "gas-test",
+          confirmed_by: "u-gary",
+          valid_until: past,
+          evidence: { covered: [{ space: "L2-office", test: "GT-1", until: past }], missing: [], outside: false },
+        },
+      ],
+    });
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/permits/TANK-1");
+    const controls = await screen.findByRole("region", { name: "Controls" });
+    expect(await within(controls).findByText("No passing gas test: Level 2 office")).toBeInTheDocument();
+    expect(within(controls).queryByText(/clear until/)).toBeNull();
+    const waiting = screen.getByRole("region", { name: "Waiting on" });
+    expect(
+      within(waiting).getByText(
+        "Issue is refused until a passing gas test covers every space of the work. Not covered: Level 2 office.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("work_outside_the_rooms_is_said_plainly", async () => {
+    roles = ["requester", "issuer"];
+    current = permitView({
+      allowed_transitions: ["issue"],
+      controls: [
+        {
+          kind: "gas-test",
+          confirmed_by: null,
+          valid_until: null,
+          evidence: {
+            covered: [{ space: "L2-office", test: "GT-1", until: UNTIL }],
+            missing: [],
+            outside: true,
+          },
+        },
+      ],
+    });
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/permits/TANK-1");
+    const controls = await screen.findByRole("region", { name: "Controls" });
+    expect(
+      await within(controls).findByText("Part of the work is outside the mapped rooms: no gas test can cover it."),
+    ).toBeInTheDocument();
+    const waiting = screen.getByRole("region", { name: "Waiting on" });
+    expect(
+      within(waiting).getByText(
+        "Issue is refused: part of the work is outside the mapped rooms, where no gas test can cover it. Cancel this permit and create it again, drawn inside the rooms.",
+      ),
+    ).toBeInTheDocument();
+    // The reserved id is never shown.
+    expect(screen.queryByText(/outside:mapped-rooms/)).toBeNull();
   });
 
   it("check_here_shows_a_failed_gas_read", async () => {

@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
 
 import type { GasDefView, GasView } from "../api/queries";
-import { evidenceMissing, outOfLimit, parseReading, safeRange, unsafeGases, unsafeSpaces } from "./model";
+import {
+  evidenceMissing,
+  evidenceOutside,
+  outOfLimit,
+  parseReading,
+  passExpired,
+  safeRange,
+  unsafeGases,
+  unsafeSpaces,
+} from "./model";
 
 const o2: GasDefView = {
   id: "o2",
@@ -64,10 +73,24 @@ describe("gas model", () => {
   it("evidence_missing_never_counts_unknown_as_covered", () => {
     const permit = {
       controls: [
-        { kind: "gas-test", evidence: { covered: [], missing: ["b", "a"] } },
+        { kind: "gas-test", evidence: { covered: [], missing: ["b", "a"], outside: false } },
         { kind: "fire-watch", evidence: null },
       ],
     } as unknown as Parameters<typeof evidenceMissing>[0];
-    expect(evidenceMissing(permit)).toEqual(["a", "b"]);
+    expect(evidenceMissing(permit, Date.parse("2026-11-23T10:00:00Z"))).toEqual(["a", "b"]);
+    expect(evidenceOutside(permit)).toBe(false);
+  });
+
+  it("evidence_run_out_by_the_client_clock_is_missing", () => {
+    const until = "2026-11-23T10:00:00Z";
+    const permit = {
+      controls: [{ kind: "gas-test", evidence: { covered: [{ space: "c", test: "GT-1", until }], missing: ["a"], outside: true } }],
+    } as unknown as Parameters<typeof evidenceMissing>[0];
+    expect(evidenceMissing(permit, Date.parse(until) - 1)).toEqual(["a"]);
+    // A pass whose until equals now is no longer evidence.
+    expect(evidenceMissing(permit, Date.parse(until))).toEqual(["a", "c"]);
+    expect(evidenceOutside(permit)).toBe(true);
+    expect(passExpired(null, 0)).toBe(false);
+    expect(passExpired("not a time", 0)).toBe(true);
   });
 });

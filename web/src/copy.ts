@@ -559,6 +559,11 @@ export const copy = {
     evidenceCovered: (space: string, until: string, test: string) => `${space}: clear until ${until} (${test})`,
     /** The spaces of the work no passing gas test covers. */
     evidenceMissing: (spaces: string) => `No passing gas test: ${spaces}`,
+    /** Part of the work is outside the mapped rooms: no gas test can cover it. */
+    evidenceOutside: "Part of the work is outside the mapped rooms: no gas test can cover it.",
+    /** Shown under Issue or Resume while part of the work is outside the mapped rooms. */
+    gasGateOutside: (step: string) =>
+      `${step} is refused: part of the work is outside the mapped rooms, where no gas test can cover it. Cancel this permit and create it again, drawn inside the rooms.`,
     /** Shown under Issue or Resume while a space of the work has no passing gas test. */
     gasGateRefuses: (step: string, spaces: string) =>
       `${step} is refused until a passing gas test covers every space of the work. Not covered: ${spaces}.`,

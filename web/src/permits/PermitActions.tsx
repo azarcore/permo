@@ -21,7 +21,8 @@ import { copy, transitionButton } from "../copy";
 import type { ExplainContext } from "../outcome/explain";
 import { Outcome } from "../outcome/Outcome";
 import { actorLabel } from "../people/ActorName";
-import { evidenceMissing } from "../gas/model";
+import { useNow } from "../app/useNow";
+import { evidenceMissing, evidenceOutside } from "../gas/model";
 import { useSystemNames } from "../isolations/model";
 import { useSignedAction, type Signature } from "../sign/useSignedAction";
 import { missingIsolation } from "./PermitIsolation";
@@ -83,8 +84,11 @@ export function PermitActions({
     ...(permit.can_override ? [copy.override.button] : []),
   ];
   // The gas evidence Issue and Resume need, said before signing: the spaces
-  // of the work no passing gas test covers.
-  const gasMissing = evidenceMissing(permit);
+  // of the work no passing gas test covers now (a pass may have run out
+  // since the view was read), and work outside the mapped rooms.
+  const now = useNow();
+  const gasMissing = evidenceMissing(permit, now);
+  const gasOutside = evidenceOutside(permit);
   const model = useModel(site);
   const spaceName = (id: string) => model.data?.spaces.find((s) => s.id === id)?.name ?? id;
   const gasGated = permit.allowed_transitions.filter((t) => t === "issue" || t === "resume").map(transitionButton);
@@ -175,7 +179,7 @@ export function PermitActions({
   // dialog stays at the same place in the tree either way, so a permit
   // update that removes the last action does not reset an open signing.
   const gateLines = missing.length > 0 ? gated : [];
-  const gasLines = gasMissing.length > 0 ? gasGated : [];
+  const gasLines = gasMissing.length > 0 || gasOutside ? gasGated : [];
   const empty = none && asking === null && last === null && gateLines.length === 0 && gasLines.length === 0;
 
   const H = usePermitHeading(2);
@@ -231,7 +235,9 @@ export function PermitActions({
           ))}
           {gasLines.map((t) => (
             <p key={`gas-${t}`} className="border-l-4 border-foreground pl-2 text-sm font-semibold">
-              {copy.permits.gasGateRefuses(t, gasMissing.map(spaceName).join(", "))}
+              {gasOutside
+                ? copy.permits.gasGateOutside(t)
+                : copy.permits.gasGateRefuses(t, gasMissing.map(spaceName).join(", "))}
             </p>
           ))}
 

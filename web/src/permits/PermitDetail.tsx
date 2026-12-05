@@ -32,8 +32,10 @@ import {
 import { useSite } from "../api/sites";
 import { ErrorNotice } from "../app/Notice";
 import { paths } from "../app/paths";
+import { useNow } from "../app/useNow";
 import { IdPill, SOFT_CARD } from "../app/soft";
 import { copy, localName, roleLabel } from "../copy";
+import { passExpired } from "../gas/model";
 import { useShownCurrent } from "../live/LiveProvider";
 import { VERDICT_GLYPH, VERDICT_ICON, VERDICT_LINE } from "../map/AnswerPanel";
 import { roomsOverlapping } from "../map/plan";
@@ -417,6 +419,9 @@ function SideBlocks({ p, current }: { p: PermitView; current: boolean }) {
 
 function Controls({ p, spaces }: { p: PermitView; spaces: readonly SpaceView[] }) {
   const spaceName = (id: string) => spaces.find((s) => s.id === id)?.name ?? id;
+  // The server judged the evidence when it answered; a pass that has run
+  // out since is shown as not covering (no event refreshes the view).
+  const now = useNow();
   return (
     <SectionCard title={copy.permits.controls} id="permit-controls">
       {p.controls.length === 0 ? (
@@ -429,17 +434,25 @@ function Controls({ p, spaces }: { p: PermitView; spaces: readonly SpaceView[] }
             if (evidence !== null) {
               // Confirmed by gas tests: each space of the work, covered until
               // when by which test, or not covered (an ink bar, not a colour).
+              const covered = evidence.covered.filter((s) => !passExpired(s.until, now));
+              const missing = [
+                ...evidence.missing,
+                ...evidence.covered.filter((s) => passExpired(s.until, now)).map((s) => s.space),
+              ].sort();
               return (
                 <li key={c.kind} className="grid gap-1 text-sm">
                   <span className="w-fit rounded-lg bg-tile px-2 py-0.5 font-mono text-xs font-bold">{c.kind}</span>
                   <ul className="grid gap-1">
-                    {evidence.covered.map((s) => (
+                    {covered.map((s) => (
                       <li key={s.space}>{copy.permits.evidenceCovered(spaceName(s.space), whenShort(s.until), s.test)}</li>
                     ))}
-                    {evidence.missing.length > 0 && (
+                    {missing.length > 0 && (
                       <li className="border-l-4 border-foreground pl-2 font-semibold">
-                        {copy.permits.evidenceMissing(evidence.missing.map(spaceName).join(", "))}
+                        {copy.permits.evidenceMissing(missing.map(spaceName).join(", "))}
                       </li>
+                    )}
+                    {evidence.outside && (
+                      <li className="border-l-4 border-foreground pl-2 font-semibold">{copy.permits.evidenceOutside}</li>
                     )}
                   </ul>
                 </li>

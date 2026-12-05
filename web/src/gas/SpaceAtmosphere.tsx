@@ -1,5 +1,6 @@
 // A leaf space's air in words ("Unsafe air: Flammable gas", "Clear until
-// …", "Test expired at …", "Never tested"), and "Air here" on Check here:
+// …", "Test expired at …" (also once a clear space's pass runs out by the
+// client's clock), "Never tested"), and "Air here" on Check here:
 // the air of the chosen space (each room of a chosen level) with "Report
 // gas" in two steps. Unsafe air is said with an ink bar and weight, never a
 // verdict colour. While the gas view is loading, or when it could not be
@@ -11,11 +12,12 @@ import { cn } from "@/lib/utils";
 import { userMessage } from "../api/client";
 import type { GasView, SpaceAtmosphereView, SpaceView, useGas } from "../api/queries";
 import { ErrorNotice } from "../app/Notice";
+import { useNow } from "../app/useNow";
 import { SOFT_CARD } from "../app/soft";
 import { copy } from "../copy";
 import { whenShort } from "../permits/format";
 import { hazardWords } from "../outcome/phrases";
-import { atmospheresIn, gasName, gasNames, unsafeGases } from "./model";
+import { atmospheresIn, gasName, gasNames, passExpired, unsafeGases } from "./model";
 import { ReportGas } from "./ReportGas";
 
 /** The air of one leaf space: its state, and for unsafe air what made it so. */
@@ -30,7 +32,11 @@ export function AtmosphereStatus({
   detail?: boolean;
 }) {
   const g = copy.gas;
-  switch (a.state) {
+  // The server said clear when it answered; once the pass has run out by
+  // the client's clock, it is expired (no event refreshes the view).
+  const now = useNow();
+  const state = a.state === "clear" && passExpired(a.until, now) ? "expired" : a.state;
+  switch (state) {
     case "unsafe": {
       const names = gasNames(view);
       const gases = unsafeGases(view, a)
@@ -59,7 +65,7 @@ export function AtmosphereStatus({
       return <p className="text-muted-foreground">{g.neverTested}</p>;
   }
   // A state this client does not know: never read as clear.
-  return <p className="font-semibold">{String(a.state)}</p>;
+  return <p className="font-semibold">{String(state)}</p>;
 }
 
 /** Check here's "Air here": the chosen space's air and "Report gas". */

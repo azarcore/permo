@@ -20,4 +20,10 @@ export interface MapViewProps {
    * isolations" toggle. Absent: none.
    */
   lockedOut?: ReadonlySet<string>;
+  /**
+   * Leaf spaces whose air is unsafe now: marked with a gas symbol and wavy
+   * ink lines (never a verdict colour) behind a "Show unsafe air" toggle.
+   * Absent: none.
+   */
+  unsafeAir?: ReadonlySet<string>;
 }

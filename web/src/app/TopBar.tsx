@@ -31,6 +31,7 @@ const SECTIONS: Record<string, string> = {
   me: copy.shell.me,
   areas: copy.shell.areas,
   isolations: copy.shell.isolations,
+  gas: copy.shell.gas,
 };
 
 interface Crumb {

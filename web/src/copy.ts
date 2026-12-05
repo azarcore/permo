@@ -40,6 +40,8 @@ const ACTION_LABELS: Record<string, string> = {
   leave_isolation: "leave isolation",
   remove_isolation: "remove isolation",
   report_isolation_lost: "report lost isolation",
+  record_gas_test: "record gas test",
+  report_gas: "report gas",
 };
 
 /** "approve" → "approve permit"; an action this client does not know, spaced out. */
@@ -211,6 +213,7 @@ export const copy = {
     check: "Check here",
     overrides: "Overrides",
     isolations: "Isolations",
+    gas: "Gas tests",
     me: "Me",
     tabs: "Main sections",
     account: "Account",
@@ -282,6 +285,9 @@ export const copy = {
     showIsolations: "Show isolations",
     lockedOut: "Locked out",
     legendLockout: "Locked out (padlock, grey hatch)",
+    showUnsafeAir: "Show unsafe air",
+    unsafeAir: "Unsafe air",
+    legendUnsafeAir: "Unsafe air (gas symbol, wavy lines)",
     patternConditional: "striped",
     patternRed: "cross-hatched",
     patternUnknown: "dotted",
@@ -289,8 +295,8 @@ export const copy = {
 
   plan: {
     sheetLabel: (level: string) => `${level} plan`,
-    roomLabel: (room: string, verdict: string, lockedOut = false) =>
-      `${room}, ${verdict}${lockedOut ? ", locked out" : ""}`,
+    roomLabel: (room: string, verdict: string, lockedOut = false, unsafeAir = false) =>
+      `${room}, ${verdict}${lockedOut ? ", locked out" : ""}${unsafeAir ? ", unsafe air" : ""}`,
     /** The short forms printed inside a room on the plan. */
     verdictWord: {
       green: "✓ Yes",
@@ -425,6 +431,15 @@ export const copy = {
       DuplicateSystem: "A system is named more than once.",
       DuplicateCertificate: "An isolation with this id already exists.",
       NoSystems: "Choose at least one system.",
+      UnknownGas: "A gas named here is not defined by the site's rule packs.",
+      BadReading: "A reading is not a valid number.",
+      NoGases: "The site's rule packs define no gases.",
+      NoGasNamed: "Name at least one gas.",
+      EvidenceLinked: "This control is confirmed by a passing gas test, not by a signature.",
+      GasEvidenceMissing: "Not allowed: a space of the work has no passing gas test.",
+      AtmosphereUnsafe: "Not allowed: the air in a space of the work is unsafe.",
+      GasPacksConflict: "These rule packs can't be activated together: more than one defines gases.",
+      GasStatementsRequired: "These rule packs can't be activated: they define gases but no gas test statements.",
     } as Record<string, string>,
     hints: {
       InvalidOverride:
@@ -436,6 +451,8 @@ export const copy = {
       SystemLockedOut: "The isolation must be removed before live work on the system can go ahead.",
       IsolationStatementsMissing: "Remove every isolation first, or choose packs that keep the isolation statements.",
       PermitsJoined: "Every permit must leave it first.",
+      GasEvidenceMissing: "Record a passing gas test of every space of the work, then try again.",
+      AtmosphereUnsafe: "An emergency override never covers unsafe air. A passing gas test clears the space.",
     } as Record<string, string>,
   },
 
@@ -538,6 +555,15 @@ export const copy = {
     /** Shown under Issue or Resume while the isolation gate would refuse it. */
     gateRefuses: (step: string, systems: string) =>
       `${step} is refused until every system the work needs isolated is under a verified isolation this permit has joined. Missing: ${systems}.`,
+    /** A space of the work covered by a passing gas test. */
+    evidenceCovered: (space: string, until: string, test: string) => `${space}: clear until ${until} (${test})`,
+    /** The spaces of the work no passing gas test covers. */
+    evidenceMissing: (spaces: string) => `No passing gas test: ${spaces}`,
+    /** Shown under Issue or Resume while a space of the work has no passing gas test. */
+    gasGateRefuses: (step: string, spaces: string) =>
+      `${step} is refused until a passing gas test covers every space of the work. Not covered: ${spaces}.`,
+    /** Where the override button would be, when the server refuses it (`override_blocked`). */
+    overrideBlocked: (reason: string) => `Emergency override is refused: ${reason}.`,
     history: "History",
     historyLoading: "Loading the history…",
     historyEmpty: "No events yet.",
@@ -563,6 +589,12 @@ export const copy = {
     left: (id: string) => `Left isolation ${id}`,
     leftOnClose: (ids: string) => `left isolation ${ids}`,
     lost: (id: string) => `Isolation ${id} reported lost`,
+    /** "Gas test GT-2 of Level 2 plant room: fail". */
+    gasTest: (id: string | null, space: string, result: string | null) =>
+      `Gas test${id === null ? "" : ` ${id}`} of ${space}${result === null ? "" : `: ${result}`}`,
+    gasResult: { pass: "pass", fail: "fail", incomplete: "incomplete" } as Record<string, string>,
+    /** "Gas reported in Level 2 (GR-1)". */
+    gasReported: (id: string | null, space: string) => `Gas reported in ${space}${id === null ? "" : ` (${id})`}`,
   },
 
   create: {
@@ -762,6 +794,75 @@ export const copy = {
     lastOutcome: "Last isolation action",
   },
 
+  /** Gas tests and reports of gas: the air of each space. */
+  gas: {
+    title: "Gas tests",
+    intro: "The air in each space: gas tests and reports of gas. Every test and report is signed.",
+    loading: "Loading gas tests…",
+    loadFailed: "Gas tests could not be loaded.",
+    spaces: "Spaces",
+    noSpaces: "The site model has no spaces to test.",
+    unsafeAir: "Unsafe air",
+    /** Unsafe, with the gases that made it so: "Unsafe air: Flammable gas". */
+    unsafeGases: (gases: string) => (gases === "" ? "Unsafe air" : `Unsafe air: ${gases}`),
+    unsafeSince: (when: string) => `Since ${when}`,
+    unsafeHazards: (hazards: string) => `Unsafe for: ${hazards}.`,
+    unsafeFrom: (ids: string) => `From ${ids}`,
+    clearUntil: (when: string) => `Clear until ${when}`,
+    expiredAt: (when: string) => `Test expired at ${when}`,
+    neverTested: "Never tested",
+    /** A clear or expired space whose end time the server did not give (never expected). */
+    untilUnknown: "an unknown time",
+    latestTest: (id: string) => `Latest test ${id}`,
+    gases: "Gases and safe limits",
+    noGases: "The site's rule packs define no gases, so gas tests can't be recorded.",
+    /** A gas's safe range: "at least 19.5 and at most 23.5 % vol", "below 10 % LEL". */
+    limitAtLeast: (v: string) => `at least ${v}`,
+    limitAbove: (v: string) => `above ${v}`,
+    limitAtMost: (v: string) => `at most ${v}`,
+    limitBelow: (v: string) => `below ${v}`,
+    limitJoin: " and ",
+    tests: "Gas tests",
+    noTests: "No gas tests yet.",
+    testHeading: (id: string, space: string) => `${id} · ${space}`,
+    testedBy: "Tested by",
+    instrumentUsed: "Instrument",
+    result: { pass: "Pass", fail: "Fail", incomplete: "Incomplete" } as Record<string, string>,
+    failedGases: (gases: string) => `Out of limit: ${gases}`,
+    missingGases: (gases: string) => `Not read: ${gases}`,
+    reports: "Reports of gas",
+    noReports: "No gas reported.",
+    reportedBy: "Reported by",
+    record: "Record gas test",
+    recordIntro: "Test the air of one space. A pass clears it for a while; a fail makes it unsafe.",
+    space: "Space",
+    chooseSpace: "Choose a space",
+    instrument: "Instrument",
+    instrumentHint: "The detector used, for example its make and serial number.",
+    readings: "Readings",
+    readingsHint: "Leave a gas empty if it was not read: the test is then incomplete.",
+    readingLabel: (gas: string, unit: string) => `${gas} (${unit})`,
+    safeRange: (range: string) => `Safe: ${range}`,
+    outOfLimit: (range: string) => `Out of limit: the safe range is ${range}. The test will be recorded as a fail.`,
+    badReading: (gas: string) => `${gas}: enter a number such as 19.5, with at most three decimals.`,
+    missingSpace: "Choose the space you tested.",
+    missingInstrument: "Enter the instrument used.",
+    noReadings: "Enter at least one reading.",
+    continueToSign: "Continue to sign",
+    cancel: "Cancel",
+    lastOutcome: "Last gas action",
+    report: "Report gas",
+    reportIntro: "Smelled, seen or measured gas? Report it: the space is unsafe until a passing test.",
+    reportSpace: "Where?",
+    reportGases: "Which gas?",
+    reportNote: "What did you notice?",
+    reportNoteHint: "For example: a smell of gas by the boiler. No personal data.",
+    missingGasesPicked: "Choose at least one gas.",
+    missingReportSpace: "Choose where you found it.",
+    here: "Air here",
+    hereLoading: "Loading gas tests…",
+  },
+
   /** Reporting an isolation lost (any site role): a reason, then the signature. */
   reportLost: {
     button: (id: string) => `Report lost isolation ${id}`,
@@ -931,6 +1032,7 @@ export const copy = {
     overrides: "Overrides",
     areas: "Areas",
     isolations: "Isolations",
+    gas: "Gas tests",
   },
 
   reasons: {

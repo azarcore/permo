@@ -23,6 +23,7 @@ import {
   NOW,
   useAreas,
   useCatalog,
+  useGas,
   useIsolations,
   useModel,
   usePermits,
@@ -38,6 +39,7 @@ import { PHONE, useMediaQuery } from "../app/useMediaQuery";
 import { ENDED_STATES } from "../permits/lifecycle";
 import { copy } from "../copy";
 import { useShownCurrent } from "../live/LiveProvider";
+import { unsafeSpaces } from "../gas/model";
 import { lockedOutSpaces, systemNames } from "../isolations/model";
 import type { PhraseContext } from "../outcome/phrases";
 import { AnswerPanel } from "./AnswerPanel";
@@ -110,6 +112,7 @@ export function MapScreen() {
   const areas = useAreas(site);
   const permits = usePermits(site);
   const isolations = useIsolations(site);
+  const gas = useGas(site);
   const siteQuery = useSite(site);
   const phone = useMediaQuery(PHONE);
 
@@ -256,6 +259,8 @@ export function MapScreen() {
   }, [workTypes, permits.data, areas.data, workType, isolations.data]);
   // Spaces served by a held system: the views mark them "locked out".
   const lockedOut = useMemo(() => lockedOutSpaces(isolations.data, spaces), [isolations.data, spaces]);
+  // Leaf spaces whose air is unsafe: the views mark them "unsafe air".
+  const unsafeAir = useMemo(() => unsafeSpaces(gas.data), [gas.data]);
   const levelName =
     selectedLevel === null || selectedLevel === selectedSpace?.id
       ? null
@@ -316,6 +321,7 @@ export function MapScreen() {
           permits={shownPermits}
           areas={areas.data ?? []}
           lockedOut={lockedOut}
+          unsafeAir={unsafeAir}
         />
       ) : (
         <SceneBoundary>
@@ -334,6 +340,7 @@ export function MapScreen() {
               permits={shownPermits}
               areas={areas.data ?? []}
               lockedOut={lockedOut}
+              unsafeAir={unsafeAir}
             />
           </Suspense>
         </SceneBoundary>
@@ -365,6 +372,7 @@ export function MapScreen() {
       groups={groups}
       verdicts={verdicts}
       lockedOut={lockedOut}
+      unsafeAir={unsafeAir}
       current={current}
       selected={selected}
       onSelect={setSelected}
@@ -423,6 +431,9 @@ export function MapScreen() {
             <Failed what={copy.isolations.loadFailed} error={isolations.error} retry={() => void isolations.refetch()} />
           )}
           {isolations.isPending && <p className="text-sm text-muted-foreground">{copy.check.isolationsLoading}</p>}
+          {/* Nor is unsafe air ever left unmarked silently: a failed or pending gas read says so. */}
+          {gas.isError && <Failed what={copy.gas.loadFailed} error={gas.error} retry={() => void gas.refetch()} />}
+          {gas.isPending && <p className="text-sm text-muted-foreground">{copy.gas.loading}</p>}
           {workType === undefined && (
             <div className="flex flex-wrap items-center gap-2">
               <ViewSwitch value={view} onChange={setView} />

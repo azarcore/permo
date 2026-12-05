@@ -1,8 +1,9 @@
 // One permit as the server holds it now, in two columns beside the queue:
-// the permit (tag with its step bar, where and when, controls, last
-// decision, history) and its context (who it waits on with the actions,
-// the isolation of each system it names, "Right now in this room", the override in effect with its countdown, a
-// pending handover). On a phone the permit is its own page and the columns
+// the permit (tag with its step bar, where and when, controls with the gas
+// test evidence of each space of the work, last decision, history) and its
+// context (who it waits on with the actions, the isolation of each system it
+// names, "Right now in this room", the override in effect with its
+// countdown or why it is refused, a pending handover). On a phone the permit is its own page and the columns
 // stack.
 //
 // Safety colours in this file: only the "Right now" verdict line and the
@@ -159,7 +160,7 @@ function Permit({ site, id, phone }: { site: string; id: string; phone: boolean 
         {p !== undefined && (
           <div className="grid min-w-0 gap-4 @3xl:col-start-1 @3xl:row-start-2">
             <PermitFacts p={p} rooms={rooms} spaces={spaces} />
-            <Controls p={p} />
+            <Controls p={p} spaces={spaces} />
             <LastDecision
               p={p}
               // Old data (a failed or retried refetch, a slow one after an
@@ -391,6 +392,15 @@ function SideBlocks({ p, current }: { p: PermitView; current: boolean }) {
         </SectionCard>
       )}
       <OverrideAction permit={p} />
+      {!p.can_override && p.override_blocked != null && p.override_blocked !== "" && (
+        // Where the override button would be: why the server refuses it
+        // (gas, unsafe air, lockout, isolation). Ink, not a safety colour.
+        <Card className={cn(SOFT_CARD, "p-5")}>
+          <p className="border-l-4 border-foreground pl-2 text-sm font-semibold">
+            {copy.permits.overrideBlocked(p.override_blocked)}
+          </p>
+        </Card>
+      )}
 
       {handover !== null && (
         <SectionCard title={copy.permits.handoverTitle} id="permit-handover">
@@ -405,7 +415,8 @@ function SideBlocks({ p, current }: { p: PermitView; current: boolean }) {
   );
 }
 
-function Controls({ p }: { p: PermitView }) {
+function Controls({ p, spaces }: { p: PermitView; spaces: readonly SpaceView[] }) {
+  const spaceName = (id: string) => spaces.find((s) => s.id === id)?.name ?? id;
   return (
     <SectionCard title={copy.permits.controls} id="permit-controls">
       {p.controls.length === 0 ? (
@@ -414,6 +425,26 @@ function Controls({ p }: { p: PermitView }) {
         <ul className="grid gap-2.5">
           {p.controls.map((c) => {
             const confirmed = c.confirmed_by !== undefined && c.confirmed_by !== null;
+            const evidence = c.evidence ?? null;
+            if (evidence !== null) {
+              // Confirmed by gas tests: each space of the work, covered until
+              // when by which test, or not covered (an ink bar, not a colour).
+              return (
+                <li key={c.kind} className="grid gap-1 text-sm">
+                  <span className="w-fit rounded-lg bg-tile px-2 py-0.5 font-mono text-xs font-bold">{c.kind}</span>
+                  <ul className="grid gap-1">
+                    {evidence.covered.map((s) => (
+                      <li key={s.space}>{copy.permits.evidenceCovered(spaceName(s.space), whenShort(s.until), s.test)}</li>
+                    ))}
+                    {evidence.missing.length > 0 && (
+                      <li className="border-l-4 border-foreground pl-2 font-semibold">
+                        {copy.permits.evidenceMissing(evidence.missing.map(spaceName).join(", "))}
+                      </li>
+                    )}
+                  </ul>
+                </li>
+              );
+            }
             return (
               <li key={c.kind} className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm">
                 <span className="rounded-lg bg-tile px-2 py-0.5 font-mono text-xs font-bold">{c.kind}</span>

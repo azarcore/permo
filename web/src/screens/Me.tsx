@@ -70,6 +70,11 @@ export function Me() {
               <Link to={paths.isolations(site)}>{copy.me.isolations}</Link>
             </Button>
           )}
+          {hasSiteRole(roles) && (
+            <Button asChild variant="outline" className={action}>
+              <Link to={paths.gas(site)}>{copy.me.gas}</Link>
+            </Button>
+          )}
           {isSafetyManager(roles) && (
             <>
               <Button asChild variant="outline" className={action}>

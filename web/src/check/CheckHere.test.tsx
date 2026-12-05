@@ -98,6 +98,7 @@ function siteRoutes(checks: Route): Route[] {
     on("GET", "/api/sites/s1/isolations", () => json(200, { systems: [], certificates: [] })),
     on("GET", "/api/sites/s1/catalog", () => json(200, catalog)),
     checks,
+    on("GET", "/api/sites/s1/gas", () => json(200, { gases: [], spaces: [], tests: [], reports: [] })),
   ];
 }
 

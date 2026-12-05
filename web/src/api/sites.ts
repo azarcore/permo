@@ -44,6 +44,16 @@ export function isIsolationAuthority(roles: readonly string[] | undefined): bool
   return (roles ?? []).some((r) => ISOLATION_AUTHORITY_ROLES.includes(r));
 }
 
+/**
+ * Roles that may record a gas test (the server allows site admins too). A
+ * convenience: the server re-checks every signed command.
+ */
+export const GAS_TESTER_ROLES: readonly string[] = ["gas-tester", "site-admin"];
+
+export function isGasTester(roles: readonly string[] | undefined): boolean {
+  return (roles ?? []).some((r) => GAS_TESTER_ROLES.includes(r));
+}
+
 /** True when the caller holds any role at the site (what reporting an isolation lost needs). */
 export function hasSiteRole(roles: readonly string[] | undefined): boolean {
   return (roles ?? []).length > 0;

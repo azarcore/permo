@@ -37,6 +37,11 @@ describe("safeNext", () => {
     expect(paths.areas("a b")).toBe("/sites/a%20b/areas");
     expect(safeNext("/sites/demo/areas", ORIGIN)).toBe("/sites/demo/areas");
   });
+
+  it("gas_path_is_per_site_and_encoded", () => {
+    expect(paths.gas("demo")).toBe("/sites/demo/gas");
+    expect(paths.gas("a b")).toBe("/sites/a%20b/gas");
+  });
 });
 
 describe("paths", () => {

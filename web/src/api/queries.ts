@@ -32,6 +32,12 @@ export type CertificateView = Schemas["CertificateView"];
 export type PermitSystemView = Schemas["PermitSystemView"];
 export type SystemNeed = Schemas["SystemNeed"];
 export type SystemDefinition = Schemas["SystemDefinition"];
+export type GasView = Schemas["GasView"];
+export type GasDefView = Schemas["GasDefView"];
+export type GasTestView = Schemas["GasTestView"];
+export type GasReportView = Schemas["GasReportView"];
+export type SpaceAtmosphereView = Schemas["SpaceAtmosphereView"];
+export type ControlEvidenceView = Schemas["ControlEvidenceView"];
 
 /** The time selector's "now": resolved to the clock when the map is fetched. */
 export const NOW = "now";
@@ -126,6 +132,17 @@ export function useIsolations(s: string, { enabled = true }: { enabled?: boolean
     queryKey: keys.isolations(s),
     queryFn: ({ signal }) => get<IsolationsView>(`${site(s)}/isolations`, { signal }),
     enabled,
+  });
+}
+
+/**
+ * The gases with their limits, every leaf space's air (never tested, clear,
+ * expired or unsafe), and every gas test and report.
+ */
+export function useGas(s: string) {
+  return useQuery({
+    queryKey: keys.gas(s),
+    queryFn: ({ signal }) => get<GasView>(`${site(s)}/gas`, { signal }),
   });
 }
 

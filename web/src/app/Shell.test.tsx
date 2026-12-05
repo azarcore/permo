@@ -394,6 +394,10 @@ describe("shell", () => {
     ]);
   });
 
+  it("breadcrumb_names_the_gas_tests_section", () => {
+    expect(crumbsFor("/sites/s1/gas")).toEqual([{ label: "s1", to: "/sites/s1" }, { label: "Gas tests" }]);
+  });
+
   it("breadcrumb_names_site_section_item", async () => {
     phone(false);
     mockFetch(...routes([]));

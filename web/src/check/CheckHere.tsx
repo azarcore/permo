@@ -1,8 +1,9 @@
 // "Check here": the phone-first, one-task screen. Pick the space (search or
 // the list by level), pick the work type, and the server decides and records
-// the check; its decision is shown with reasons and required controls, and
-// the systems locked out in the chosen space, each with "Report lost
-// isolation" (two steps: the button, then the reason on to the signature). The
+// the check; its decision is shown with reasons and required controls, then
+// the air of the chosen space with "Report gas" (two steps: the button, then
+// the gases on to the signature), and the systems locked out in it, each
+// with "Report lost isolation" (two steps likewise). The
 // UI decides nothing: when the live feed is not current the recorded verdict
 // is shown grey "not current". Imports nothing of the 3D view, and the
 // model and catalog come from the client cache when they are there.
@@ -24,6 +25,7 @@ import {
   toRfc3339,
   useAreas,
   useCatalog,
+  useGas,
   useIsolations,
   useModel,
   usePermits,
@@ -43,6 +45,7 @@ import type { PhraseContext } from "../outcome/phrases";
 import { reportable } from "../isolations/CertificateCard";
 import { certificatesById, holdersText, systemNames, systemsLockedOutIn } from "../isolations/model";
 import { ReportLost } from "../isolations/ReportLost";
+import { AirHere } from "../gas/SpaceAtmosphere";
 import { PhoneVerdict } from "./PhoneVerdict";
 
 interface CheckInput {
@@ -123,6 +126,7 @@ export function CheckHere() {
   const permits = usePermits(site);
   const areas = useAreas(site);
   const isolations = useIsolations(site);
+  const gas = useGas(site);
   const siteQuery = useSite(site);
 
   const spaces = useMemo(() => model.data?.spaces ?? [], [model.data]);
@@ -298,8 +302,18 @@ export function CheckHere() {
           )}
 
           {/* After the answer: the verdict is the first thing a worker sees on a
-              phone; the systems locked out here (and "Report lost isolation")
-              follow. One fixed place, so a report's signing survives refetches. */}
+              phone; the air here (and "Report gas") and the systems locked out
+              here (and "Report lost isolation") follow. Each in one fixed
+              place, so a report's signing survives refetches. */}
+          {space !== undefined && (
+            <AirHere
+              site={site}
+              gas={gas}
+              space={space}
+              spaces={spaces}
+              member={hasSiteRole(siteQuery.data?.roles_of_caller)}
+            />
+          )}
           {space !== undefined && (
             <LockedOutHere
               site={site}

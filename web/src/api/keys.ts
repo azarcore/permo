@@ -22,6 +22,8 @@ export const keys = {
   overrides: (site: string) => ["overrides", site] as const,
   /** Systems and isolation certificates (`GET /isolations`). */
   isolations: (site: string) => ["isolations", site] as const,
+  /** Gases, every leaf space's air, gas tests and reports (`GET /gas`). */
+  gas: (site: string) => ["gas", site] as const,
   /** The statements a signature names, from the site's active packs. */
   statements: (site: string) => ["statements", site] as const,
   permits: (site: string) => ["permits", site] as const,

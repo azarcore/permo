@@ -3,7 +3,9 @@
 // outline as well (never colour alone). A room without a decision, or any
 // room while the data is not current, is grey "Not current". A room served
 // by a locked-out system carries a padlock and a grey ink hatch on top of
-// its verdict (not a verdict colour), behind the "Show isolations" toggle.
+// its verdict (not a verdict colour), behind the "Show isolations" toggle; a
+// room whose air is unsafe carries a gas symbol and wavy ink lines likewise,
+// behind "Show unsafe air".
 
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
 
@@ -89,6 +91,16 @@ export function Padlock({ className }: { className: string }) {
   );
 }
 
+/** The gas symbol, in screen pixels around (0, 0): three wavy lines in a disc. */
+export function GasSymbol({ className }: { className: string }) {
+  return (
+    <g className={className}>
+      <circle className="plan__gas-disc" r={8.5} />
+      <path className="plan__gas-waves" d="M-5 -3.5q1.25 -1.5 2.5 0t2.5 0t2.5 0t2.5 0M-5 0q1.25 -1.5 2.5 0t2.5 0t2.5 0t2.5 0M-5 3.5q1.25 -1.5 2.5 0t2.5 0t2.5 0t2.5 0" />
+    </g>
+  );
+}
+
 /** The level's name as a button (the level is the sheet's frame) with its verdict chip. */
 function LevelTitle({
   id,
@@ -131,6 +143,7 @@ export function PlanSheets({
   permits,
   areas,
   lockedOut,
+  unsafeAir,
 }: MapViewProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const width = useWidth(rootRef);
@@ -138,6 +151,8 @@ export function PlanSheets({
   const stripe = `${uid}-stripe`;
   const hatch = `${uid}-hatch`;
   const lockHatch = `${uid}-lock`;
+  const gasWaves = `${uid}-gas`;
+  const [showUnsafe, setShowUnsafe] = useState(true);
   const [showIsolations, setShowIsolations] = useState(true);
 
   // As in the 3D view: a space on no level that spans several levels (a
@@ -206,6 +221,11 @@ export function PlanSheets({
     s.rooms.filter((r) => !parents.has(r.space.id) && lockedOut?.has(r.space.id) === true).map((r) => r.space.id),
   );
   const isLocked = (id: string) => showIsolations && lockedOut?.has(id) === true;
+  // Unsafe air drawn on these sheets (leaf rooms only, as the server lists them).
+  const unsafeDrawn = sheets.flatMap((s) =>
+    s.rooms.filter((r) => !parents.has(r.space.id) && unsafeAir?.has(r.space.id) === true).map((r) => r.space.id),
+  );
+  const isUnsafe = (id: string) => showUnsafe && unsafeAir?.has(id) === true;
 
   return (
     <div className="plan" ref={rootRef}>
@@ -242,6 +262,10 @@ export function PlanSheets({
             patternTransform={`scale(${1 / scale}) rotate(-45)`}
           >
             <line x1="0" y1="0" x2="0" y2="6" strokeWidth="1.5" style={{ stroke: "var(--ink-2)" }} />
+          </pattern>
+          {/* Unsafe air: wavy ink lines over the room's own fill (not a verdict colour). */}
+          <pattern id={gasWaves} width="12" height="7" patternUnits="userSpaceOnUse" patternTransform={`scale(${1 / scale})`}>
+            <path d="M0 3.5Q3 0.5 6 3.5T12 3.5" fill="none" strokeWidth="1.25" style={{ stroke: "var(--ink-2)" }} />
           </pattern>
         </defs>
       </svg>
@@ -296,7 +320,7 @@ export function PlanSheets({
                     role="button"
                     tabIndex={id === tabStop ? 0 : -1}
                     aria-pressed={selected === id}
-                    aria-label={copy.plan.roomLabel(room.space.name, verdictLabel(v), isLocked(id))}
+                    aria-label={copy.plan.roomLabel(room.space.name, verdictLabel(v), isLocked(id), isUnsafe(id))}
                     className={`room room--${v}${selected === id ? " room--selected" : ""}`}
                     data-space={id}
                     onClick={() => onSelect(id)}
@@ -348,6 +372,22 @@ export function PlanSheets({
                     </g>
                   );
                 })}
+              {/* Unsafe air: over the room, never instead of its verdict; clicks pass through. */}
+              {sheet.rooms
+                .filter((room) => !parents.has(room.space.id) && isUnsafe(room.space.id))
+                .map((room) => {
+                  const [x0, , , y1] = partsBounds(room.parts);
+                  return (
+                    <g key={`gas-${room.space.id}`} className="plan__unsafe" data-space={room.space.id} aria-hidden="true">
+                      {room.parts.map((p, i) => (
+                        <Part key={i} part={p} className="plan__unsafe-shape" fill={`url(#${gasWaves})`} />
+                      ))}
+                      <g transform={`translate(${x0} ${-y1}) scale(${1 / scale}) translate(13 13)`}>
+                        <GasSymbol className="plan__gas" />
+                      </g>
+                    </g>
+                  );
+                })}
               {sheet.rooms
                 .filter((room) => room.space.id === selected)
                 .map((room) => (
@@ -393,6 +433,20 @@ export function PlanSheets({
           <span className="inline-flex items-center gap-2">
             <span className="swatch swatch--lockout" aria-hidden="true" />
             {copy.map.legendLockout}
+          </span>
+        </div>
+      )}
+      {unsafeDrawn.length > 0 && (
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
+          <div className="flex min-h-9 items-center gap-2">
+            <Checkbox id={`${uid}-unsafe`} checked={showUnsafe} onCheckedChange={(c) => setShowUnsafe(c === true)} />
+            <Label htmlFor={`${uid}-unsafe`} className="font-normal">
+              {copy.map.showUnsafeAir} ({unsafeDrawn.length})
+            </Label>
+          </div>
+          <span className="inline-flex items-center gap-2">
+            <span className="swatch swatch--unsafe" aria-hidden="true" />
+            {copy.map.legendUnsafeAir}
           </span>
         </div>
       )}

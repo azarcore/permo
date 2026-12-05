@@ -16,11 +16,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { api, apiPath } from "../api/client";
 import type { EventBody, Recorded, Transition } from "../api/events";
 import { keys } from "../api/keys";
-import type { CatalogView, MemberView, PermitView } from "../api/queries";
+import { useModel, type CatalogView, type MemberView, type PermitView } from "../api/queries";
 import { copy, transitionButton } from "../copy";
 import type { ExplainContext } from "../outcome/explain";
 import { Outcome } from "../outcome/Outcome";
 import { actorLabel } from "../people/ActorName";
+import { evidenceMissing } from "../gas/model";
 import { useSystemNames } from "../isolations/model";
 import { useSignedAction, type Signature } from "../sign/useSignedAction";
 import { missingIsolation } from "./PermitIsolation";
@@ -81,6 +82,12 @@ export function PermitActions({
     ...permit.allowed_transitions.filter((t) => t === "issue" || t === "resume").map(transitionButton),
     ...(permit.can_override ? [copy.override.button] : []),
   ];
+  // The gas evidence Issue and Resume need, said before signing: the spaces
+  // of the work no passing gas test covers.
+  const gasMissing = evidenceMissing(permit);
+  const model = useModel(site);
+  const spaceName = (id: string) => model.data?.spaces.find((s) => s.id === id)?.name ?? id;
+  const gasGated = permit.allowed_transitions.filter((t) => t === "issue" || t === "resume").map(transitionButton);
   const handoverTargets = (members ?? []).filter((m) => m.actor !== permit.holder);
 
   async function sign(action: string, send: (sig: Signature) => Promise<Recorded>, context: ExplainContext) {
@@ -168,7 +175,8 @@ export function PermitActions({
   // dialog stays at the same place in the tree either way, so a permit
   // update that removes the last action does not reset an open signing.
   const gateLines = missing.length > 0 ? gated : [];
-  const empty = none && asking === null && last === null && gateLines.length === 0;
+  const gasLines = gasMissing.length > 0 ? gasGated : [];
+  const empty = none && asking === null && last === null && gateLines.length === 0 && gasLines.length === 0;
 
   const H = usePermitHeading(2);
   const H2 = usePermitHeading(3);
@@ -219,6 +227,11 @@ export function PermitActions({
           {gateLines.map((t) => (
             <p key={`gate-${t}`} className="border-l-4 border-foreground pl-2 text-sm font-semibold">
               {copy.permits.gateRefuses(t, missing.map((m) => names.get(m.system) ?? m.system).join(", "))}
+            </p>
+          ))}
+          {gasLines.map((t) => (
+            <p key={`gas-${t}`} className="border-l-4 border-foreground pl-2 text-sm font-semibold">
+              {copy.permits.gasGateRefuses(t, gasMissing.map(spaceName).join(", "))}
             </p>
           ))}
 

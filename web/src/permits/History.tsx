@@ -17,6 +17,7 @@ import { cn } from "@/lib/utils";
 import { api, apiPath, userMessage } from "../api/client";
 import type { EventBody } from "../api/events";
 import { keys } from "../api/keys";
+import { useModel } from "../api/queries";
 import { useSite } from "../api/sites";
 import { ErrorNotice } from "../app/Notice";
 import { copy } from "../copy";
@@ -48,10 +49,17 @@ const PAGE = 500;
 /** Events read on first open, and per "Show older events". */
 export const HISTORY_WINDOW = 2000;
 
-/** Whether an event concerns `permit` (its own events, clock changes, re-checks, a lost isolation it joined). */
+/**
+ * Whether an event concerns `permit` (its own events, clock changes,
+ * re-checks, a lost isolation it joined, a gas event that changed it).
+ */
 function concerns(e: EventBody, permit: string): boolean {
   if ("permit" in e && e.permit === permit) return true;
   if (e.kind === "ticked" && e.changed.includes(permit)) return true;
+  // A gas event may suspend a permit that lost its gas evidence (its effects name it).
+  if ((e.kind === "gas_test_recorded" || e.kind === "gas_reported") && e.effects?.permits?.some((p) => p.id === permit) === true) {
+    return true;
+  }
   if (e.kind === "isolation_lost") {
     const fx = e.effects ?? null;
     if (fx?.certificates?.some((c) => c.id === e.certificate && c.joined.includes(permit)) === true) return true;
@@ -123,6 +131,9 @@ export function usePermitHistory(site: string, permit: string) {
 export function History({ site, permit }: { site: string; permit: string }) {
   const queryClient = useQueryClient();
   const { history, siteQuery, key, save } = usePermitHistory(site, permit);
+  // Space names for gas events (the model is cached); the id until it loads.
+  const model = useModel(site);
+  const spaceName = (id: string) => model.data?.spaces.find((x) => x.id === id)?.name ?? id;
   const [older, setOlder] = useState<{ loading: boolean; error: unknown }>({ loading: false, error: null });
 
   async function showOlder() {
@@ -191,11 +202,11 @@ export function History({ site, permit }: { site: string; permit: string }) {
                   )}
                 />
                 <p className="history__what text-sm font-bold">
-                  <What e={e} permit={permit} />
+                  <What e={e} permit={permit} spaceName={spaceName} />
                 </p>
                 <p className="text-xs text-muted-foreground">
                   <time dateTime={row.recorded_at}>{whenShort(row.recorded_at)}</time>
-                  {by !== undefined && (own || e.kind === "isolation_lost") && (
+                  {by !== undefined && (own || BY_SHOWN.has(e.kind)) && (
                     <>
                       {" "}
                       {copy.permits.historyBy} <ActorName id={by} />
@@ -223,9 +234,19 @@ export function History({ site, permit }: { site: string; permit: string }) {
   );
 }
 
+/** Events of others that a permit's history names the actor of. */
+const BY_SHOWN = new Set(["isolation_lost", "gas_test_recorded", "gas_reported"]);
+
 /** What happened, in words (not the outcome). */
-function What({ e, permit }: { e: EventBody; permit: string }) {
+function What({ e, permit, spaceName }: { e: EventBody; permit: string; spaceName: (id: string) => string }) {
   switch (e.kind) {
+    case "gas_test_recorded": {
+      const outcome = e.effects?.gas_tests?.find((t) => t.id === e.test)?.outcome.name;
+      const result = outcome === undefined ? null : (copy.history.gasResult[outcome] ?? outcome);
+      return <>{copy.history.gasTest(e.test, spaceName(e.space), result)}</>;
+    }
+    case "gas_reported":
+      return <>{copy.history.gasReported(e.report, spaceName(e.space))}</>;
     case "permit_created":
       if (e.permit === permit) return <>{copy.history.created}</>;
       break;

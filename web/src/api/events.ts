@@ -187,6 +187,29 @@ export interface EventBodies {
   isolation_left: IsolationEvent & { certificate: string; permit: string };
   isolation_removed: IsolationEvent & { certificate: string };
   isolation_lost: IsolationEvent & { certificate: string; reason: string };
+  /** `test` is the id assigned (`GT-<n>`), null when the command failed. */
+  gas_test_recorded: GasEvent & {
+    space: string;
+    readings: Record<string, string>;
+    instrument: string;
+    test: string | null;
+  };
+  /** `report` is the id assigned (`GR-<n>`), null when the command failed. */
+  gas_reported: GasEvent & { space: string; gases: string[]; note: string; report: string | null };
+}
+
+/** The fields every gas event carries. */
+export interface GasEvent {
+  by: string;
+  now: Timestamp;
+  outcome: Outcome;
+  rechecks: Recheck[];
+  signature: Signature | null;
+  /** The state the event produced; read only for the tests and permits it lists. */
+  effects?: {
+    gas_tests?: { id: string; outcome: { name: "pass" } | { name: "fail"; failed: string[] } | { name: "incomplete"; missing: string[] } }[];
+    permits?: { id: string }[];
+  } | null;
 }
 
 export interface SystemNeedBody {
@@ -242,6 +265,8 @@ export const EVENT_KINDS: readonly EventKind[] = [
   "isolation_left",
   "isolation_removed",
   "isolation_lost",
+  "gas_test_recorded",
+  "gas_reported",
 ];
 
 /**

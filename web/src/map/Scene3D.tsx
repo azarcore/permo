@@ -5,14 +5,15 @@
 // signal; a room with no current verdict is grey "not current"); work under
 // a permit is a white block and closed areas have dashed edges. A room a
 // locked-out system serves carries an ink hatch and a padlock (not a verdict
-// colour), behind "Show isolations". The sheet is
+// colour), behind "Show isolations"; a room whose air is unsafe carries wavy
+// ink lines and a gas symbol likewise, behind "Show unsafe air". The sheet is
 // a cyanotype blueprint (spec §2c): blue ground, white line work, a drafting
 // grid, dimension lines, column lines and a north arrow.
 // No workers, fonts or network assets (strict CSP): level names and datums
 // are an HTML overlay placed by projecting points through the camera.
 
 import { Canvas, useFrame, useThree, type ThreeEvent } from "@react-three/fiber";
-import { LockIcon, RotateCcwIcon } from "lucide-react";
+import { LockIcon, RotateCcwIcon, WindIcon } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from "react";
 import {
   Box3,
@@ -225,8 +226,44 @@ function useLockFill(p: Palette): CanvasTexture {
   return fill;
 }
 
-/** A locked-out room: the ink hatch on its faces and dashed ink edges, over its verdict. */
-function Lockout({ shape, palette, fill }: { shape: Shape; palette: Palette; fill: CanvasTexture }) {
+/** The unsafe-air marking: wavy ink lines on transparent, laid over the room's own fill. */
+function makeGasFill(ink: string): CanvasTexture {
+  const size = 64;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (ctx !== null) {
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = 3;
+    for (let y = size / 8; y < size; y += size / 4) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      for (let x = 0; x < size; x += size / 4) {
+        ctx.quadraticCurveTo(x + size / 16, y - size / 12, x + size / 8, y);
+        ctx.quadraticCurveTo(x + (3 * size) / 16, y + size / 12, x + size / 4, y);
+      }
+      ctx.stroke();
+    }
+  }
+  const texture = new CanvasTexture(canvas);
+  texture.colorSpace = SRGBColorSpace;
+  texture.wrapS = RepeatWrapping;
+  texture.wrapT = RepeatWrapping;
+  return texture;
+}
+
+function useGasFill(p: Palette): CanvasTexture {
+  const fill = useMemo(() => makeGasFill(p.ink2), [p]);
+  useEffect(() => () => fill.dispose(), [fill]);
+  return fill;
+}
+
+/**
+ * A marked room (locked out, or unsafe air): an ink texture on its faces and
+ * dashed ink edges, over its verdict.
+ */
+function InkOverlay({ shape, palette, fill }: { shape: Shape; palette: Palette; fill: CanvasTexture }) {
   const { geoms, edges } = useShapeGeometry(shape, true);
   return (
     <group>
@@ -565,6 +602,8 @@ interface Label {
   centred?: boolean;
   /** A locked-out room's padlock (centred on the room's top). */
   lock?: boolean;
+  /** An unsafe room's gas symbol (beside the room's top centre). */
+  gas?: boolean;
 }
 
 /**
@@ -776,11 +815,24 @@ function hasWebGL(): boolean {
   return webglAvailable;
 }
 
-function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits, areas, lockedOut }: MapViewProps) {
+function Cutaway({
+  spaces,
+  level,
+  verdicts,
+  current,
+  selected,
+  onSelect,
+  permits,
+  areas,
+  lockedOut,
+  unsafeAir,
+}: MapViewProps) {
   const uid = useId();
   const palette = usePalette();
   const fills = useFills(palette);
   const lockFill = useLockFill(palette);
+  const gasFill = useGasFill(palette);
+  const [showUnsafe, setShowUnsafe] = useState(true);
   const [showPermits, setShowPermits] = useState(true);
   const [showAreas, setShowAreas] = useState(true);
   const [showIsolations, setShowIsolations] = useState(true);
@@ -801,6 +853,10 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
   const lockedRooms = useMemo(
     () => layout.rooms.filter((r) => !r.edgesOnly && lockedOut?.has(r.space.id) === true),
     [layout, lockedOut],
+  );
+  const unsafeRooms = useMemo(
+    () => layout.rooms.filter((r) => !r.edgesOnly && unsafeAir?.has(r.space.id) === true),
+    [layout, unsafeAir],
   );
 
   const boundsNow = new Box3();
@@ -847,8 +903,24 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
             };
           })
         : []),
+      // A gas symbol over each room with unsafe air, beside a padlock (the
+      // space list says "Unsafe air" for each such space).
+      ...(showUnsafe
+        ? unsafeRooms.map((r) => {
+            const b = bounds3(r.space.shape);
+            const top = toThree([b.min[0] * 0.75 + b.max[0] * 0.25, (b.min[1] + b.max[1]) / 2, b.max[2]]);
+            return {
+              key: `gas-${r.space.id}`,
+              name: "",
+              datum: "",
+              corners: [new Vector3(top[0], top[1] + r.dz, top[2])],
+              centred: true,
+              gas: true,
+            };
+          })
+        : []),
     ],
-    [layout, drawing, showIsolations, lockedRooms],
+    [layout, drawing, showIsolations, lockedRooms, showUnsafe, unsafeRooms],
   );
 
   return (
@@ -896,7 +968,13 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
             {showIsolations &&
               lockedRooms.map((r) => (
                 <group key={`l-${r.space.id}`} position={[0, r.dz, 0]}>
-                  <Lockout shape={r.space.shape} palette={palette} fill={lockFill} />
+                  <InkOverlay shape={r.space.shape} palette={palette} fill={lockFill} />
+                </group>
+              ))}
+            {showUnsafe &&
+              unsafeRooms.map((r) => (
+                <group key={`g-${r.space.id}`} position={[0, r.dz, 0]}>
+                  <InkOverlay shape={r.space.shape} palette={palette} fill={gasFill} />
                 </group>
               ))}
             {showPermits &&
@@ -926,6 +1004,8 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
               <span className="scene__pill">
                 {l.lock === true ? (
                   <LockIcon className="size-3.5" />
+                ) : l.gas === true ? (
+                  <WindIcon className="size-3.5" />
                 ) : l.centred === true ? (
                   l.name
                 ) : (
@@ -982,6 +1062,12 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
             {copy.map.showIsolations} ({lockedRooms.length})
           </Label>
         </div>
+        <div className="flex min-h-9 items-center gap-2">
+          <Checkbox id={`${uid}-unsafe`} checked={showUnsafe} onCheckedChange={(c) => setShowUnsafe(c === true)} />
+          <Label htmlFor={`${uid}-unsafe`} className="font-normal">
+            {copy.map.showUnsafeAir} ({unsafeRooms.length})
+          </Label>
+        </div>
       </div>
       <ul className="mt-2 flex flex-wrap gap-x-5 gap-y-2 text-xs">
         {LEGEND.map(({ verdict, pattern }) => (
@@ -1002,6 +1088,10 @@ function Cutaway({ spaces, level, verdicts, current, selected, onSelect, permits
         <li className="inline-flex items-center gap-2">
           <span className="swatch swatch--lockout" aria-hidden="true" />
           {copy.map.legendLockout}
+        </li>
+        <li className="inline-flex items-center gap-2">
+          <span className="swatch swatch--unsafe" aria-hidden="true" />
+          {copy.map.legendUnsafeAir}
         </li>
       </ul>
     </div>

@@ -182,6 +182,7 @@ function siteRoutes(): Route[] {
     on("GET", "/api/sites/s1/members", () => json(200, members)),
     on("GET", "/api/sites/s1/statements", () => json(200, statements)),
     on("GET", "/api/sites/s1/isolations", () => isolationsAnswer()),
+    on("GET", "/api/sites/s1/gas", () => json(200, { gases: [], spaces: [], tests: [], reports: [] })),
     on("GET", "/api/sites/s1/areas", () => json(200, [])),
     (req) => (req.url.startsWith("/api/sites/s1/verdict-map?") ? json(200, []) : undefined),
     on("GET", "/api/sites/s1/permits", () => json(200, [current])),

@@ -168,12 +168,30 @@ const ISOLATION_KINDS = new Set([
   "isolation_lost",
 ]);
 
+const GAS_KINDS = new Set(["gas_test_recorded", "gas_reported"]);
+
 /** The query keys an event of `kind` can change; "all" = every site query. */
 function affectedBy(site: string, kind: string): (readonly unknown[])[] | "all" {
   if (kind === "check_recorded" || kind === "site_created") return [];
-  if (kind.startsWith("permit_") || kind === "control_confirmed" || kind === "ticked") {
+  if (kind === "ticked") {
+    // The clock also ends passing gas tests (a clear space becomes expired).
+    return [
+      keys.permits(site),
+      keys.verdictMap(site),
+      keys.overrides(site),
+      keys.siteEvents(site),
+      keys.isolations(site),
+      keys.gas(site),
+    ];
+  }
+  if (kind.startsWith("permit_") || kind === "control_confirmed") {
     // A permit that ends leaves its isolations (the certificates' joined lists).
     return [keys.permits(site), keys.verdictMap(site), keys.overrides(site), keys.siteEvents(site), keys.isolations(site)];
+  }
+  // Gas events change the air of spaces and the tests and reports, re-check
+  // sensitive permits and may suspend those that lose their gas evidence.
+  if (GAS_KINDS.has(kind)) {
+    return [keys.gas(site), keys.permits(site), keys.verdictMap(site), keys.siteEvents(site)];
   }
   // Isolation events change systems and certificates, re-check live-need
   // permits and (a lost isolation) suspend joined ones.

@@ -337,6 +337,35 @@
 .plan__padlock-hole {
   fill: var(--ink-2);
 }
+/* Unsafe air (a failed gas test or a report of gas): wavy ink lines, a dashed
+   ink edge and a gas symbol over the room, never a verdict colour. */
+.plan__unsafe {
+  pointer-events: none;
+}
+.plan__unsafe-shape {
+  stroke: var(--ink-2);
+  stroke-width: 1.5;
+  stroke-dasharray: 1 3;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+.plan__gas-disc {
+  fill: var(--sheet);
+  stroke: var(--ink-2);
+  stroke-width: 1.5px;
+}
+.plan__gas-waves {
+  fill: none;
+  stroke: var(--ink-2);
+  stroke-width: 1.5px;
+  stroke-linecap: round;
+}
+.swatch--unsafe {
+  --swatch: var(--ink-2);
+  background:
+    radial-gradient(circle at 50% 0, transparent 2px, var(--swatch) 2px 3px, transparent 3px) 0 0 / 6px 4px,
+    var(--sheet);
+}
 .swatch--lockout {
   --swatch: var(--ink-2);
   background: repeating-linear-gradient(-45deg, var(--swatch) 0 1.5px, var(--sheet) 1.5px 5px);

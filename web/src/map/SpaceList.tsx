@@ -2,7 +2,7 @@
 // alternative to the 3D view and the phone fallback. One tab stop for the
 // whole list; arrow keys, Home and End move between spaces.
 
-import { LockIcon } from "lucide-react";
+import { LockIcon, WindIcon } from "lucide-react";
 import { useRef, type KeyboardEvent } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -59,11 +59,14 @@ export function SpaceList({
   selected,
   onSelect,
   lockedOut,
+  unsafeAir,
   className,
 }: {
   groups: readonly SpaceGroup[];
   /** Spaces a held system serves: "Locked out" in words (the views' marking is aria-hidden). */
   lockedOut?: ReadonlySet<string>;
+  /** Leaf spaces whose air is unsafe: "Unsafe air" in words (the views' marking is aria-hidden). */
+  unsafeAir?: ReadonlySet<string>;
   verdicts: ReadonlyMap<string, VerdictValue>;
   /** False: every verdict is grey "not current". */
   current: boolean;
@@ -132,6 +135,12 @@ export function SpaceList({
                           <span className="inline-flex items-center gap-1 text-xs font-semibold">
                             <LockIcon aria-hidden="true" className="size-3.5" />
                             {copy.map.lockedOut}
+                          </span>
+                        )}
+                        {unsafeAir?.has(s.id) === true && (
+                          <span className="inline-flex items-center gap-1 text-xs font-semibold">
+                            <WindIcon aria-hidden="true" className="size-3.5" />
+                            {copy.map.unsafeAir}
                           </span>
                         )}
                       </Button>

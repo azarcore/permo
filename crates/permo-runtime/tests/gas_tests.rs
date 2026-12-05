@@ -75,10 +75,7 @@ fn win(h0: u32, h1: u32) -> TimeWindow {
 }
 
 fn actor(id: &str, role: &str) -> ActorContext {
-    ActorContext {
-        id: ActorId::new(id),
-        roles: BTreeSet::from([RoleId::new(role)]),
-    }
+    ActorContext::new(ActorId::new(id), BTreeSet::from([RoleId::new(role)]))
 }
 
 fn alice() -> ActorContext {
@@ -495,10 +492,7 @@ fn sr_gas_004_fail_and_report_never_refused() {
 
     // Only malformed input, an unknown space or a caller without a site
     // role is refused.
-    let nobody = ActorContext {
-        id: ActorId::new("nobody"),
-        roles: BTreeSet::new(),
-    };
+    let nobody = ActorContext::new(ActorId::new("nobody"), BTreeSet::new());
     assert_eq!(
         rt.report_gas(
             &nobody,

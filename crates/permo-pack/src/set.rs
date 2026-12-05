@@ -376,6 +376,14 @@ impl PackSet {
             .find(|c| &c.id == id)
     }
 
+    /// Every role the active packs define, in id order.
+    pub fn role_ids(&self) -> BTreeSet<RoleId> {
+        self.packs
+            .iter()
+            .flat_map(|p| p.roles.iter().map(|r| r.id.clone()))
+            .collect()
+    }
+
     /// Every course the role requires, unioned across the active packs.
     pub fn role_requires(&self, role: &RoleId) -> BTreeSet<CourseId> {
         self.packs

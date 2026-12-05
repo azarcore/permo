@@ -2,7 +2,6 @@
 id = "hot-work"
 work_type = "hot-work"
 max_duration_hours = 12
-holder_requires = ["hot-work"]
 [permit_type.approvals]
 request = ["requester"]
 approve = ["area-authority"]
@@ -60,7 +59,6 @@ id = "confined-space-entry"
 work_type = "confined-space-entry"
 max_duration_hours = 12
 gas_test = "required"
-holder_requires = ["confined-space-entry"]
 [permit_type.approvals]
 request = ["requester"]
 approve = ["area-authority"]

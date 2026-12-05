@@ -72,10 +72,7 @@ fn win(h0: u32, h1: u32) -> TimeWindow {
 }
 
 fn actor(id: &str, role: &str) -> ActorContext {
-    ActorContext {
-        id: ActorId::new(id),
-        roles: BTreeSet::from([RoleId::new(role)]),
-    }
+    ActorContext::new(ActorId::new(id), BTreeSet::from([RoleId::new(role)]))
 }
 
 fn alice() -> ActorContext {
@@ -475,10 +472,7 @@ fn isolation_commands_need_isolation_authority() {
         })
     );
     // Reporting a loss needs some role at the site.
-    let nobody = ActorContext {
-        id: ActorId::new("nobody"),
-        roles: BTreeSet::new(),
-    };
+    let nobody = ActorContext::new(ActorId::new("nobody"), BTreeSet::new());
     assert_eq!(
         rt.report_isolation_lost(&nobody, &cid("c2"), "x".into(), at(9, 0)),
         Err(RuntimeError::NoSiteRole)

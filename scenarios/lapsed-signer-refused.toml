@@ -1,0 +1,73 @@
+# Competency §5.3: training stops counting after its expiry day, and a
+# withdrawn record never counts. A gas tester whose training expired is
+# refused a passing test; renewed, the test is recorded; the renewal
+# withdrawn, refused again.
+[scenario]
+name = "lapsed signer refused"
+site = "sites/demo-building.toml"
+packs = ["packs/facility-maintenance-courses"]
+vocabulary = "../packs/_vocabulary/hazards.toml"
+start = "2026-11-23T07:00:00Z"
+
+[[actor]]
+id = "gus"
+roles = ["gas-tester"]
+
+[[actor]]
+id = "cara"
+roles = ["competency-assessor"]
+
+[[step]]
+action = "record_training"
+actor = "cara"
+trainee = "gus"
+course = "gas-testing"
+passed_on = "2023-01-10"
+expires_on = "2026-01-09"
+certificate = "GT-2023-117"
+
+[[step]]
+at = "2026-11-23T09:00:00Z"
+action = "record_gas_test"
+actor = "gus"
+space = "L2-office"
+readings = { o2 = "20.9", lel = "0", h2s = "0", co = "0" }
+instrument = "PID-7"
+expect = "error:TrainingNotCurrent"
+
+[[step]]
+action = "record_training"
+actor = "cara"
+trainee = "gus"
+course = "gas-testing"
+passed_on = "2026-11-20"
+certificate = "GT-2026-031"
+
+[[step]]
+action = "record_gas_test"
+actor = "gus"
+space = "L2-office"
+readings = { o2 = "20.9", lel = "0", h2s = "0", co = "0" }
+instrument = "PID-7"
+
+[[step]]
+action = "withdraw_training"
+actor = "cara"
+record = "TR-2"
+reason = "Certificate could not be verified"
+
+[[step]]
+action = "record_gas_test"
+actor = "gus"
+space = "L2-office"
+readings = { o2 = "20.9", lel = "0", h2s = "0", co = "0" }
+instrument = "PID-7"
+expect = "error:TrainingNotCurrent"
+
+# A withdrawal is not repeated.
+[[step]]
+action = "withdraw_training"
+actor = "cara"
+record = "TR-2"
+reason = "again"
+expect = "error:AlreadyWithdrawn"

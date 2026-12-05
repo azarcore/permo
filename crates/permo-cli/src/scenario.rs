@@ -17,15 +17,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
+use chrono::NaiveDate;
 use permo_core::{
-    ActivityId, ActorId, CertificateId, Clock, ControlKindId, Decision, GasId, ManualClock, Need,
-    PermitId, PointId, Reading, RoleId, SiteId, SpaceId, SystemId, SystemNeed, TimeWindow,
-    Timestamp, Verdict, WorkTypeId,
+    ActivityId, ActorId, CertificateId, Clock, ControlKindId, CourseId, Decision, GasId,
+    ManualClock, Need, PermitId, PointId, Reading, RoleId, SiteId, SpaceId, SystemId, SystemNeed,
+    TimeWindow, Timestamp, TrainingRecordId, Verdict, WorkTypeId,
 };
 use permo_events::dto::{error_name, reason_code_short, state_name};
 use permo_events::{
     Command, CommandEnvelope, DecisionDto, EventBody, OutcomeDto, ReplayError, SignatureInput,
-    SystemDto,
+    SystemDto, text_hash,
 };
 use permo_mod_isolations::{IsolationPoint, System};
 use permo_mod_permits::{ActorContext, PermitError, PermitState, Transition};
@@ -141,6 +142,12 @@ enum Action {
     RecordGasTest,
     /// A report of gas in any space: `space`, `gases`, `note`.
     ReportGas,
+    /// Training of `trainee` signed by `actor`: `course`, `passed_on`,
+    /// optional `expires_on`, `certificate` (hashed by the runner).
+    RecordTraining,
+    /// Withdrawal of training `record` signed by `actor`: `reason`
+    /// (hashed by the runner).
+    WithdrawTraining,
 }
 
 /// One isolation point of a `define_system` step.
@@ -195,7 +202,8 @@ struct Step {
     systems: Option<Vec<String>>,
     /// Point of `lock_point`.
     point: Option<String>,
-    /// Certificate of the isolation actions.
+    /// Certificate of the isolation actions; the certificate text of a
+    /// `record_training` (its SHA-256 is recorded).
     certificate: Option<String>,
     /// Spaces a `define_system` system serves.
     serves: Option<Vec<String>>,
@@ -215,6 +223,16 @@ struct Step {
     gases: Option<Vec<String>>,
     /// Note of a `report_gas`.
     note: Option<String>,
+    /// Person whose training a `record_training` records.
+    trainee: Option<String>,
+    /// Course of a `record_training`.
+    course: Option<String>,
+    /// Pass date of a `record_training`.
+    passed_on: Option<NaiveDate>,
+    /// Last valid day of a `record_training` (defaults from the course).
+    expires_on: Option<NaiveDate>,
+    /// Training record of a `withdraw_training`.
+    record: Option<String>,
     expect: Option<String>,
     expect_reason: Option<String>,
 }
@@ -340,6 +358,40 @@ enum Op {
         gases: Vec<GasId>,
         note: String,
     },
+    RecordTraining {
+        actor: ActorContext,
+        trainee: ActorId,
+        course: CourseId,
+        passed_on: NaiveDate,
+        expires_on: Option<NaiveDate>,
+        certificate_sha256: String,
+    },
+    WithdrawTraining {
+        actor: ActorContext,
+        record: TrainingRecordId,
+        reason_sha256: String,
+    },
+}
+
+impl Op {
+    /// The acting context of the operation, if it has one.
+    fn actor_mut(&mut self) -> Option<&mut ActorContext> {
+        match self {
+            Op::Isolation { actor, .. }
+            | Op::Transition { actor, .. }
+            | Op::ConfirmControl { actor, .. }
+            | Op::Override { actor, .. }
+            | Op::RecordGasTest { actor, .. }
+            | Op::ReportGas { actor, .. }
+            | Op::RecordTraining { actor, .. }
+            | Op::WithdrawTraining { actor, .. } => Some(actor),
+            Op::Tick
+            | Op::Check { .. }
+            | Op::CreatePermit { .. }
+            | Op::CloseArea { .. }
+            | Op::ReopenArea { .. } => None,
+        }
+    }
 }
 
 /// The isolation commands a scenario can run.
@@ -497,8 +549,13 @@ impl Executor for Memory {
         &self.rt
     }
 
-    async fn execute(&mut self, now: Timestamp, op: Op) -> Result<Observed, ScenarioError> {
+    async fn execute(&mut self, now: Timestamp, mut op: Op) -> Result<Observed, ScenarioError> {
         let rt = &mut self.rt;
+        // The actor's granted roles are made usable or only held by its
+        // training at `now`, as the recorded executor's site state does.
+        if let Some(actor) = op.actor_mut() {
+            *actor = rt.actor_context(&actor.id, actor.held.clone(), now);
+        }
         Ok(match op {
             Op::Tick => done(rt.tick(now), |_| None),
             Op::Check {
@@ -573,6 +630,33 @@ impl Executor for Memory {
                 gases,
                 note,
             } => done(rt.report_gas(&actor, &space, gases, note, now), |_| None),
+            Op::RecordTraining {
+                actor,
+                trainee,
+                course,
+                passed_on,
+                expires_on,
+                certificate_sha256,
+            } => done(
+                rt.record_training(
+                    &actor,
+                    &trainee,
+                    &course,
+                    passed_on,
+                    expires_on,
+                    certificate_sha256,
+                    now,
+                ),
+                |_| None,
+            ),
+            Op::WithdrawTraining {
+                actor,
+                record,
+                reason_sha256,
+            } => done(
+                rt.withdraw_training(&actor, &record, reason_sha256, now),
+                |()| None,
+            ),
         })
     }
 }
@@ -780,6 +864,11 @@ impl Executor for Recorded {
                     signature: None,
                 },
             ),
+            Op::RecordTraining { .. } | Op::WithdrawTraining { .. } => {
+                return Err(ScenarioError::Execution(
+                    "training is not recorded in the event log yet".into(),
+                ));
+            }
         };
         let body = self.command(actor, now, command).await?;
         Ok(match &body {
@@ -1020,6 +1109,29 @@ impl<E: Executor> Runner<'_, E> {
                             .map(|g| GasId::new(g.as_str()))
                             .collect(),
                         note: step.note.clone().unwrap_or_default(),
+                    },
+                    Action::RecordTraining => Op::RecordTraining {
+                        actor: self.actor(index, step)?,
+                        trainee: ActorId::new(
+                            need(index, "trainee", step.trainee.as_ref())?.as_str(),
+                        ),
+                        course: CourseId::new(
+                            need(index, "course", step.course.as_ref())?.as_str(),
+                        ),
+                        passed_on: *need(index, "passed_on", step.passed_on.as_ref())?,
+                        expires_on: step.expires_on,
+                        certificate_sha256: text_hash(need(
+                            index,
+                            "certificate",
+                            step.certificate.as_ref(),
+                        )?),
+                    },
+                    Action::WithdrawTraining => Op::WithdrawTraining {
+                        actor: self.actor(index, step)?,
+                        record: TrainingRecordId::new(
+                            need(index, "record", step.record.as_ref())?.as_str(),
+                        ),
+                        reason_sha256: text_hash(need(index, "reason", step.reason.as_ref())?),
                     },
                     Action::Check | Action::ExpectState => {
                         return Err(invalid(index, "unreachable action"));
@@ -1293,14 +1405,14 @@ fn load(path: &Path) -> Result<Loaded, ScenarioError> {
         .map(|a| {
             (
                 a.id.clone(),
-                ActorContext {
-                    id: ActorId::new(a.id.as_str()),
-                    roles: a
-                        .roles
+                // Granted roles; each step makes them usable or only held.
+                ActorContext::new(
+                    ActorId::new(a.id.as_str()),
+                    a.roles
                         .iter()
                         .map(|r| RoleId::new(r.as_str()))
                         .collect::<BTreeSet<_>>(),
-                },
+                ),
             )
         })
         .collect();
@@ -1490,7 +1602,13 @@ async fn register_actors(
         .chain(
             file.step
                 .iter()
-                .flat_map(|s| [s.holder.as_deref(), s.handover_to.as_deref()])
+                .flat_map(|s| {
+                    [
+                        s.holder.as_deref(),
+                        s.handover_to.as_deref(),
+                        s.trainee.as_deref(),
+                    ]
+                })
                 .flatten(),
         )
         .collect();

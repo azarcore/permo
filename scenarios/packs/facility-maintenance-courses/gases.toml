@@ -1,0 +1,28 @@
+[gas_test]
+valid_for_minutes = 120
+mark_floor = true
+
+[[gas]]
+id = "o2"
+name = "Oxygen"
+unit = "% vol"
+low = { value = "19.5", inclusive = true, raises = "oxygen-deficiency" }
+high = { value = "23.5", inclusive = true, raises = "oxygen-enrichment" }
+
+[[gas]]
+id = "lel"
+name = "Flammable gas"
+unit = "% LEL"
+high = { value = "10", inclusive = false, raises = "flammable-atmosphere" }
+
+[[gas]]
+id = "h2s"
+name = "Hydrogen sulphide"
+unit = "ppm"
+high = { value = "5", inclusive = false, raises = "toxic-atmosphere" }
+
+[[gas]]
+id = "co"
+name = "Carbon monoxide"
+unit = "ppm"
+high = { value = "20", inclusive = false, raises = "toxic-atmosphere" }

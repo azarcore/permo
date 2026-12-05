@@ -33,8 +33,8 @@ use crate::encode::{EncodeError, decode, encode};
 use crate::hash::content_hash;
 use crate::roles::RoleBook;
 use crate::{
-    AREA_AUTHORITY, EFFECTS_SINCE, ENGINE_VERSION, Replay, SITE_ADMIN, engine_newer_than_running,
-    engine_order, engine_replay,
+    EFFECTS_SINCE, ENGINE_VERSION, Replay, SITE_ADMIN, engine_newer_than_running, engine_order,
+    engine_replay,
 };
 
 /// Supplies the source files of a pinned pack version.
@@ -1628,11 +1628,11 @@ impl SiteState {
         None
     }
 
-    fn ctx(&self, by: &ActorId) -> ActorContext {
-        ActorContext {
-            id: by.clone(),
-            roles: self.roles.roles_of(by),
-        }
+    /// The context of `by` acting at `now` (competency design §5.3): its
+    /// granted roles from the role book, usable when their courses are
+    /// current in the training records (see [`SiteRuntime::actor_context`]).
+    pub fn ctx(&self, by: &ActorId, now: Timestamp) -> ActorContext {
+        self.runtime.actor_context(by, self.roles.roles_of(by), now)
     }
 
     fn tick(&mut self, now: Timestamp) -> EventBody {
@@ -1693,7 +1693,6 @@ impl SiteState {
     ) -> EventBody {
         let forbidden = || error("Forbidden");
         let admin = self.roles.has(&by, SITE_ADMIN);
-        let area_authority = admin || self.roles.has(&by, AREA_AUTHORITY);
         let by_name = by.as_str().to_string();
         let unsigned = command
             .signable_action()
@@ -1753,7 +1752,10 @@ impl SiteState {
                 volume,
                 window,
             } => {
-                let outcome = if area_authority {
+                let ctx = self.ctx(&by, now);
+                let outcome = if let Err(e) = self.runtime.may_close_area(&ctx) {
+                    error(error_name(&e))
+                } else {
                     outcome(&self.runtime.close_area(
                         area.clone(),
                         label.clone(),
@@ -1761,8 +1763,6 @@ impl SiteState {
                         window,
                         now,
                     ))
-                } else {
-                    forbidden()
                 };
                 EventBody::AreaClosed {
                     by: by_name,
@@ -1777,10 +1777,10 @@ impl SiteState {
                 }
             }
             Command::ReopenArea { area } => {
-                let outcome = if area_authority {
-                    outcome(&self.runtime.reopen_area(&area, now))
-                } else {
-                    forbidden()
+                let ctx = self.ctx(&by, now);
+                let outcome = match self.runtime.may_reopen_area(&ctx) {
+                    Ok(()) => outcome(&self.runtime.reopen_area(&area, now)),
+                    Err(e) => error(error_name(&e)),
                 };
                 EventBody::AreaReopened {
                     by: by_name,
@@ -1838,7 +1838,7 @@ impl SiteState {
                         effects: None,
                     };
                 }
-                let ctx = self.ctx(&by);
+                let ctx = self.ctx(&by, now);
                 let gated = matches!(
                     transition,
                     Transition::Approve | Transition::Issue | Transition::Resume
@@ -1893,7 +1893,7 @@ impl SiteState {
                 let outcome = match unsigned {
                     Some(e) => error(e),
                     None => {
-                        let ctx = self.ctx(&by);
+                        let ctx = self.ctx(&by, now);
                         outcome(&self.runtime.confirm_control(&ctx, &permit, &control, now))
                     }
                 };
@@ -1917,7 +1917,7 @@ impl SiteState {
                 let outcome = match unsigned {
                     Some(e) => error(e),
                     None => {
-                        let ctx = self.ctx(&by);
+                        let ctx = self.ctx(&by, now);
                         match self.runtime.override_permit(
                             &ctx,
                             &permit,
@@ -1982,7 +1982,7 @@ impl SiteState {
                 let r = match unsigned {
                     Some(e) => Err(error(e)),
                     None => {
-                        let ctx = self.ctx(&by);
+                        let ctx = self.ctx(&by, now);
                         self.runtime
                             .record_gas_test(
                                 &ctx,
@@ -2020,7 +2020,7 @@ impl SiteState {
                 let r = match unsigned {
                     Some(e) => Err(error(e)),
                     None => {
-                        let ctx = self.ctx(&by);
+                        let ctx = self.ctx(&by, now);
                         self.runtime
                             .report_gas(&ctx, &space, gases.clone(), note.clone(), now)
                             .map_err(|e| error(error_name(&e)))
@@ -2055,7 +2055,7 @@ impl SiteState {
         command: Command,
         unsigned: Option<&'static str>,
     ) -> EventBody {
-        let ctx = self.ctx(by);
+        let ctx = self.ctx(by, now);
         let recorded = command.signature().map(SignatureDto::from);
         let by_name = by.as_str().to_string();
         let perform =

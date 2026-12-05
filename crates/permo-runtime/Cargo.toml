@@ -19,6 +19,8 @@ permo-mod-conflicts = { path = "../../modules/permo-mod-conflicts" }
 permo-mod-permits = { path = "../../modules/permo-mod-permits" }
 permo-mod-isolations = { path = "../../modules/permo-mod-isolations" }
 permo-mod-gas-tests = { path = "../../modules/permo-mod-gas-tests" }
+permo-mod-competency = { path = "../../modules/permo-mod-competency" }
+chrono = { workspace = true }
 thiserror = { workspace = true }
 semver = { workspace = true, optional = true }
 
@@ -27,5 +29,3 @@ semver = { workspace = true, optional = true }
 # `permo-events/test-engine-variant`, never by default or in release builds.
 test-engine-variant = ["dep:semver"]
 
-[dev-dependencies]
-chrono = { workspace = true }

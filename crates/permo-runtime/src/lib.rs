@@ -13,12 +13,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use chrono::NaiveDate;
 use permo_core::{
     ATMOSPHERE_ACTIVITY_PREFIX, ActivityId, ActorId, CertificateId, Control, ControlKindId,
-    Decision, GasId, GasReportId, GasTestId, ModuleId, Need, OUTSIDE_ROOMS, PermitId, PointId,
-    Reading, RoleId, SpaceId, SystemId, SystemNeed, TimeWindow, Timestamp, WorkTypeId,
+    CourseId, Decision, GasId, GasReportId, GasTestId, ModuleId, Need, OUTSIDE_ROOMS, PermitId,
+    PointId, Reading, RoleId, SpaceId, SystemId, SystemNeed, TimeWindow, Timestamp,
+    TrainingRecordId, WorkTypeId,
 };
 use permo_engine::{Activity, CheckRequest, Engine, EngineError, RecheckOutcome, Site, SiteError};
+use permo_mod_competency::{CompetencyBook, CompetencyError};
 use permo_mod_conflicts::ConflictsModule;
 use permo_mod_gas_tests::{Atmosphere, Evidence, GasBook, GasError, Outcome, leaves_overlapping};
 use permo_mod_isolations::{
@@ -32,8 +35,8 @@ use permo_mod_permits::{
 use permo_mod_zones::{SiteModel, ZonesModule, closure_activity};
 use permo_module::{Module, ModuleRegistry, RegistryError};
 use permo_pack::{
-    AREA_AUTHORITY, EvidenceKind, ISOLATION_AUTHORITY, PackSet, SITE_ADMIN, SignableAction,
-    TransitionName,
+    AREA_AUTHORITY, COMPETENCY_ASSESSOR, EvidenceKind, ISOLATION_AUTHORITY, PackSet, SITE_ADMIN,
+    SignableAction, TransitionName,
 };
 use permo_spatial::{Aabb, GeometryError, Shape};
 
@@ -87,6 +90,8 @@ pub enum RuntimeError {
     /// the limits a reading is judged by would be ambiguous.
     #[error("more than one pack defines gases")]
     GasPacksConflict,
+    #[error(transparent)]
+    Competency(#[from] CompetencyError),
 }
 
 /// The result of a permit transition: the permit's new state and the
@@ -98,21 +103,22 @@ pub struct TransitionOutcome {
     pub left: Vec<CertificateId>,
 }
 
-/// `Forbidden` unless `actor` holds one of `roles`.
-fn require_role(actor: &ActorContext, roles: &[&str]) -> Result<(), RuntimeError> {
-    if roles.iter().any(|r| actor.roles.contains(&RoleId::new(*r))) {
-        return Ok(());
-    }
-    Err(PermitError::Forbidden {
-        needed: roles.iter().map(|r| RoleId::new(*r)).collect(),
-    }
-    .into())
+fn role_set(roles: &[&str]) -> BTreeSet<RoleId> {
+    roles.iter().map(|r| RoleId::new(*r)).collect()
 }
 
-/// Role check of the isolation-authority commands (define, retire, plan,
-/// lock, verify, remove).
-fn require_isolation_authority(actor: &ActorContext) -> Result<(), RuntimeError> {
-    require_role(actor, &[ISOLATION_AUTHORITY, SITE_ADMIN])
+/// The shared role check of a risk-increasing action: the actor may use one
+/// of `roles` (`Forbidden`, or `TrainingNotCurrent` naming the courses).
+fn require_role(actor: &ActorContext, roles: &[&str]) -> Result<(), RuntimeError> {
+    actor.authorised(&role_set(roles))?;
+    Ok(())
+}
+
+/// The role check of an action that makes the site safer: the actor holds
+/// one of `roles`, training current or not (`Forbidden`).
+fn require_held(actor: &ActorContext, roles: &[&str]) -> Result<(), RuntimeError> {
+    actor.holding(&role_set(roles))?;
+    Ok(())
 }
 
 /// The isolation actions, each signed with a pack statement.
@@ -192,6 +198,8 @@ pub struct SiteRuntime {
     /// Gas tests, gas reports and each leaf space's atmosphere (gas tests
     /// design §5.2).
     pub gas: GasBook,
+    /// Signers' training records (competency design §5.2).
+    pub competency: CompetencyBook,
     /// Every re-check performed, in order, until drained.
     recheck_log: Vec<RecheckOutcome>,
 }
@@ -220,8 +228,134 @@ impl SiteRuntime {
             permits: PermitBook::new(),
             isolations: IsolationBook::new(),
             gas: GasBook::new(),
+            competency: CompetencyBook::new(),
             recheck_log: Vec::new(),
         })
+    }
+
+    /// The context of `id` acting at `now` with the `granted` roles
+    /// (competency design §5.3): a granted role is usable when every course
+    /// it requires in the active packs is current; the site admin is always
+    /// usable, and also acts in every pack role whose requirements are
+    /// non-empty and all current. `held` is every granted role; `lapsed`
+    /// names the missing courses of each held role that is not usable (and,
+    /// for the admin, of each pack role with requirements not all current).
+    pub fn actor_context(
+        &self,
+        id: &ActorId,
+        granted: BTreeSet<RoleId>,
+        now: Timestamp,
+    ) -> ActorContext {
+        let packs = self.site.packs();
+        let admin = granted.iter().any(|r| r.as_str() == SITE_ADMIN);
+        // Each granted role, then (for the admin) each pack role with
+        // requirements as an acting role.
+        let acting = packs
+            .role_ids()
+            .into_iter()
+            .filter(|r| admin && !granted.contains(r) && r.as_str() != SITE_ADMIN)
+            .filter(|r| !packs.role_requires(r).is_empty());
+        let mut roles = BTreeSet::new();
+        let mut lapsed = BTreeMap::new();
+        for role in granted.iter().cloned().chain(acting) {
+            let missing = if role.as_str() == SITE_ADMIN {
+                BTreeSet::new()
+            } else {
+                self.competency
+                    .missing(id, &packs.role_requires(&role), now)
+            };
+            if missing.is_empty() {
+                roles.insert(role);
+            } else {
+                lapsed.insert(role, missing);
+            }
+        }
+        ActorContext {
+            id: id.clone(),
+            roles,
+            held: granted,
+            lapsed,
+        }
+    }
+
+    /// The roles that may do pack role `role`'s job: `role`, and the site
+    /// admin while `role` requires no course (with requirements, the admin
+    /// acts in it only with its training, competency design §5.3).
+    fn pack_role_job(&self, role: &'static str) -> Vec<&'static str> {
+        if self
+            .site
+            .packs()
+            .role_requires(&RoleId::new(role))
+            .is_empty()
+        {
+            vec![role, SITE_ADMIN]
+        } else {
+            vec![role]
+        }
+    }
+
+    /// Role check of the isolation-authority commands (define, retire, plan,
+    /// lock, verify, remove).
+    fn require_isolation_authority(&self, actor: &ActorContext) -> Result<(), RuntimeError> {
+        require_role(actor, &self.pack_role_job(ISOLATION_AUTHORITY))
+    }
+
+    /// Records `actor` passing `course` (competency assessor or site admin,
+    /// never the trainee) as `TR-<n>` (see [`CompetencyBook::record`]).
+    /// Nothing is re-checked: training gates actions, not running work.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_training(
+        &mut self,
+        by: &ActorContext,
+        actor: &ActorId,
+        course: &CourseId,
+        passed_on: NaiveDate,
+        expires_on: Option<NaiveDate>,
+        certificate_sha256: String,
+        now: Timestamp,
+    ) -> Result<TrainingRecordId, RuntimeError> {
+        require_role(by, &[COMPETENCY_ASSESSOR, SITE_ADMIN])?;
+        Ok(self
+            .competency
+            .record(
+                self.site.packs(),
+                actor,
+                course,
+                passed_on,
+                expires_on,
+                certificate_sha256,
+                &by.id,
+                now,
+            )?
+            .id
+            .clone())
+    }
+
+    /// Withdraws a training record (competency assessor or site admin held,
+    /// training current or not; never its subject).
+    pub fn withdraw_training(
+        &mut self,
+        by: &ActorContext,
+        record: &TrainingRecordId,
+        reason_sha256: String,
+        now: Timestamp,
+    ) -> Result<(), RuntimeError> {
+        require_held(by, &[COMPETENCY_ASSESSOR, SITE_ADMIN])?;
+        self.competency
+            .withdraw(record, reason_sha256, &by.id, now)?;
+        Ok(())
+    }
+
+    /// Whether `actor` may reopen an area closure: an area authority, or
+    /// the site admin while that role requires no course.
+    pub fn may_reopen_area(&self, actor: &ActorContext) -> Result<(), RuntimeError> {
+        require_role(actor, &self.pack_role_job(AREA_AUTHORITY))
+    }
+
+    /// Whether `actor` may close an area: an area authority or the site
+    /// admin held, training current or not (closing makes the site safer).
+    pub fn may_close_area(&self, actor: &ActorContext) -> Result<(), RuntimeError> {
+        require_held(actor, &[AREA_AUTHORITY, SITE_ADMIN])
     }
 
     pub fn check(
@@ -448,9 +582,18 @@ impl SiteRuntime {
         let activity = permit_activity_id(id);
         let before = self.site.activity(&activity).cloned();
         let gate = self.isolation_gate(id);
-        let state =
-            self.permits
-                .transition(&mut self.site, &self.engine, actor, id, t, now, gate)?;
+        let competency = &self.competency;
+        let training = |a: &ActorId, c: &BTreeSet<CourseId>| competency.missing(a, c, now);
+        let state = self.permits.transition(
+            &mut self.site,
+            &self.engine,
+            actor,
+            id,
+            t,
+            now,
+            gate,
+            &training,
+        )?;
         // A permit reaching Closed, Cancelled or Rejected leaves its
         // certificates in the same command; Expired does not (design §5.2).
         let left = if matches!(
@@ -489,7 +632,9 @@ impl SiteRuntime {
         id: &PermitId,
         now: Timestamp,
     ) -> Vec<TransitionName> {
-        self.permits.allowed_transitions(&self.site, actor, id, now)
+        let training = |a: &ActorId, c: &BTreeSet<CourseId>| self.competency.missing(a, c, now);
+        self.permits
+            .allowed_transitions(&self.site, actor, id, now, &training)
     }
 
     /// Whether `actor` may override permit `id` at `now` as far as role,
@@ -505,7 +650,7 @@ impl SiteRuntime {
     /// against the engine now). Reason, category, duration and a Red
     /// verdict are checked on execution.
     pub fn can_override(&self, actor: &ActorContext, id: &PermitId, now: Timestamp) -> bool {
-        self.permits.can_override(actor, id, now) && self.override_blocker(id, now).is_none()
+        self.may_override(actor, id, now) && self.override_blocker(id, now).is_none()
     }
 
     /// Why an actor who may otherwise override permit `id` (role, state and
@@ -521,10 +666,17 @@ impl SiteRuntime {
         id: &PermitId,
         now: Timestamp,
     ) -> Option<String> {
-        if !self.permits.can_override(actor, id, now) {
+        if !self.may_override(actor, id, now) {
             return None;
         }
         self.override_blocker(id, now)
+    }
+
+    /// [`PermitBook::can_override`] with the holder gate read from the
+    /// training records at `now`.
+    fn may_override(&self, actor: &ActorContext, id: &PermitId, now: Timestamp) -> bool {
+        let training = |a: &ActorId, c: &BTreeSet<CourseId>| self.competency.missing(a, c, now);
+        self.permits.can_override(actor, id, now, &training)
     }
 
     /// The isolation, lockout and gas rules that refuse an override of
@@ -659,6 +811,8 @@ impl SiteRuntime {
             .gas_evidence(id, now)
             .map(|e| e.missing)
             .unwrap_or_default();
+        let competency = &self.competency;
+        let training = |a: &ActorId, c: &BTreeSet<CourseId>| competency.missing(a, c, now);
         let overridden = self.permits.override_permit(
             &mut self.site,
             &self.engine,
@@ -671,6 +825,7 @@ impl SiteRuntime {
             now,
             gate,
             &gas_missing,
+            &training,
         );
         let state = match overridden {
             Ok(state) => state,
@@ -731,7 +886,7 @@ impl SiteRuntime {
         actor: &ActorContext,
         system: System,
     ) -> Result<(), RuntimeError> {
-        require_isolation_authority(actor)?;
+        self.require_isolation_authority(actor)?;
         Ok(self.isolations.define_system(system, &self.model)?)
     }
 
@@ -741,7 +896,7 @@ impl SiteRuntime {
         actor: &ActorContext,
         id: &SystemId,
     ) -> Result<(), RuntimeError> {
-        require_isolation_authority(actor)?;
+        self.require_isolation_authority(actor)?;
         Ok(self.isolations.retire_system(id)?)
     }
 
@@ -752,7 +907,7 @@ impl SiteRuntime {
         id: CertificateId,
         systems: Vec<SystemId>,
     ) -> Result<(), RuntimeError> {
-        require_isolation_authority(actor)?;
+        self.require_isolation_authority(actor)?;
         Ok(self.isolations.plan(id, systems)?)
     }
 
@@ -767,7 +922,7 @@ impl SiteRuntime {
         point: &PointId,
         now: Timestamp,
     ) -> Result<Vec<RecheckOutcome>, RuntimeError> {
-        require_isolation_authority(actor)?;
+        self.require_isolation_authority(actor)?;
         self.isolations
             .lock_point(certificate, system, point, &actor.id, now)?;
         Ok(self.sync_held(now))
@@ -781,7 +936,7 @@ impl SiteRuntime {
         certificate: &CertificateId,
         now: Timestamp,
     ) -> Result<(), RuntimeError> {
-        require_isolation_authority(actor)?;
+        self.require_isolation_authority(actor)?;
         Ok(self.isolations.verify(certificate, &actor.id, now)?)
     }
 
@@ -870,7 +1025,7 @@ impl SiteRuntime {
     ) -> Result<(), RuntimeError> {
         let p = self.permits.get(permit).ok_or(PermitError::UnknownPermit)?;
         if p.holder != actor.id {
-            require_role(actor, &[AREA_AUTHORITY])?;
+            require_held(actor, &[AREA_AUTHORITY])?;
         }
         let cert = self
             .isolations
@@ -915,7 +1070,7 @@ impl SiteRuntime {
         certificate: &CertificateId,
         now: Timestamp,
     ) -> Result<Vec<RecheckOutcome>, RuntimeError> {
-        require_isolation_authority(actor)?;
+        self.require_isolation_authority(actor)?;
         self.isolations.remove(certificate)?;
         Ok(self.sync_held(now))
     }
@@ -932,7 +1087,7 @@ impl SiteRuntime {
         reason: String,
         now: Timestamp,
     ) -> Result<Vec<PermitId>, RuntimeError> {
-        if actor.roles.is_empty() {
+        if actor.held.is_empty() {
             return Err(RuntimeError::NoSiteRole);
         }
         let joined = self
@@ -962,7 +1117,10 @@ impl SiteRuntime {
     /// Records a signed gas test of a leaf space (gas tester or site
     /// admin) as `GT-<n>`, judged against the active gas pack. A fail makes
     /// the space Unsafe, which re-checks every gated activity; a pass clears
-    /// it and becomes evidence. Unchanged on error.
+    /// it and becomes evidence. Unchanged on error. A Fail or Incomplete
+    /// makes the site safer and needs only the role held; a Pass needs it
+    /// usable (`TrainingNotCurrent`, competency design §5.3), and the site
+    /// admin only while the gas tester role requires no course.
     pub fn record_gas_test(
         &mut self,
         actor: &ActorContext,
@@ -971,21 +1129,22 @@ impl SiteRuntime {
         instrument: String,
         now: Timestamp,
     ) -> Result<GasTestId, RuntimeError> {
-        require_role(actor, &[GAS_TESTER, SITE_ADMIN])?;
+        require_held(actor, &[GAS_TESTER, SITE_ADMIN])?;
         let before = self.gas.clone();
-        let id = self
-            .gas
-            .record_test(
-                &self.model,
-                self.site.packs(),
-                space,
-                readings,
-                instrument,
-                &actor.id,
-                now,
-            )?
-            .id
-            .clone();
+        let test = self.gas.record_test(
+            &self.model,
+            self.site.packs(),
+            space,
+            readings,
+            instrument,
+            &actor.id,
+            now,
+        )?;
+        let (id, pass) = (test.id.clone(), test.outcome == Outcome::Pass);
+        if pass && let Err(e) = require_role(actor, &self.pack_role_job(GAS_TESTER)) {
+            self.gas = before;
+            return Err(e);
+        }
         if let Err(e) = self.sync_gas(now) {
             self.gas = before;
             return Err(e);
@@ -1006,7 +1165,7 @@ impl SiteRuntime {
         note: String,
         now: Timestamp,
     ) -> Result<GasReportId, RuntimeError> {
-        if actor.roles.is_empty() {
+        if actor.held.is_empty() {
             return Err(RuntimeError::NoSiteRole);
         }
         let before = self.gas.clone();
@@ -1427,10 +1586,7 @@ mod tests {
     }
 
     fn actor(id: &str, role: &str) -> ActorContext {
-        ActorContext {
-            id: ActorId::new(id),
-            roles: BTreeSet::from([RoleId::new(role)]),
-        }
+        ActorContext::new(ActorId::new(id), BTreeSet::from([RoleId::new(role)]))
     }
 
     fn near_plant_room() -> Shape {

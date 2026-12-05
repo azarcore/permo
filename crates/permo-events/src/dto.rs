@@ -8,6 +8,7 @@ use permo_core::{
     SystemId, TimeError, TimeWindow, Timestamp, Verdict,
 };
 use permo_engine::RecheckOutcome;
+use permo_mod_competency::CompetencyError;
 use permo_mod_gas_tests::GasError;
 use permo_mod_isolations::{IsolationError, IsolationPoint, System};
 use permo_mod_permits::{PermitError, PermitState, Transition};
@@ -320,6 +321,8 @@ pub fn error_name(e: &RuntimeError) -> &'static str {
             PermitError::UnknownPermit => "UnknownPermit",
             PermitError::UnknownPermitType => "UnknownPermitType",
             PermitError::Forbidden { .. } => "Forbidden",
+            PermitError::TrainingNotCurrent { .. } => "TrainingNotCurrent",
+            PermitError::HolderTrainingNotCurrent { .. } => "HolderTrainingNotCurrent",
             PermitError::InvalidTransition { .. } => "InvalidTransition",
             PermitError::Blocked(_) => "Blocked",
             PermitError::ControlsNotConfirmed(_) => "ControlsNotConfirmed",
@@ -352,6 +355,13 @@ pub fn error_name(e: &RuntimeError) -> &'static str {
             GasError::UnknownGas(_) => "UnknownGas",
             GasError::NoGases => "NoGases",
             GasError::NoGasNamed => "NoGasNamed",
+        },
+        RuntimeError::Competency(c) => match c {
+            CompetencyError::UnknownCourse => "UnknownCourse",
+            CompetencyError::BadTrainingDates => "BadTrainingDates",
+            CompetencyError::SelfRecording => "SelfRecording",
+            CompetencyError::UnknownTrainingRecord => "UnknownTrainingRecord",
+            CompetencyError::AlreadyWithdrawn => "AlreadyWithdrawn",
         },
         RuntimeError::Isolation(i) => match i {
             IsolationError::InvalidId(_) => "InvalidId",

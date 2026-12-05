@@ -1,0 +1,197 @@
+# Competency §5.3: actions that make the site safer never need training.
+# With every signer's training lapsed, the issuer still suspends running
+# work, the gas tester still records a failing test and reports gas, and
+# the isolation authority still reports a lost isolation. Resuming does
+# need training.
+[scenario]
+name = "a lapse never stops stopping work"
+site = "sites/demo-building.toml"
+packs = ["packs/facility-maintenance-courses"]
+vocabulary = "../packs/_vocabulary/hazards.toml"
+start = "2026-11-23T07:00:00Z"
+
+[[actor]]
+id = "alice"
+roles = ["requester"]
+
+[[actor]]
+id = "bob"
+roles = ["area-authority"]
+
+[[actor]]
+id = "ivan"
+roles = ["issuer"]
+
+[[actor]]
+id = "iris"
+roles = ["issuer"]
+
+[[actor]]
+id = "gus"
+roles = ["gas-tester"]
+
+[[actor]]
+id = "ian"
+roles = ["isolation-authority"]
+
+[[actor]]
+id = "lars"
+roles = ["isolation-authority"]
+
+[[actor]]
+id = "cara"
+roles = ["competency-assessor"]
+
+[[step]]
+action = "record_training"
+actor = "cara"
+trainee = "ivan"
+course = "permit-issuer"
+passed_on = "2026-01-15"
+certificate = "PI-0042"
+
+[[step]]
+action = "record_training"
+actor = "cara"
+trainee = "ian"
+course = "isolation-authorisation"
+passed_on = "2026-01-15"
+certificate = "IA-0007"
+
+[[step]]
+action = "record_training"
+actor = "cara"
+trainee = "iris"
+course = "permit-issuer"
+passed_on = "2023-01-15"
+expires_on = "2024-06-30"
+certificate = "PI-0011"
+
+[[step]]
+action = "record_training"
+actor = "cara"
+trainee = "gus"
+course = "gas-testing"
+passed_on = "2022-01-10"
+expires_on = "2025-01-09"
+certificate = "GT-2022-004"
+
+[[step]]
+action = "record_training"
+actor = "cara"
+trainee = "lars"
+course = "isolation-authorisation"
+passed_on = "2022-01-10"
+expires_on = "2025-01-09"
+certificate = "IA-0001"
+
+[[step]]
+action = "create_permit"
+permit = "GM"
+permit_type = "facility-maintenance/general-maintenance"
+holder = "alice"
+space = "L2-office"
+from = "2026-11-23T08:00:00Z"
+to = "2026-11-23T16:00:00Z"
+
+[[step]]
+action = "transition"
+permit = "GM"
+transition = "request"
+actor = "alice"
+
+[[step]]
+action = "transition"
+permit = "GM"
+transition = "approve"
+actor = "bob"
+
+[[step]]
+at = "2026-11-23T08:00:00Z"
+action = "transition"
+permit = "GM"
+transition = "issue"
+actor = "ivan"
+expect = "active"
+
+# The lapsed issuer suspends, but cannot resume.
+[[step]]
+action = "transition"
+permit = "GM"
+transition = "suspend"
+actor = "iris"
+reason = "Smoke seen"
+expect = "suspended"
+
+[[step]]
+action = "transition"
+permit = "GM"
+transition = "resume"
+actor = "iris"
+expect = "error:TrainingNotCurrent"
+
+# The lapsed gas tester records a fail and an incomplete test, and reports
+# gas, but cannot pass a test.
+[[step]]
+action = "record_gas_test"
+actor = "gus"
+space = "L2-plant-room"
+readings = { o2 = "20.9", lel = "14", h2s = "0", co = "0" }
+instrument = "PID-7"
+
+[[step]]
+action = "record_gas_test"
+actor = "gus"
+space = "L2-plant-room"
+readings = { o2 = "20.9" }
+instrument = "PID-7"
+
+[[step]]
+action = "record_gas_test"
+actor = "gus"
+space = "L2-office"
+readings = { o2 = "20.9", lel = "0", h2s = "0", co = "0" }
+instrument = "PID-7"
+expect = "error:TrainingNotCurrent"
+
+[[step]]
+action = "report_gas"
+actor = "gus"
+space = "L1"
+gases = ["h2s"]
+note = "Rotten egg smell"
+
+# The lapsed isolation authority reports a lost isolation, but cannot
+# plan one.
+[[step]]
+action = "define_system"
+actor = "ian"
+system = "lv-board"
+serves = ["L2-office", "L2-plant-room"]
+points = [{ id = "b1", space = "L2-plant-room" }]
+
+[[step]]
+action = "plan_isolation"
+actor = "ian"
+certificate = "ISO-1"
+systems = ["lv-board"]
+
+[[step]]
+action = "lock_point"
+actor = "ian"
+certificate = "ISO-1"
+system = "lv-board"
+point = "b1"
+
+[[step]]
+action = "plan_isolation"
+actor = "lars"
+certificate = "ISO-2"
+systems = ["lv-board"]
+expect = "error:TrainingNotCurrent"
+
+[[step]]
+action = "report_isolation_lost"
+actor = "lars"
+certificate = "ISO-1"
+reason = "Tag found on the floor"

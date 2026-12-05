@@ -1,0 +1,83 @@
+# Competency §5.3: a role whose pack requires a course can be used only
+# while that course is current. An issuer with no training is refused,
+# naming the course; once a competency assessor records it, the issuer
+# signs. (Uses the course fixture pack: the live pack carries no
+# requirements until training is recorded in the log.)
+[scenario]
+name = "training required to sign"
+site = "sites/demo-building.toml"
+packs = ["packs/facility-maintenance-courses"]
+vocabulary = "../packs/_vocabulary/hazards.toml"
+start = "2026-11-23T07:00:00Z"
+
+[[actor]]
+id = "alice"
+roles = ["requester"]
+
+[[actor]]
+id = "bob"
+roles = ["area-authority"]
+
+[[actor]]
+id = "ivan"
+roles = ["issuer"]
+
+[[actor]]
+id = "cara"
+roles = ["competency-assessor"]
+
+[[step]]
+action = "create_permit"
+permit = "GM"
+permit_type = "facility-maintenance/general-maintenance"
+holder = "alice"
+space = "L2-office"
+from = "2026-11-23T08:00:00Z"
+to = "2026-11-23T16:00:00Z"
+
+[[step]]
+action = "transition"
+permit = "GM"
+transition = "request"
+actor = "alice"
+expect = "requested"
+
+[[step]]
+action = "transition"
+permit = "GM"
+transition = "approve"
+actor = "bob"
+expect = "approved"
+
+[[step]]
+at = "2026-11-23T08:00:00Z"
+action = "transition"
+permit = "GM"
+transition = "issue"
+actor = "ivan"
+expect = "error:TrainingNotCurrent"
+
+# Nobody records their own training, and only an assessor or admin records.
+[[step]]
+action = "record_training"
+actor = "ivan"
+trainee = "ivan"
+course = "permit-issuer"
+passed_on = "2026-01-15"
+certificate = "PI-0042"
+expect = "error:Forbidden"
+
+[[step]]
+action = "record_training"
+actor = "cara"
+trainee = "ivan"
+course = "permit-issuer"
+passed_on = "2026-01-15"
+certificate = "PI-0042"
+
+[[step]]
+action = "transition"
+permit = "GM"
+transition = "issue"
+actor = "ivan"
+expect = "active"

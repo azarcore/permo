@@ -1,0 +1,140 @@
+# Competency §5.3: the holder of hot work must have hot-work training
+# current. Requesting for an untrained holder is refused, and an untrained
+# person cannot accept a handover. A holder whose training lapses while
+# the work runs is not stopped mid-shift, but the work cannot be resumed
+# to them.
+[scenario]
+name = "holder training"
+site = "sites/demo-building.toml"
+packs = ["packs/facility-maintenance-courses"]
+vocabulary = "../packs/_vocabulary/hazards.toml"
+start = "2026-11-23T07:00:00Z"
+
+[[actor]]
+id = "alice"
+roles = ["requester"]
+
+[[actor]]
+id = "carol"
+roles = ["requester"]
+
+[[actor]]
+id = "bob"
+roles = ["area-authority"]
+
+[[actor]]
+id = "ivan"
+roles = ["issuer"]
+
+[[actor]]
+id = "cara"
+roles = ["competency-assessor"]
+
+[[step]]
+action = "record_training"
+actor = "cara"
+trainee = "ivan"
+course = "permit-issuer"
+passed_on = "2026-01-15"
+certificate = "PI-0042"
+
+# alice's hot-work training lasts through 2026-11-23.
+[[step]]
+action = "record_training"
+actor = "cara"
+trainee = "alice"
+course = "hot-work"
+passed_on = "2024-01-10"
+expires_on = "2026-11-23"
+certificate = "HW-118"
+
+[[step]]
+action = "create_permit"
+permit = "CAROL"
+permit_type = "facility-maintenance/hot-work"
+holder = "carol"
+shape = { type = "box", min = { x = 20, y = 0, z = 4 }, max = { x = 21, y = 10, z = 8 } }
+from = "2026-11-23T20:00:00Z"
+to = "2026-11-24T07:00:00Z"
+
+[[step]]
+action = "transition"
+permit = "CAROL"
+transition = "request"
+actor = "carol"
+expect = "error:HolderTrainingNotCurrent"
+
+[[step]]
+action = "create_permit"
+permit = "HOT"
+permit_type = "facility-maintenance/hot-work"
+holder = "alice"
+shape = { type = "box", min = { x = 20, y = 0, z = 4 }, max = { x = 21, y = 10, z = 8 } }
+from = "2026-11-23T20:00:00Z"
+to = "2026-11-24T07:00:00Z"
+
+[[step]]
+action = "transition"
+permit = "HOT"
+transition = "request"
+actor = "alice"
+expect = "requested"
+
+[[step]]
+action = "transition"
+permit = "HOT"
+transition = "approve"
+actor = "bob"
+expect = "approved"
+
+[[step]]
+at = "2026-11-23T20:00:00Z"
+action = "transition"
+permit = "HOT"
+transition = "issue"
+actor = "ivan"
+expect = "active"
+
+[[step]]
+action = "transition"
+permit = "HOT"
+transition = "handover"
+actor = "alice"
+handover_to = "carol"
+expect = "active"
+
+[[step]]
+action = "transition"
+permit = "HOT"
+transition = "accept_handover"
+actor = "carol"
+expect = "error:HolderTrainingNotCurrent"
+
+[[step]]
+action = "transition"
+permit = "HOT"
+transition = "withdraw_handover"
+actor = "alice"
+expect = "active"
+
+# Past midnight alice's training has lapsed: the work keeps running.
+[[step]]
+at = "2026-11-24T00:30:00Z"
+action = "expect_state"
+permit = "HOT"
+state = "active"
+
+[[step]]
+action = "transition"
+permit = "HOT"
+transition = "suspend"
+actor = "ivan"
+reason = "Break"
+expect = "suspended"
+
+[[step]]
+action = "transition"
+permit = "HOT"
+transition = "resume"
+actor = "ivan"
+expect = "error:HolderTrainingNotCurrent"

@@ -21,8 +21,8 @@ use permo_pack::PackSet;
 use semver::{Comparator, Op, Prerelease, VersionReq};
 
 pub use book::{
-    PermitBook, atmosphere_spaces, check_request, evidence_linked, locked_out_systems,
-    transition_allowed, unconfirmed_evidence,
+    MissingTraining, PermitBook, atmosphere_spaces, check_request, evidence_linked,
+    locked_out_systems, transition_allowed, unconfirmed_evidence,
 };
 pub use model::{
     ActorContext, AttachedControl, Override, OverrideOrigin, PendingHandover, Permit, PermitError,

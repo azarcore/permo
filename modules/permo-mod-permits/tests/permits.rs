@@ -9,8 +9,8 @@ use std::path::Path;
 
 use chrono::{TimeZone, Utc};
 use permo_core::{
-    ActivityId, ActorId, ControlKindId, ModuleId, Need, PermitId, RoleId, SiteId, SpaceId,
-    SystemId, SystemNeed, TimeWindow, Timestamp, Verdict, WorkTypeId,
+    ActivityId, ActorId, ControlKindId, CourseId, ModuleId, Need, PermitId, RoleId, SiteId,
+    SpaceId, SystemId, SystemNeed, TimeWindow, Timestamp, Verdict, WorkTypeId,
 };
 use permo_engine::{CheckRequest, Engine, Site};
 use permo_mod_conflicts::ConflictsModule;
@@ -78,10 +78,7 @@ fn win(h0: u32, h1: u32) -> TimeWindow {
 }
 
 fn actor(id: &str, role: &str) -> ActorContext {
-    ActorContext {
-        id: ActorId::new(id),
-        roles: BTreeSet::from([RoleId::new(role)]),
-    }
+    ActorContext::new(ActorId::new(id), BTreeSet::from([RoleId::new(role)]))
 }
 
 fn alice() -> ActorContext {
@@ -98,6 +95,11 @@ fn ivan() -> ActorContext {
 }
 fn fran() -> ActorContext {
     actor("fran", "fire-watch")
+}
+
+/// Training: nobody lacks a course (the live pack requires none).
+fn trained(_: &ActorId, _: &BTreeSet<CourseId>) -> BTreeSet<CourseId> {
+    BTreeSet::new()
 }
 
 fn pid(s: &str) -> PermitId {
@@ -162,7 +164,16 @@ fn go(
     now: Timestamp,
 ) -> Result<PermitState, PermitError> {
     w.book
-        .transition(&mut w.site, &w.engine, who, &pid(id), t, now, Ok(()))
+        .transition(
+            &mut w.site,
+            &w.engine,
+            who,
+            &pid(id),
+            t,
+            now,
+            Ok(()),
+            &trained,
+        )
         .map(|s| {
             assert_eq!(w.book.get(&pid(id)).unwrap().state, s);
             s
@@ -1154,6 +1165,7 @@ fn override_hot(
         now,
         Ok(()),
         &[],
+        &trained,
     )
 }
 
@@ -1201,6 +1213,7 @@ fn override_limits_enforced() {
             at(9, 0),
             Ok(()),
             &[],
+            &trained,
         )
         .unwrap_err();
     assert!(invalid(&err), "{err:?}");
@@ -1281,6 +1294,7 @@ fn override_of(w: &mut World, id: &str, minutes: u32, now: Timestamp) -> PermitS
             now,
             Ok(()),
             &[],
+            &trained,
         )
         .unwrap()
 }
@@ -1406,6 +1420,7 @@ fn green_permit_cannot_be_overridden() {
                 at(9, 0),
                 Ok(()),
                 &[],
+                &trained,
             )
             .unwrap_err();
         assert_eq!(
@@ -1519,6 +1534,7 @@ fn override_refused_outside_its_states_and_window() {
             now,
             Ok(()),
             &[],
+            &trained,
         )
     };
 
@@ -1603,6 +1619,7 @@ fn override_from_requested_inserts_activity() {
             at(9, 0),
             Ok(()),
             &[],
+            &trained,
         )
         .unwrap();
     assert!(matches!(s, PermitState::ActiveOverridden { .. }), "{s:?}");
@@ -1696,10 +1713,7 @@ fn override_from_requested_suspend_resume_requires_approval() {
     let packs = w.site.packs().clone();
     for k in kinds {
         let role = packs.control(&k).unwrap().confirm_role.clone();
-        let who = ActorContext {
-            id: ActorId::new("fran"),
-            roles: BTreeSet::from([role]),
-        };
+        let who = ActorContext::new(ActorId::new("fran"), BTreeSet::from([role]));
         w.book
             .confirm_control(&who, &pid("gas"), &k, &packs, at(9, 28))
             .unwrap();
@@ -1881,18 +1895,9 @@ fn callers() -> Vec<ActorContext> {
         fran(),
         oscar(),
         actor("gus", "gas-tester"),
-        ActorContext {
-            id: ActorId::new("nobody"),
-            roles: BTreeSet::new(),
-        },
-        ActorContext {
-            id: ActorId::new("alice"),
-            roles: all.clone(),
-        },
-        ActorContext {
-            id: ActorId::new("carol"),
-            roles: all,
-        },
+        ActorContext::new(ActorId::new("nobody"), BTreeSet::new()),
+        ActorContext::new(ActorId::new("alice"), all.clone()),
+        ActorContext::new(ActorId::new("carol"), all),
     ]
 }
 
@@ -1903,12 +1908,23 @@ fn allowed_transitions_match_transition_checks() {
         // Before and after the window end (08:00–12:00).
         for now in [at(9, 0), at(12, 0), at(13, 0)] {
             for who in callers() {
-                let allowed = w.book.allowed_transitions(&w.site, &who, &pid(id), now);
+                let allowed = w
+                    .book
+                    .allowed_transitions(&w.site, &who, &pid(id), now, &trained);
                 for t in every_transition() {
                     let tn = t.name();
                     let mut site = w.site.clone();
                     let mut book = w.book.clone();
-                    let res = book.transition(&mut site, &w.engine, &who, &pid(id), t, now, Ok(()));
+                    let res = book.transition(
+                        &mut site,
+                        &w.engine,
+                        &who,
+                        &pid(id),
+                        t,
+                        now,
+                        Ok(()),
+                        &trained,
+                    );
                     let refused = matches!(
                         res,
                         Err(PermitError::Forbidden { .. } | PermitError::InvalidTransition { .. })
@@ -1940,7 +1956,7 @@ fn allowed_transitions_of_unknown_permit_is_empty() {
     let all = callers().pop().unwrap();
     assert!(
         w.book
-            .allowed_transitions(&w.site, &all, &pid("nope"), at(9, 0))
+            .allowed_transitions(&w.site, &all, &pid("nope"), at(9, 0), &trained)
             .is_empty()
     );
 }
@@ -1951,7 +1967,7 @@ fn allowed_handover_only_for_holder() {
     active_permit(&mut w, "p1");
     let allowed = |w: &World, who: &ActorContext| {
         w.book
-            .allowed_transitions(&w.site, who, &pid("p1"), at(9, 0))
+            .allowed_transitions(&w.site, who, &pid("p1"), at(9, 0), &trained)
     };
     // The holder may offer; another requester may not, nor accept or
     // withdraw while nothing is pending.

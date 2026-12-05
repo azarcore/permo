@@ -18,6 +18,7 @@ test-engine-variant = ["permo-runtime/test-engine-variant"]
 test-guard-fault = []
 
 [dependencies]
+permo-mod-competency = { path = "../../modules/permo-mod-competency" }
 permo-core = { path = "../permo-core" }
 permo-spatial = { path = "../permo-spatial" }
 permo-pack = { path = "../permo-pack" }

@@ -1355,13 +1355,10 @@ async fn site_info(
     }))
 }
 
-/// The caller as the permit book sees it: its actor and its roles at the
-/// site.
-fn caller_context(snapshot: &SiteSnapshot, principal: &Principal) -> ActorContext {
-    ActorContext {
-        id: principal.actor.clone(),
-        roles: snapshot.state.roles.roles_of(&principal.actor),
-    }
+/// The caller as the permit book sees it at `now`: its actor and its
+/// roles at the site, usable or only held (as commands see it).
+fn caller_context(snapshot: &SiteSnapshot, principal: &Principal, now: Timestamp) -> ActorContext {
+    snapshot.state.ctx(&principal.actor, now)
 }
 
 /// The view of `p` with what `caller` may do with it at `now`.
@@ -1431,8 +1428,8 @@ async fn list_permits(
     Path(site): Path<SiteId>,
 ) -> Result<Json<Vec<PermitView>>, ApiError> {
     let snapshot = readable_at(&state, &site, &principal, min_seq).await?;
-    let caller = caller_context(&snapshot, &principal);
     let now = state.clock.now();
+    let caller = caller_context(&snapshot, &principal, now);
     Ok(Json(
         snapshot
             .state
@@ -1451,19 +1448,15 @@ async fn permit_info(
     Path((site, permit)): Path<(SiteId, PermitId)>,
 ) -> Result<Json<PermitView>, ApiError> {
     let snapshot = readable_at(&state, &site, &principal, min_seq).await?;
-    let caller = caller_context(&snapshot, &principal);
+    let now = state.clock.now();
+    let caller = caller_context(&snapshot, &principal, now);
     let found = snapshot
         .state
         .runtime
         .permits
         .get(&permit)
         .ok_or(ApiError::NotFound)?;
-    Ok(Json(permit_view(
-        &snapshot,
-        &caller,
-        found,
-        state.clock.now(),
-    )))
+    Ok(Json(permit_view(&snapshot, &caller, found, now)))
 }
 
 /// `GET /statements`: the statement a signature of each action names, from

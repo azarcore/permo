@@ -28,8 +28,8 @@ fn all_shipped_scenarios_pass() {
     files.sort();
     assert_eq!(
         files.len(),
-        20,
-        "expected twenty passing scenarios: {files:?}"
+        24,
+        "expected twenty-four passing scenarios: {files:?}"
     );
     for f in files {
         let report = run_scenario(&f).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
@@ -119,6 +119,26 @@ const GAS_SCENARIOS: [&str; 6] = [
     "override-needs-gas-test.toml",
 ];
 
+/// The competency scenarios. They run in memory only until training is
+/// recorded in the event log (competency Task 5 removes this filter).
+const TRAINING_SCENARIOS: [&str; 4] = [
+    "holder-training.toml",
+    "lapse-never-stops-stopping-work.toml",
+    "lapsed-signer-refused.toml",
+    "training-required.toml",
+];
+
+#[test]
+fn training_scenarios_are_shipped() {
+    let names: Vec<String> = passing_scenarios()
+        .iter()
+        .filter_map(|p| p.file_name()?.to_str().map(str::to_string))
+        .collect();
+    for t in TRAINING_SCENARIOS {
+        assert!(names.iter().any(|n| n == t), "{t} missing: {names:?}");
+    }
+}
+
 #[test]
 fn gas_scenarios_are_shipped() {
     let names: Vec<String> = passing_scenarios()
@@ -134,7 +154,14 @@ fn gas_scenarios_are_shipped() {
 async fn sr_aud_005_all_scenarios_record_and_replay(pool: sqlx::PgPool) {
     let store = permo_store::Store::from_pool(pool);
     store.migrate().await.unwrap();
-    let files = passing_scenarios();
+    let files: Vec<PathBuf> = passing_scenarios()
+        .into_iter()
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_none_or(|n| !TRAINING_SCENARIOS.contains(&n))
+        })
+        .collect();
     assert_eq!(files.len(), 20, "{files:?}");
     for f in files {
         let report = permo_cli::scenario::run_scenario_recorded(&f, &store)

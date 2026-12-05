@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::TimeDelta;
 use permo_core::{
-    ActorId, Control, ControlKindId, Decision, ModuleId, Need, PermitId, ReasonCode, RoleId,
-    SpaceId, SystemId, SystemNeed, TimeWindow, Timestamp, Verdict,
+    ActorId, Control, ControlKindId, CourseId, Decision, ModuleId, Need, PermitId, ReasonCode,
+    RoleId, SpaceId, SystemId, SystemNeed, TimeWindow, Timestamp, Verdict,
 };
 use permo_engine::{Activity, CheckRequest, Engine, RecheckOutcome, Site};
 use permo_mod_isolations::IsolationGateError;
@@ -25,6 +25,39 @@ const OVERRIDE_AUTHORITY: &str = "override-authority";
 
 /// Longest override reason, in characters.
 const MAX_REASON_CHARS: usize = 500;
+
+/// The courses among the given ones that a person does not have current at
+/// the time of the check (computed by the caller from the training
+/// records).
+pub type MissingTraining<'a> = &'a dyn Fn(&ActorId, &BTreeSet<CourseId>) -> BTreeSet<CourseId>;
+
+/// The holder gate (competency design §5.3): `HolderTrainingNotCurrent`
+/// unless `holder` has every course of the permit's `holder_requires`.
+fn holder_gate(
+    permit: &Permit,
+    holder: &ActorId,
+    training: MissingTraining<'_>,
+) -> Result<(), PermitError> {
+    if permit.holder_requires.is_empty() {
+        return Ok(());
+    }
+    let courses = training(holder, &permit.holder_requires);
+    if courses.is_empty() {
+        Ok(())
+    } else {
+        Err(PermitError::HolderTrainingNotCurrent { courses })
+    }
+}
+
+/// Transitions that make the site safer: their role check reads the roles
+/// held, training current or not (competency design §5.3).
+fn reduces_risk(name: TransitionName) -> bool {
+    use TransitionName as T;
+    matches!(
+        name,
+        T::Suspend | T::Cancel | T::Reject | T::Complete | T::Close
+    )
+}
 
 /// All permits of one site, keyed by id.
 #[derive(Clone, Debug, Default)]
@@ -71,9 +104,13 @@ pub fn transition_allowed(state: &PermitState, approved: bool, t: TransitionName
 }
 
 /// The checks made before transition `name` of `permit` by `actor` is
-/// executed, in order: role (`Forbidden`), transition validity incl. an
+/// executed, in order: role (`Forbidden`, or `TrainingNotCurrent` for a
+/// role held with training missing; transitions that make the site safer
+/// read the roles held), transition validity incl. an
 /// ended window for `Issue`/`Resume` and the pending-handover rules
-/// (`InvalidTransition`), handover party (`Forbidden`). The engine is not
+/// (`InvalidTransition`), handover party (`Forbidden`), and the holder gate
+/// of `Request`, `Issue`, `Resume` and `AcceptHandover` (on the new holder;
+/// `HolderTrainingNotCurrent`). The engine is not
 /// consulted. For `Handover`, `to` is the actor offered; `None` asks
 /// whether an offer to some actor other than the holder would pass.
 /// Returns the role the actor signs with.
@@ -84,14 +121,17 @@ fn admissible(
     name: TransitionName,
     to: Option<&ActorId>,
     now: Timestamp,
+    training: MissingTraining<'_>,
 ) -> Result<RoleId, PermitError> {
     use TransitionName as T;
     let (_, pt) = packs
         .permit_type(&permit.permit_type)
         .ok_or(PermitError::UnknownPermitType)?;
     let needed = pt.approvals.get(&name).cloned().unwrap_or_default();
-    let Some(role) = needed.iter().find(|r| actor.roles.contains(*r)).cloned() else {
-        return Err(PermitError::Forbidden { needed });
+    let role = if reduces_risk(name) {
+        actor.holding(&needed)?
+    } else {
+        actor.authorised(&needed)?
     };
     let ended = matches!(name, T::Issue | T::Resume) && permit.window.has_ended_at(now);
     // An offer needs none pending (and is never to the holder); accept and
@@ -123,24 +163,27 @@ fn admissible(
             needed: BTreeSet::new(),
         });
     }
+    match name {
+        T::Request | T::Issue | T::Resume => holder_gate(permit, &permit.holder, training)?,
+        T::AcceptHandover => holder_gate(permit, &actor.id, training)?,
+        _ => {}
+    }
     Ok(role)
 }
 
 /// The checks of an override of `permit` by `actor` that depend on neither
 /// the request nor the engine, in order: role `override-authority`
-/// (`Forbidden`), state and window (`InvalidOverride`). Returns the gate the
+/// (`Forbidden` or `TrainingNotCurrent`), state and window
+/// (`InvalidOverride`), the holder gate (`HolderTrainingNotCurrent`: an
+/// override never covers an untrained holder). Returns the gate the
 /// override would return the permit to.
 fn override_admissible(
     permit: &Permit,
     actor: &ActorContext,
     now: Timestamp,
+    training: MissingTraining<'_>,
 ) -> Result<OverrideOrigin, PermitError> {
-    let role = RoleId::new(OVERRIDE_AUTHORITY);
-    if !actor.roles.contains(&role) {
-        return Err(PermitError::Forbidden {
-            needed: BTreeSet::from([role]),
-        });
-    }
+    actor.authorised(&BTreeSet::from([RoleId::new(OVERRIDE_AUTHORITY)]))?;
     let from = match permit.state {
         PermitState::Requested => OverrideOrigin::Requested,
         PermitState::Approved { .. } => OverrideOrigin::Approved,
@@ -157,6 +200,7 @@ fn override_admissible(
             "the permit's window has ended".into(),
         ));
     }
+    holder_gate(permit, &permit.holder, training)?;
     Ok(from)
 }
 
@@ -170,11 +214,7 @@ fn confirmable<'a>(
     let def = packs.control(kind).ok_or(PermitError::Forbidden {
         needed: BTreeSet::new(),
     })?;
-    if !actor.roles.contains(&def.confirm_role) {
-        return Err(PermitError::Forbidden {
-            needed: BTreeSet::from([def.confirm_role.clone()]),
-        });
-    }
+    actor.authorised(&BTreeSet::from([def.confirm_role.clone()]))?;
     Ok(def)
 }
 
@@ -347,31 +387,38 @@ impl PermitBook {
     /// window, pending handover, handover party). The engine's verdict is
     /// not evaluated: it is decided on execution. `Handover` is listed when
     /// an offer to some actor other than the holder would pass. Empty for an
-    /// unknown permit.
+    /// unknown permit. `training`: see [`PermitBook::transition`].
     pub fn allowed_transitions(
         &self,
         site: &Site,
         actor: &ActorContext,
         id: &PermitId,
         now: Timestamp,
+        training: MissingTraining<'_>,
     ) -> Vec<TransitionName> {
         let Some(permit) = self.permits.get(id) else {
             return Vec::new();
         };
         TransitionName::ALL
             .into_iter()
-            .filter(|n| admissible(site.packs(), permit, actor, *n, None, now).is_ok())
+            .filter(|n| admissible(site.packs(), permit, actor, *n, None, now, training).is_ok())
             .collect()
     }
 
     /// Whether `actor` may override permit `id` at `now` as far as role,
     /// state and window go (see [`PermitBook::override_permit`]); the
     /// request (reason, category, duration) and the engine's verdict are
-    /// checked on execution.
-    pub fn can_override(&self, actor: &ActorContext, id: &PermitId, now: Timestamp) -> bool {
+    /// checked on execution. `training`: see [`PermitBook::transition`].
+    pub fn can_override(
+        &self,
+        actor: &ActorContext,
+        id: &PermitId,
+        now: Timestamp,
+        training: MissingTraining<'_>,
+    ) -> bool {
         self.permits
             .get(id)
-            .is_some_and(|p| override_admissible(p, actor, now).is_ok())
+            .is_some_and(|p| override_admissible(p, actor, now, training).is_ok())
     }
 
     /// The control kinds the permit's last decision requires that `actor`
@@ -484,6 +531,7 @@ impl PermitBook {
             systems,
             isolation_required: pt.isolation == IsolationRule::Required,
             gas_test_required,
+            holder_requires: pt.holder_requires.iter().cloned().collect(),
         };
         self.permits.insert(id, permit);
         Ok(())
@@ -498,7 +546,9 @@ impl PermitBook {
     /// with need Isolated.
     /// `Resume` of a permit never approved is an `InvalidTransition`; such a
     /// `Suspended` permit accepts `Approve`, which keeps it `Suspended`
-    /// (ruling S18).
+    /// (ruling S18). `training` gives the courses a person lacks at `now`,
+    /// for the holder gate (competency design §5.3), checked with the role
+    /// and validity checks, before anything changes.
     #[allow(clippy::too_many_arguments)]
     pub fn transition(
         &mut self,
@@ -509,6 +559,7 @@ impl PermitBook {
         t: Transition,
         now: Timestamp,
         iso_gate: Result<(), IsolationGateError>,
+        training: MissingTraining<'_>,
     ) -> Result<PermitState, PermitError> {
         let permit = self.permits.get_mut(id).ok_or(PermitError::UnknownPermit)?;
         let name = t.name();
@@ -516,7 +567,7 @@ impl PermitBook {
             Transition::Handover { to } => Some(to),
             _ => None,
         };
-        let role = admissible(site.packs(), permit, actor, name, to, now)?;
+        let role = admissible(site.packs(), permit, actor, name, to, now, training)?;
 
         let mut decision = None;
         let next = match t {
@@ -660,7 +711,9 @@ impl PermitBook {
     /// caller), and a Red verdict carrying any `AtmosphereUnsafe` reason is
     /// refused (`AtmosphereUnsafe`). The
     /// permit's activity is (re-)added to the site if missing. Nothing
-    /// changes on error.
+    /// changes on error. After role, state and window, the holder must
+    /// have their `holder_requires` courses current (`training`;
+    /// `HolderTrainingNotCurrent`).
     #[allow(clippy::too_many_arguments)]
     pub fn override_permit(
         &mut self,
@@ -675,9 +728,10 @@ impl PermitBook {
         now: Timestamp,
         iso_gate: Result<(), IsolationGateError>,
         gas_missing: &[SpaceId],
+        training: MissingTraining<'_>,
     ) -> Result<PermitState, PermitError> {
         let permit = self.permits.get_mut(id).ok_or(PermitError::UnknownPermit)?;
-        let from = override_admissible(permit, actor, now)?;
+        let from = override_admissible(permit, actor, now, training)?;
         iso_gate?;
         if !unconfirmed_evidence(site.packs(), permit, now).is_empty() {
             return Err(PermitError::GasEvidenceMissing {

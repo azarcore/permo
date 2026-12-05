@@ -1,10 +1,10 @@
 //! Permit domain types (spec §9 lifecycle, §15.2 controls).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use permo_core::{
-    ActivityId, ActorId, CertificateId, Control, ControlKindId, Decision, Need, PackRef, PermitId,
-    RoleId, SpaceId, SystemId, SystemNeed, TimeWindow, Timestamp, WorkTypeId,
+    ActivityId, ActorId, CertificateId, Control, ControlKindId, CourseId, Decision, Need, PackRef,
+    PermitId, RoleId, SpaceId, SystemId, SystemNeed, TimeWindow, Timestamp, WorkTypeId,
 };
 use permo_engine::SiteError;
 use permo_mod_isolations::IsolationGateError;
@@ -196,6 +196,11 @@ pub struct Permit {
     /// at creation. When true, the pack's evidence-linked control was
     /// attached, unconfirmed, at creation.
     pub gas_test_required: bool,
+    /// The courses the holder must have current (competency design §5.3),
+    /// from the permit type in the pack version the permit was created
+    /// under: fixed at creation, so a later activation neither adds nor
+    /// drops the holder gates.
+    pub holder_requires: BTreeSet<CourseId>,
 }
 
 impl Permit {
@@ -219,10 +224,68 @@ pub fn permit_activity_id(id: &PermitId) -> ActivityId {
     ActivityId::new(format!("permit:{id}"))
 }
 
+/// Who is acting and with which roles, at the time of the command
+/// (competency design §5.3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActorContext {
     pub id: ActorId,
+    /// The usable roles: granted roles whose courses are all current, the
+    /// site admin, and the admin's acting roles. Risk-increasing actions
+    /// check these.
     pub roles: BTreeSet<RoleId>,
+    /// Every granted role, training current or not. Actions that make the
+    /// site safer check these.
+    pub held: BTreeSet<RoleId>,
+    /// For each role held (or, for the admin, each pack role with
+    /// requirements) that is not usable: the courses not current.
+    pub lapsed: BTreeMap<RoleId, BTreeSet<CourseId>>,
+}
+
+impl ActorContext {
+    /// An actor whose granted `roles` are all usable (no course required).
+    pub fn new(id: ActorId, roles: BTreeSet<RoleId>) -> ActorContext {
+        ActorContext {
+            id,
+            held: roles.clone(),
+            roles,
+            lapsed: BTreeMap::new(),
+        }
+    }
+
+    /// The shared role check of a risk-increasing action: the first of
+    /// `needed` the actor may use. Otherwise `TrainingNotCurrent` naming
+    /// the first of `needed` the actor holds with training missing, or
+    /// `Forbidden`.
+    pub fn authorised(&self, needed: &BTreeSet<RoleId>) -> Result<RoleId, PermitError> {
+        if let Some(role) = needed.iter().find(|r| self.roles.contains(*r)) {
+            return Ok(role.clone());
+        }
+        if let Some((role, courses)) = needed
+            .iter()
+            .find_map(|r| self.lapsed.get(r).map(|c| (r, c)))
+        {
+            return Err(PermitError::TrainingNotCurrent {
+                role: role.clone(),
+                courses: courses.clone(),
+            });
+        }
+        Err(PermitError::Forbidden {
+            needed: needed.clone(),
+        })
+    }
+
+    /// The role check of an action that makes the site safer: the first of
+    /// `needed` the actor holds, training current or not; otherwise
+    /// `Forbidden`.
+    pub fn holding(&self, needed: &BTreeSet<RoleId>) -> Result<RoleId, PermitError> {
+        needed
+            .iter()
+            .find(|r| self.held.contains(*r))
+            .cloned()
+            .ok_or_else(|| PermitError::Forbidden {
+                needed: needed.clone(),
+            })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
@@ -233,6 +296,15 @@ pub enum PermitError {
     UnknownPermitType,
     #[error("forbidden: needs one of roles {needed:?}")]
     Forbidden { needed: BTreeSet<RoleId> },
+    /// The actor holds `role` but these of its courses are not current.
+    #[error("training not current for role {role}: {courses:?}")]
+    TrainingNotCurrent {
+        role: RoleId,
+        courses: BTreeSet<CourseId>,
+    },
+    /// The (new) holder lacks these courses the permit type requires.
+    #[error("the holder's training is not current: {courses:?}")]
+    HolderTrainingNotCurrent { courses: BTreeSet<CourseId> },
     #[error("transition {transition:?} is not valid from state {from}")]
     InvalidTransition {
         from: String,

@@ -1031,7 +1031,9 @@ impl PermitRecord {
                         .map_err(|e| format!("permit {}: {e}", self.id))?,
                     pin_ref(&o.pack)?,
                     o.systems.clone(),
-                    (o.isolation_required, o.gas_test_required),
+                    // Holder courses are not recorded yet (competency
+                    // Task 5 adds them to the origin).
+                    (o.isolation_required, o.gas_test_required, BTreeSet::new()),
                 ),
                 (Some(p), None) => (
                     p.permit_type.clone(),
@@ -1040,12 +1042,16 @@ impl PermitRecord {
                     p.window,
                     p.pack.clone(),
                     p.systems.clone(),
-                    (p.isolation_required, p.gas_test_required),
+                    (
+                        p.isolation_required,
+                        p.gas_test_required,
+                        p.holder_requires.clone(),
+                    ),
                 ),
                 (None, None) => return Err(format!("permit {} does not exist", self.id)),
                 (Some(_), Some(_)) => return Err(format!("permit {} already exists", self.id)),
             };
-        let (isolation_required, gas_test_required) = required;
+        let (isolation_required, gas_test_required, holder_requires) = required;
         Ok(Permit {
             id: PermitId::new(self.id.clone()),
             permit_type,
@@ -1077,6 +1083,7 @@ impl PermitRecord {
             systems,
             isolation_required,
             gas_test_required,
+            holder_requires,
         })
     }
 }

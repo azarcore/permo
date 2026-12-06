@@ -478,6 +478,40 @@ fills in from the course); gary's pass now goes through. A permit holder
 without hot work training (create a hot-work permit with ivan as holder, say)
 cannot even request it.
 
+## Demo build
+
+The same app on recorded sample data, for GitHub Pages
+(https://azarcore.github.io/permo/): no server, no database, nothing saved.
+
+```sh
+pnpm -C web build:demo             # web/dist-demo, served under /permo/
+scripts/e2e-demo.sh                # build it, serve it, run web/e2e/demo.spec.ts
+scripts/e2e-demo.sh --screenshots  # refresh the README's docs/screenshots/
+scripts/publish-demo.sh --dry-run  # build it and show what would go to gh-pages
+```
+
+`VITE_PERMO_DEMO=1` switches the API client to `web/src/demo/adapter.ts`, which
+answers reads from `web/public/demo/recordings.json`. The normal build carries
+none of it. Sign-in lists the seed's people; every password is `demo`. Check
+here answers from the recordings. Every other write, signing included, ends
+in "This is a demo — nothing is saved". The live stream is never opened. Times
+are shifted by the gap between the recording and now, so expiries keep their
+order. Verdicts are shown as recorded, never recomputed. A read the recordings
+lack shows "This is not in the demo data".
+
+`node scripts/record-demo.mjs` re-records the file. It uses a throwaway
+database (`permo_record_<random>`) and a free port, runs the demo seed, signs
+in as each person and saves every read the app makes, plus Check here for
+every space and work type. A read the server refuses one person (403) or does
+not have for them (404) is logged and left out; any other failure stops it.
+Commit the new file.
+
+`scripts/publish-demo.sh` builds the demo, copies `index.html` to `404.html` (so
+a deep link reloaded on Pages loads the app) and pushes the build to the
+`gh-pages` branch of `origin`. It refuses uncommitted changes and any origin
+other than `github.com/azarcore/permo`. `--dry-run` needs no remote and
+pushes nothing.
+
 ## Development
 
 ```sh

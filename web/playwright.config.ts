@@ -36,5 +36,11 @@ export default defineConfig({
       testMatch: "demo.spec.ts",
       use: { baseURL: process.env.PERMO_E2E_DEMO_URL ?? "http://127.0.0.1:4173" },
     },
+    // The README's screenshots from the demo build: scripts/e2e-demo.sh --screenshots.
+    {
+      name: "demo-screenshots",
+      testMatch: "demo-screenshots.spec.ts",
+      use: { baseURL: process.env.PERMO_E2E_DEMO_URL ?? "http://127.0.0.1:4173" },
+    },
   ],
 });

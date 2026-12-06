@@ -195,5 +195,8 @@ describe("demo mode", () => {
     await waitFor(() => expect(within(result).getByText(copy.phone.word.red)).toBeInTheDocument());
     expect(screen.getByText(copy.check.recordedDemo)).toBeInTheDocument();
     expect(screen.queryByText(copy.check.recorded)).toBeNull();
+    // A recorded answer, not one from the server.
+    expect(within(result).getByText(/^Sample answer, recorded as if at /)).toBeInTheDocument();
+    expect(within(result).queryByText(/Answered by the Permo server/)).toBeNull();
   });
 });

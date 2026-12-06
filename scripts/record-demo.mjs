@@ -93,12 +93,19 @@ async function waitHealthy(base, server) {
   throw new Error(`the server at ${base} did not become healthy in time`);
 }
 
-/** `GET`, or undefined when the server refuses this person (not recorded). */
-async function tryGet(api, path) {
+/**
+ * `GET`, or undefined when the server refuses this person (403) or has no such
+ * thing for them (404): not recorded, and logged so a gap in the recordings is
+ * never silent. Any other failure stops the recording.
+ */
+async function tryGet(api, path, who) {
   try {
     return await api.get(path);
   } catch (e) {
-    if (typeof e.status === "number" && e.status >= 400 && e.status < 500) return undefined;
+    if (e.status === 403 || e.status === 404) {
+      console.log(`  ${who}: skipped ${path} (${e.status})`);
+      return undefined;
+    }
     throw e;
   }
 }
@@ -106,10 +113,10 @@ async function tryGet(api, path) {
 const enc = encodeURIComponent;
 
 /** Every GET the web app makes for one signed-in person, keyed as the adapter looks them up. */
-async function recordPerson(api, now) {
+async function recordPerson(api, now, who) {
   const out = {};
   const keep = async (path, key = `GET ${path.split("?")[0]}`) => {
-    const value = await tryGet(api, path);
+    const value = await tryGet(api, path, who);
     if (value !== undefined) out[key] = value;
     return value;
   };
@@ -263,7 +270,7 @@ async function main(argv) {
       // Every person's reads first, then the checks (each check is a log
       // event: the reads must not see them).
       for (const [name, api] of Object.entries(apis)) {
-        byPerson[name] = await recordPerson(api, capturedAt);
+        byPerson[name] = await recordPerson(api, capturedAt, name);
         console.log(`${name}: ${Object.keys(byPerson[name]).length} answers`);
       }
       const checks = await recordChecks(apis.root, SITE);

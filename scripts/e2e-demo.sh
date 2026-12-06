@@ -6,15 +6,18 @@
 # The preview is stopped on exit, whatever happens.
 #
 #   scripts/e2e-demo.sh              run the demo test
+#   scripts/e2e-demo.sh --screenshots  capture the README's docs/screenshots/ instead
 #   scripts/e2e-demo.sh -- <args>    extra Playwright arguments (e.g. -g name)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+PROJECT=demo
 EXTRA=()
 while [ $# -gt 0 ]; do
   case "$1" in
+    --screenshots) PROJECT=demo-screenshots; shift ;;
     --) shift; EXTRA=("$@"); break ;;
-    *) echo "usage: $0 [-- <playwright args>]" >&2; exit 2 ;;
+    *) echo "usage: $0 [--screenshots] [-- <playwright args>]" >&2; exit 2 ;;
   esac
 done
 
@@ -63,5 +66,5 @@ for _ in $(seq 1 100); do
 done
 curl -sf "$BASE/permo/" >/dev/null || { echo "error: the preview did not answer in time" >&2; exit 1; }
 
-echo "== playwright (demo)"
-PERMO_E2E_DEMO_URL="$BASE" pnpm -C web exec playwright test --project=demo ${EXTRA[@]+"${EXTRA[@]}"}
+echo "== playwright ($PROJECT)"
+PERMO_E2E_DEMO_URL="$BASE" pnpm -C web exec playwright test --project="$PROJECT" ${EXTRA[@]+"${EXTRA[@]}"}

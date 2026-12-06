@@ -179,7 +179,7 @@ export function PhoneVerdict({
           </>
         )}
       </details>
-      <p className="text-xs text-muted-foreground">{copy.answer.answeredBy(whenShort(recordedAt))}</p>
+      <p className="text-xs text-muted-foreground">{(DEMO ? copy.demo.answeredAt : copy.answer.answeredBy)(whenShort(recordedAt))}</p>
       <p className="text-xs text-muted-foreground">{DEMO ? copy.check.recordedDemo : copy.check.recorded}</p>
     </section>
   );

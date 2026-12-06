@@ -18,6 +18,7 @@ import { useMembers, type SpaceView } from "../api/queries";
 import { paths } from "../app/paths";
 import { IdPill, SOFT_CARD } from "../app/soft";
 import { copy, localName } from "../copy";
+import { DEMO } from "../demo/mode";
 import { WhyLink } from "../help/WhyLink";
 import { actorLabel } from "../people/ActorName";
 import { lineFacts, phraseReasons, type PhraseContext } from "../outcome/phrases";
@@ -235,7 +236,7 @@ export function AnswerPanel({
                   </ul>
                 </div>
               )}
-              <p className="text-xs text-muted-foreground">{copy.answer.answeredBy(whenShort(decision.evaluated_at))}</p>
+              <p className="text-xs text-muted-foreground">{(DEMO ? copy.demo.answeredAt : copy.answer.answeredBy)(whenShort(decision.evaluated_at))}</p>
             </>,
           )}
       </section>

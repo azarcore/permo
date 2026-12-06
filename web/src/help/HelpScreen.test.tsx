@@ -71,7 +71,7 @@ describe("Help screen", () => {
     const user = userEvent.setup();
     await helpHome([]);
     await user.type(screen.getByRole("searchbox", { name: copy.help.searchLabel }), "unsafe floor");
-    const results = screen.getByRole("list", { name: copy.help.searchLabel });
+    const results = screen.getByRole("list", { name: copy.help.resultsLabel });
     const first = within(results).getAllByRole("link")[0];
     expect(first).toHaveAttribute("href", paths.helpArticle("s1", "unsafe-floor"));
     expect(screen.queryByRole("heading", { name: copy.help.faqTitle })).toBeNull();
@@ -163,5 +163,15 @@ describe("per-screen help links", () => {
     await screen.findByRole("heading", { level: 1 });
     await waitFor(() => expect(screen.queryByText(/loading/i)).toBeNull());
     expect(screen.queryAllByRole("link", { name: copy.help.link })).toHaveLength(0);
+  });
+});
+
+describe("using-help article", () => {
+  it("has_no_header_help_link_to_itself", async () => {
+    mockFetch(...routes([]));
+    renderApp(paths.helpArticle("s1", "using-help"));
+    await screen.findByRole("heading", { level: 1, name: articleById("using-help")?.title ?? "" });
+    const hrefs = screen.getAllByRole("link", { name: copy.help.link }).map((l) => l.getAttribute("href"));
+    expect(hrefs).not.toContain(paths.helpArticle("s1", "using-help"));
   });
 });

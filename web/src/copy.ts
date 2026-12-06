@@ -1323,6 +1323,7 @@ export const copy = {
     title: "Help",
     intro: "How Permo works, job by job, and answers to the questions people ask most.",
     searchLabel: "Search help",
+    resultsLabel: "Search results",
     searchPlaceholder: "Search help, for example “cant issue”",
     yourJobs: "Your jobs",
     guideByJob: "Guide, by job",

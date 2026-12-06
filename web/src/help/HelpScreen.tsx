@@ -12,7 +12,7 @@ import { PageHeader } from "../app/PageHeader";
 import { paths } from "../app/paths";
 import { copy } from "../copy";
 import { ArticleBody } from "./ArticleBody";
-import { ARTICLES, articleById } from "./articles";
+import { ARTICLES, articleById, articleForScreen } from "./articles";
 import { useHelpContext } from "./context";
 import type { Article } from "./model";
 import { searchArticles } from "./search";
@@ -66,7 +66,7 @@ function HelpHome({ site, notFound }: { site: string; notFound: boolean }) {
           <p role="status" className="text-sm text-muted-foreground">
             {copy.help.results(found.length)}
           </p>
-          <ArticleLinks site={site} articles={found} label={copy.help.searchLabel} />
+          <ArticleLinks site={site} articles={found} label={copy.help.resultsLabel} />
         </>
       );
   } else {
@@ -102,12 +102,14 @@ function HelpHome({ site, notFound }: { site: string; notFound: boolean }) {
 
 function HelpArticle({ site, article }: { site: string; article: Article }) {
   const ctx = useHelpContext(site);
+  // The Help screen's own guide article does not link to itself.
+  const ownGuide = articleForScreen("help")?.id === article.id;
   return (
     <article className="grid max-w-3xl gap-5" aria-labelledby="help-article-title">
       <Link to={paths.help(site)} className={`${LINK} min-h-11 w-fit py-2 text-sm font-semibold text-primary underline-offset-4 hover:underline`}>
         {copy.help.backToHelp}
       </Link>
-      <PageHeader help="help" titleId="help-article-title" title={article.title} subtitle={article.summary} />
+      <PageHeader help={ownGuide ? undefined : "help"} titleId="help-article-title" title={article.title} subtitle={article.summary} />
       <ArticleBody article={article} ctx={ctx} articleHref={(id) => paths.helpArticle(site, id)} />
     </article>
   );

@@ -39,6 +39,7 @@ import { ErrorNotice, Notice } from "../app/Notice";
 import { PageHeader } from "../app/PageHeader";
 import { SOFT_CARD } from "../app/soft";
 import { copy, localName } from "../copy";
+import { DEMO } from "../demo/mode";
 import { useLive, type Live } from "../live/LiveProvider";
 import { groupByLevel, levelOf } from "../map/SpaceList";
 import type { PhraseContext } from "../outcome/phrases";
@@ -212,7 +213,7 @@ export function CheckHere() {
         titleId="check-title"
         eyebrow={siteName}
         title={copy.check.title}
-        subtitle={step === "space" ? copy.check.intro : undefined}
+        subtitle={step === "space" ? (DEMO ? copy.check.introDemo : copy.check.intro) : undefined}
       />
 
       {(model.isPending || catalog.isPending) && <p className="text-sm text-muted-foreground">{copy.check.loading}</p>}

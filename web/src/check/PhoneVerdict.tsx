@@ -14,6 +14,7 @@ import type { SpaceView } from "../api/queries";
 import { paths } from "../app/paths";
 import { ID_PILL } from "../app/soft";
 import { copy, localName } from "../copy";
+import { DEMO } from "../demo/mode";
 import { WhyLink } from "../help/WhyLink";
 import { lineFacts, phraseReasons, type PhraseContext } from "../outcome/phrases";
 import { whenShort } from "../permits/format";
@@ -179,7 +180,7 @@ export function PhoneVerdict({
         )}
       </details>
       <p className="text-xs text-muted-foreground">{copy.answer.answeredBy(whenShort(recordedAt))}</p>
-      <p className="text-xs text-muted-foreground">{copy.check.recorded}</p>
+      <p className="text-xs text-muted-foreground">{DEMO ? copy.check.recordedDemo : copy.check.recorded}</p>
     </section>
   );
 }

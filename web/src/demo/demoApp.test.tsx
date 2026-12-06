@@ -1,7 +1,7 @@
 // The real app in demo mode: requests go to the adapter, the stream is never
 // opened, writes end in the demo notice, sign-in lists the sample people.
 
-import { screen, waitFor, within, render } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,7 +13,7 @@ import { copy } from "../copy";
 import { useSignedAction } from "../sign/useSignedAction";
 import { json, mockFetch, on, renderApp } from "../test/harness";
 import { resetDemoData } from "./adapter";
-import { recordings } from "./fixture";
+import { recordings, roomShape } from "./fixture";
 
 vi.mock("./mode", () => ({ DEMO: true }));
 
@@ -148,5 +148,52 @@ describe("demo mode", () => {
     // Nothing to retry: the password step is gone.
     expect(within(dialog).queryByLabelText(copy.sign.password)).toBeNull();
     expect(within(dialog).queryByText(copy.sign.retryNeedsPassword)).toBeNull();
+  });
+
+  it("check_here_says_the_demo_answer_is_not_saved", async () => {
+    signedInAs("fiona");
+    const site = structuredClone(screens);
+    site.responses["*"] = {
+      ...site.responses["*"],
+      "GET /api/sites/demo/catalog": {
+        seq: 40,
+        work_types: [{ id: "hot-work", name: "Hot work" }],
+        permit_types: [],
+        controls: [],
+        override: null,
+      },
+      "GET /api/sites/demo/areas": [],
+      "GET /api/sites/demo/isolations": { systems: [], certificates: [] },
+      "GET /api/sites/demo/gas": { gases: [], spaces: [], tests: [], reports: [] },
+      "POST /api/sites/demo/checks room-1 hot-work": {
+        seq: 41,
+        event: {
+          kind: "check_recorded",
+          by: "fiona",
+          work_type: "hot-work",
+          volume: roomShape,
+          window: { start: "2026-11-06T09:00:00Z", end: null },
+          now: "2026-11-06T09:00:00Z",
+          decision: {
+            verdict: "red",
+            controls: [],
+            reasons: [{ code: "conflict", source: "core/air", message: "The air is unsafe.", related: [] }],
+            evaluated_at: "2026-11-06T09:00:00Z",
+            packs: [],
+          },
+        },
+      },
+    };
+    mockFetch(on("GET", "/demo/recordings.json", () => json(200, site)));
+    renderApp("/sites/demo/check");
+    // Not "the server records the check": nothing is saved in the demo.
+    expect(await screen.findByText(copy.check.introDemo)).toBeInTheDocument();
+    expect(screen.queryByText(copy.check.intro)).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Room 1" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Hot work" }));
+    const result = await screen.findByRole("region", { name: "Room 1" });
+    await waitFor(() => expect(within(result).getByText(copy.phone.word.red)).toBeInTheDocument());
+    expect(screen.getByText(copy.check.recordedDemo)).toBeInTheDocument();
+    expect(screen.queryByText(copy.check.recorded)).toBeNull();
   });
 });

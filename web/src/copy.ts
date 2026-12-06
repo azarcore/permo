@@ -1120,6 +1120,7 @@ export const copy = {
     title: "Check here",
     intro:
       "Before you start work: pick the space, pick the work. The server answers and records the check.",
+    introDemo: "Before you start work: pick the space, pick the work. The answer comes from the sample data.",
     loading: "Loading the site…",
     search: "Find a space",
     pickSpace: "Where are you?",
@@ -1132,6 +1133,7 @@ export const copy = {
     checking: "Checking with the server…",
     forWork: (work: string) => `For: ${work}`,
     recorded: "This check is recorded in the site log.",
+    recordedDemo: "Answer from the sample data — not saved.",
     changed: "Things have changed since this check. Check again.",
     catchingUp:
       "Getting the updates missed while disconnected. Wait, or check again.",

@@ -43,9 +43,9 @@ function walk(value: unknown, deltaMs: number, days: number, key: string | null)
 
 /**
  * A copy of `value` with every RFC 3339 timestamp string shifted by
- * `deltaMs`, and every `YYYY-MM-DD` date field (`*_on`) by the nearest
- * whole number of days. Other strings, and the input, are untouched.
+ * `deltaMs`, and every `YYYY-MM-DD` date field (`*_on`) by the whole days
+ * in it (rounded down, so a date never lands ahead of its timestamps). Other strings, and the input, are untouched.
  */
 export function shiftTimes(value: unknown, deltaMs: number): unknown {
-  return walk(value, deltaMs, Math.round(deltaMs / DAY_MS), null);
+  return walk(value, deltaMs, Math.floor(deltaMs / DAY_MS), null);
 }

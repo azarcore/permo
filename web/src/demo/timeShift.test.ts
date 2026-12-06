@@ -42,6 +42,18 @@ describe("shiftTimes", () => {
     expect(shiftTimes({ expires_on: null }, 30 * DAY)).toEqual({ expires_on: null });
   });
 
+  it("date_fields_never_land_ahead_of_their_times", () => {
+    // 30 days and 13 hours: dates move 30 whole days (rounding would give 31
+    // and put the date ahead of the time recorded with it).
+    const shifted = shiftTimes(
+      { passed_on: "2026-11-06", recorded_at: "2026-11-06T00:30:00Z" },
+      30 * DAY + 13 * 3_600_000,
+    ) as { passed_on: string; recorded_at: string };
+    expect(shifted.recorded_at).toBe("2026-12-06T13:30:00Z");
+    expect(shifted.passed_on).toBe("2026-12-06");
+    expect(shifted.passed_on <= shifted.recorded_at.slice(0, 10)).toBe(true);
+  });
+
   it("time_shift_keeps_relative_expiry", () => {
     // Recorded 30 days ago: a pass with an expiry 3 days later, a course that
     // had lapsed at capture, a gas test valid for 4 hours after capture.

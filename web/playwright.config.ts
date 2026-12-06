@@ -1,7 +1,8 @@
 // End-to-end tests against a real `permo serve` with a seeded database:
 // run them with scripts/e2e.sh (it creates the database, seeds it, starts
-// the server and sets PERMO_E2E_BASE_URL). Uses the installed Google Chrome
-// (no browser download).
+// the server and sets PERMO_E2E_BASE_URL). The demo build's test runs with
+// scripts/e2e-demo.sh instead (no server: it serves web/dist-demo and sets
+// PERMO_E2E_DEMO_URL). Uses the installed Google Chrome (no browser download).
 
 import { defineConfig } from "@playwright/test";
 
@@ -29,5 +30,11 @@ export default defineConfig({
     { name: "e2e", testMatch: "workflow.spec.ts" },
     // Owner-review screenshots: scripts/e2e.sh --screenshots.
     { name: "screenshots", testMatch: "screenshots.spec.ts" },
+    // The static demo on recorded sample data: scripts/e2e-demo.sh.
+    {
+      name: "demo",
+      testMatch: "demo.spec.ts",
+      use: { baseURL: process.env.PERMO_E2E_DEMO_URL ?? "http://127.0.0.1:4173" },
+    },
   ],
 });

@@ -1010,6 +1010,12 @@ test("gas_report_suspends_and_test_clears_for_issue", async ({ browser }) => {
 // refused a passing gas test with the reason in plain words naming the
 // course; cara records his renewed training on the People screen and his
 // pass goes through. Last: it leaves gary with a renewed record.
+// The refused lapsed action here is a withdrawal, not an expiry: fiona, the
+// seed's expired person, is offered no step her fire-watch role gates (the
+// server lists only what usable roles allow), and an expired record added
+// for gary would not outrank his current one. Expiry refusals are covered by
+// the runtime tests (sr_cmp_001, sr_cmp_002) and the Vitest
+// refusal_names_the_expired_course.
 test("training_recorded_on_people_screen_and_lapse_refused", async ({ browser }) => {
   test.setTimeout(150_000);
   /** Clicks `button`, signs `statement` and closes the dialog on its outcome. */

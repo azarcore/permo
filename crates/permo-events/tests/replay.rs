@@ -5049,3 +5049,31 @@ fn floor_records_need_a_mark_floor_pack() {
         other => panic!("expected Inconsistent, got {:?}", other.err()),
     }
 }
+
+/// SR-CMP-008 (ruling C13): under the shipped pack, which requires
+/// courses, a site admin with no training at all grants and revokes roles,
+/// the site admin role included; recorded apply and replay accept the log.
+#[test]
+fn sr_cmp_008_untrained_admin_grants_and_revokes_roles() {
+    let mut log = Log::new();
+    assert!(log.state.runtime.competency.records().is_empty());
+    for role in ["gas-tester", "issuer", "site-admin"] {
+        let granted = log.grant_untrained(at(7, 0), "gus", role);
+        assert_eq!(outcome_any(&granted), OutcomeDto::Ok, "grant {role}");
+    }
+    for role in ["gas-tester", "site-admin"] {
+        let revoked = log.run(
+            Some("root"),
+            at(7, 5),
+            Command::RevokeRole {
+                actor: ActorId::new("gus"),
+                role: RoleId::new(role),
+            },
+        );
+        assert_eq!(outcome_any(&revoked), OutcomeDto::Ok, "revoke {role}");
+    }
+    assert!(log.state.runtime.competency.records().is_empty());
+    assert!(recorded(&log.bodies, &log.resolver).is_ok());
+    let replayed = replay(&log.bodies, &log.resolver).unwrap();
+    assert!(replayed.same_state(&log.state));
+}

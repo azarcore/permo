@@ -264,7 +264,9 @@ who define systems and plan, lock, verify and remove isolations
 (`POST /roles`). Site admins may do the same. Under facility-maintenance 0.5.0
 both need current Isolation authorisation training to do so (see
 [Training](#training)). Reporting an isolation lost needs only a role at the
-site, current training or not, and so does leaving one.
+site, current training or not. A permit's holder may make it leave an isolation
+with no role at all; anyone else needs the area authority role (held, current
+training or not).
 
 ### Defining systems
 
@@ -573,9 +575,11 @@ recorded it and when. A record is never edited or deleted: a mistake is
 withdrawn and recorded again. A renewal is a new record; any current record of
 a course counts.
 
-`POST /training/{record}/withdraw`: a reason (not blank). Use it after an
-incident, a revoked certificate or a mistake; it is never refused except for
-an unknown or already withdrawn record, or the trainee withdrawing their own.
+`POST /training/{record}/withdraw` (competency assessor or site admin, held,
+current training or not): a reason (not blank). Use it after an incident, a
+revoked certificate or a mistake. It is refused only for an unknown or already
+withdrawn record, the trainee withdrawing their own (`SelfRecording`), or a
+caller who is neither a competency assessor nor a site admin (`Forbidden`).
 Withdrawing is risk-reducing.
 
 The certificate reference and the reason often identify a person, so they are
@@ -601,9 +605,9 @@ training expired on 9 November 2026. Needed for the gas tester role."), and the
 step is not offered.
 
 A lapse never stops anyone stopping work. With training lapsed, a person can
-still suspend, cancel, reject, complete or close a permit, close an area, leave
-an isolation, report an isolation lost, report gas, record a failing or
-incomplete gas test, and withdraw training.
+still suspend, cancel, reject, complete or close a permit, close an area, make
+a permit leave an isolation, report an isolation lost, report gas, record a
+failing or incomplete gas test, and withdraw training.
 
 The site admin's own actions (activating packs, granting and revoking roles,
 recording and withdrawing training for others) need no training, so a site

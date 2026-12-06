@@ -17,8 +17,8 @@ use std::path::Path;
 
 use chrono::{NaiveDate, TimeZone, Utc};
 use permo_core::{
-    ActorId, CertificateId, CourseId, GasId, PermitId, PointId, Reading, RoleId, SpaceId, SystemId,
-    TimeWindow, Timestamp, TrainingRecordId,
+    ActorId, CertificateId, CourseId, GasId, Need, PermitId, PointId, Reading, RoleId, SpaceId,
+    SystemId, SystemNeed, TimeWindow, Timestamp, TrainingRecordId,
 };
 use permo_mod_competency::CompetencyError;
 use permo_mod_isolations::{IsolationPoint, System};
@@ -792,4 +792,319 @@ fn acting_admin_can_always_stop_the_work() {
         refused(r),
         training_not_current("issuer", &["permit-issuer"])
     );
+}
+
+/// The live pack (with `course_packs`' issuer cancel) where the two pack
+/// roles that ship without requirements need a course too, so that their
+/// lapse is real: `area-authority` requires `permit-issuer` and `requester`
+/// requires `hot-work`.
+fn strict_packs() -> PackSet {
+    let vocab = load_vocabulary(Path::new(VOCAB)).unwrap();
+    let mut sources = read_pack_sources(Path::new(LIVE)).unwrap();
+    let types = sources["permit_types.toml"].clone();
+    let at = types
+        .rfind("cancel = [\"requester\", \"area-authority\"]")
+        .unwrap();
+    let mut patched = types.clone();
+    patched.replace_range(
+        at..at + "cancel = [\"requester\", \"area-authority\"]".len(),
+        "cancel = [\"requester\", \"area-authority\", \"issuer\"]",
+    );
+    sources.insert("permit_types.toml".into(), patched);
+    let roles = sources["roles.toml"].clone();
+    let strict = roles
+        .replace(
+            "id = \"requester\"\nname = \"Requester\"\n",
+            "id = \"requester\"\nname = \"Requester\"\nrequires = [\"hot-work\"]\n",
+        )
+        .replace(
+            "id = \"area-authority\"\nname = \"Area authority\"\n",
+            "id = \"area-authority\"\nname = \"Area authority\"\nrequires = [\"permit-issuer\"]\n",
+        );
+    assert_eq!(strict.matches("requires").count(), 6, "{strict}");
+    sources.insert("roles.toml".into(), strict);
+    PackSet::new(
+        vec![load_pack_from_sources(&sources).unwrap()],
+        &vocab,
+        vec![],
+    )
+    .unwrap()
+}
+
+/// From 20:00 to 07:00 the next day.
+fn night() -> TimeWindow {
+    TimeWindow::new(at(20, 0), Some(next_day(7, 0))).unwrap()
+}
+
+fn lv_board_isolated() -> Vec<SystemNeed> {
+    vec![SystemNeed {
+        system: SystemId::new("lv-board"),
+        need: Need::Isolated,
+    }]
+}
+
+/// ian (current isolation authority) defines the LV board and verifies
+/// certificate `c` over it.
+fn verified_lv_board(rt: &mut SiteRuntime, c: &str) {
+    current(rt, "ian", "isolation-authorisation");
+    let ian = who(rt, "ian", &["isolation-authority"], at(10, 0));
+    let cert = CertificateId::new(c);
+    let board = SystemId::new("lv-board");
+    rt.define_system(&ian, lv_board()).unwrap();
+    rt.plan_isolation(&ian, cert.clone(), vec![board.clone()])
+        .unwrap();
+    for p in ["b1", "b2"] {
+        rt.lock_point(&ian, &cert, &board, &PointId::new(p), at(10, 0))
+            .unwrap();
+    }
+    rt.verify_isolation(&ian, &cert, at(10, 5)).unwrap();
+}
+
+/// SR-CMP-003, the rest of the list (ruling C13): with the roles that
+/// may take them requiring a course and that course lapsed, Reject,
+/// Complete, Close, closing an area and leaving an isolation all go
+/// through, while the same people's risk-increasing steps are refused.
+#[test]
+fn sr_cmp_003_lapsed_signer_rejects_completes_closes_and_leaves() {
+    let mut rt = runtime_with(strict_packs());
+    current(&mut rt, "ann", "permit-issuer");
+    current(&mut rt, "ivan", "permit-issuer");
+    lapsed(&mut rt, "bob", "permit-issuer");
+    // alice's hot work (her requester course) lasts through 2026-11-23.
+    train(
+        &mut rt,
+        "alice",
+        "hot-work",
+        day(2025, 1, 10),
+        Some(day(2026, 11, 23)),
+    );
+    let office = space(&rt, OFFICE);
+    let bob = who(&rt, "bob", &["area-authority"], at(7, 30));
+    let alice = who(&rt, "alice", &["requester"], at(7, 0));
+
+    // Reject: bob's lapse is real (he cannot approve), yet he rejects.
+    create(&mut rt, "p1", GENERAL, "alice", office.clone(), win(8, 12));
+    go(&mut rt, &alice, "p1", Transition::Request, at(7, 0)).unwrap();
+    let r = go(&mut rt, &bob, "p1", Transition::Approve, at(7, 30));
+    assert_eq!(
+        refused(r),
+        training_not_current("area-authority", &["permit-issuer"])
+    );
+    assert_eq!(
+        go(&mut rt, &bob, "p1", Transition::Reject, at(7, 31)).unwrap(),
+        PermitState::Rejected
+    );
+
+    // Leave an isolation: bob, not the holder, makes a draft leave it.
+    verified_lv_board(&mut rt, "C1");
+    rt.permit_create(
+        pid("p3"),
+        GENERAL,
+        ActorId::new("alice"),
+        office.clone(),
+        win(12, 14),
+        lv_board_isolated(),
+    )
+    .unwrap();
+    let cert = CertificateId::new("C1");
+    rt.join_isolation(&alice, &cert, &pid("p3")).unwrap();
+    let bob = who(&rt, "bob", &["area-authority"], at(10, 10));
+    rt.leave_isolation(&bob, &cert, &pid("p3")).unwrap();
+    assert!(
+        !rt.isolations
+            .certificate(&cert)
+            .unwrap()
+            .joined
+            .contains(&pid("p3"))
+    );
+
+    // Close an area: bob may close one (but not reopen it).
+    rt.may_close_area(&bob).unwrap();
+    rt.close_area(
+        permo_core::ActivityId::new("evac"),
+        "Evacuated".into(),
+        space(&rt, PLANT),
+        win(11, 12),
+        at(10, 15),
+    )
+    .unwrap();
+    assert_eq!(
+        refused(rt.may_reopen_area(&bob)),
+        training_not_current("area-authority", &["permit-issuer"])
+    );
+
+    // Complete and Close: alice's requester course lapses at midnight
+    // while her night work runs; she completes it and bob closes it.
+    create(&mut rt, "p2", GENERAL, "alice", office, night());
+    let alice = who(&rt, "alice", &["requester"], at(19, 0));
+    go(&mut rt, &alice, "p2", Transition::Request, at(19, 0)).unwrap();
+    let ann_late = who(&rt, "ann", &["area-authority"], at(19, 30));
+    go(&mut rt, &ann_late, "p2", Transition::Approve, at(19, 30)).unwrap();
+    let ivan = who(&rt, "ivan", &["issuer"], at(20, 0));
+    go(&mut rt, &ivan, "p2", Transition::Issue, at(20, 0)).unwrap();
+    let alice = who(&rt, "alice", &["requester"], next_day(1, 0));
+    assert!(!alice.roles.contains(&role("requester")));
+    assert_eq!(
+        go(&mut rt, &alice, "p2", Transition::Complete, next_day(1, 0)).unwrap(),
+        PermitState::AwaitingClose
+    );
+    let bob = who(&rt, "bob", &["area-authority"], next_day(1, 10));
+    assert_eq!(
+        go(&mut rt, &bob, "p2", Transition::Close, next_day(1, 10)).unwrap(),
+        PermitState::Closed
+    );
+}
+
+/// SR-CMP-002, action by action (ruling C13): each risk-increasing
+/// role-gated step is refused with `TrainingNotCurrent` naming the role and
+/// course when the signer's course has lapsed, and goes through for someone
+/// current: approving, offering a handover, confirming a control, every
+/// isolation command with a role check (define, plan, lock, verify,
+/// remove, retire) and reopening an area. (Request, Issue, Resume and a
+/// passing gas test are in `sr_cmp_001` to `sr_cmp_003`; joining an
+/// isolation is the holder's own step and has no role check.)
+#[test]
+fn sr_cmp_002_each_risk_increasing_action_refused_when_lapsed() {
+    let mut rt = runtime_with(strict_packs());
+    current(&mut rt, "ann", "permit-issuer");
+    current(&mut rt, "ivan", "permit-issuer");
+    lapsed(&mut rt, "bob", "permit-issuer");
+    lapsed(&mut rt, "fiona", "fire-watch");
+    current(&mut rt, "fran", "fire-watch");
+    lapsed(&mut rt, "lars", "isolation-authorisation");
+    train(
+        &mut rt,
+        "alice",
+        "hot-work",
+        day(2025, 1, 10),
+        Some(day(2026, 11, 23)),
+    );
+    let alice = who(&rt, "alice", &["requester"], at(7, 0));
+
+    // Approve.
+    create(&mut rt, "h1", HOT, "alice", near_plant_room(), win(8, 12));
+    go(&mut rt, &alice, "h1", Transition::Request, at(7, 0)).unwrap();
+    let bob = who(&rt, "bob", &["area-authority"], at(7, 10));
+    let r = go(&mut rt, &bob, "h1", Transition::Approve, at(7, 10));
+    assert_eq!(
+        refused(r),
+        training_not_current("area-authority", &["permit-issuer"])
+    );
+    let ann = who(&rt, "ann", &["area-authority"], at(7, 15));
+    go(&mut rt, &ann, "h1", Transition::Approve, at(7, 15)).unwrap();
+
+    // Confirm a control: a second hot work beside the approved one is
+    // approved with a fire watch to confirm.
+    create(&mut rt, "h2", HOT, "alice", near_plant_room(), win(8, 12));
+    go(&mut rt, &alice, "h2", Transition::Request, at(7, 20)).unwrap();
+    go(&mut rt, &ann, "h2", Transition::Approve, at(7, 21)).unwrap();
+    let fire_watch = permo_core::ControlKindId::new("fire-watch");
+    assert!(
+        rt.permits
+            .get(&pid("h2"))
+            .unwrap()
+            .controls
+            .iter()
+            .any(|c| c.control.kind == fire_watch)
+    );
+    let fiona = who(&rt, "fiona", &["fire-watch"], at(7, 25));
+    let r = rt.confirm_control(&fiona, &pid("h2"), &fire_watch, at(7, 25));
+    assert_eq!(
+        refused(r),
+        training_not_current("fire-watch", &["fire-watch"])
+    );
+    let fran = who(&rt, "fran", &["fire-watch"], at(7, 26));
+    rt.confirm_control(&fran, &pid("h2"), &fire_watch, at(7, 26))
+        .unwrap();
+
+    // Offer a handover: alice's requester course lapses at midnight.
+    let office = space(&rt, OFFICE);
+    create(&mut rt, "gm", GENERAL, "alice", office, night());
+    let alice = who(&rt, "alice", &["requester"], at(19, 0));
+    go(&mut rt, &alice, "gm", Transition::Request, at(19, 0)).unwrap();
+    let ann = who(&rt, "ann", &["area-authority"], at(19, 30));
+    go(&mut rt, &ann, "gm", Transition::Approve, at(19, 30)).unwrap();
+    let ivan = who(&rt, "ivan", &["issuer"], at(20, 0));
+    go(&mut rt, &ivan, "gm", Transition::Issue, at(20, 0)).unwrap();
+    let alice = who(&rt, "alice", &["requester"], next_day(0, 30));
+    let offer = Transition::Handover {
+        to: ActorId::new("carol"),
+    };
+    let r = go(&mut rt, &alice, "gm", offer, next_day(0, 30));
+    assert_eq!(refused(r), training_not_current("requester", &["hot-work"]));
+
+    // The isolation commands: lars (lapsed) is refused each, ian does it.
+    current(&mut rt, "ian", "isolation-authorisation");
+    let lars = who(&rt, "lars", &["isolation-authority"], at(10, 0));
+    let ian = who(&rt, "ian", &["isolation-authority"], at(10, 0));
+    let iso = || training_not_current("isolation-authority", &["isolation-authorisation"]);
+    let cert = CertificateId::new("C1");
+    let board = SystemId::new("lv-board");
+    assert_eq!(refused(rt.define_system(&lars, lv_board())), iso());
+    rt.define_system(&ian, lv_board()).unwrap();
+    assert_eq!(
+        refused(rt.plan_isolation(&lars, cert.clone(), vec![board.clone()])),
+        iso()
+    );
+    rt.plan_isolation(&ian, cert.clone(), vec![board.clone()])
+        .unwrap();
+    assert_eq!(
+        refused(rt.lock_point(&lars, &cert, &board, &PointId::new("b1"), at(10, 0))),
+        iso()
+    );
+    for p in ["b1", "b2"] {
+        rt.lock_point(&ian, &cert, &board, &PointId::new(p), at(10, 0))
+            .unwrap();
+    }
+    assert_eq!(refused(rt.verify_isolation(&lars, &cert, at(10, 5))), iso());
+    rt.verify_isolation(&ian, &cert, at(10, 5)).unwrap();
+    assert_eq!(
+        refused(rt.remove_isolation(&lars, &cert, at(10, 10))),
+        iso()
+    );
+    rt.remove_isolation(&ian, &cert, at(10, 10)).unwrap();
+    assert_eq!(refused(rt.retire_system(&lars, &board)), iso());
+    rt.retire_system(&ian, &board).unwrap();
+
+    // Reopen an area.
+    let bob = who(&rt, "bob", &["area-authority"], at(10, 20));
+    assert_eq!(
+        refused(rt.may_reopen_area(&bob)),
+        training_not_current("area-authority", &["permit-issuer"])
+    );
+    let ann = who(&rt, "ann", &["area-authority"], at(10, 20));
+    rt.may_reopen_area(&ann).unwrap();
+}
+
+/// SR-CMP-005 / H31: a permit created under pack 0.4.0 (no courses)
+/// carries no holder courses, and stays exempt from the holder gates after
+/// 0.5.0 is activated: its untrained holder's work is requested and issued
+/// (by an issuer trained as 0.5.0 requires), while a hot work created
+/// after the activation is refused for the same holder.
+#[test]
+fn sr_cmp_005_permit_from_old_pack_stays_exempt_after_activation() {
+    let mut rt = runtime_with(no_course_packs());
+    create(&mut rt, "old", HOT, "carol", near_plant_room(), win(8, 12));
+    rt.activate_packs(live_packs(), at(6, 30)).unwrap();
+    current(&mut rt, "ivan", "permit-issuer");
+    assert!(
+        rt.permits
+            .get(&pid("old"))
+            .unwrap()
+            .holder_requires
+            .is_empty()
+    );
+    let carol = who(&rt, "carol", &["requester"], at(7, 0));
+    go(&mut rt, &carol, "old", Transition::Request, at(7, 0)).unwrap();
+    let bob = who(&rt, "bob", &["area-authority"], at(7, 30));
+    go(&mut rt, &bob, "old", Transition::Approve, at(7, 30)).unwrap();
+    let ivan = who(&rt, "ivan", &["issuer"], at(8, 0));
+    assert_eq!(
+        go(&mut rt, &ivan, "old", Transition::Issue, at(8, 0)).unwrap(),
+        PermitState::Active
+    );
+
+    create(&mut rt, "new", HOT, "carol", near_plant_room(), win(8, 12));
+    let r = go(&mut rt, &carol, "new", Transition::Request, at(8, 10));
+    assert_eq!(refused(r), holder_not_current(&["hot-work"]));
 }

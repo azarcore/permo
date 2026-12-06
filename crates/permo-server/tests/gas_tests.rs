@@ -712,3 +712,104 @@ async fn permit_view_explains_blocked_override(_pool: PgPoolOptions, opts: PgCon
         assert_eq!(view(who, "ELEC").await["override_blocked"], Value::Null);
     }
 }
+
+/// Under a pack that marks floors (facility-maintenance 0.5.0) the gas view
+/// says so and lists every level and the site as a floor, beside the rooms;
+/// an h2s report on L2 marks the level itself. Under 0.4.0 (no
+/// `mark_floor`) only rooms are listed and `mark_floor` is false.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn gas_view_lists_floors_when_pack_marks_floors(
+    _pool: PgPoolOptions,
+    opts: PgConnectOptions,
+) {
+    let w = World::new(&opts, NAMES).await;
+    let server = w.start().await;
+    w.demo_site(&server, &grants()).await;
+    let view = get(&w, &server, "alice", &format!("{SITE}/gas")).await;
+    assert_eq!(view["mark_floor"], true, "{view}");
+    let floors: Vec<&str> = view["spaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["floor"] == true)
+        .map(|s| s["space"].as_str().unwrap())
+        .collect();
+    assert_eq!(floors, ["L1", "L2", "L3", "building"], "{view}");
+    assert_eq!(space(&view, "L2-office")["floor"], false);
+    assert_eq!(space(&view, "L2")["state"], "never_tested");
+
+    ok(
+        &w,
+        &server,
+        "alice",
+        &format!("{SITE}/gas-reports"),
+        json!({"space": "L2", "gases": ["h2s"], "note": "Smell of rotten eggs"}),
+    )
+    .await;
+    let view = get(&w, &server, "alice", &format!("{SITE}/gas")).await;
+    let level = space(&view, "L2");
+    assert_eq!(level["floor"], true, "{level}");
+    assert_eq!(level["state"], "unsafe", "{level}");
+    assert_eq!(level["sources"], json!(["GR-1"]));
+    assert_eq!(space(&view, "L2-office")["state"], "unsafe");
+    assert_eq!(space(&view, "L1")["state"], "never_tested");
+    server.stop().await;
+}
+
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn gas_view_lists_no_floors_without_mark_floor(_pool: PgPoolOptions, opts: PgConnectOptions) {
+    let w = World::new(&opts, NAMES).await;
+    let server = w.start().await;
+    let old = w
+        .store
+        .publish_pack(
+            &permo_pack::read_pack_sources(std::path::Path::new(&format!(
+                "{}/crates/permo-events/tests/golden/facility-maintenance-v4",
+                common::ROOT
+            )))
+            .unwrap(),
+            at(6, 0),
+        )
+        .await
+        .unwrap();
+    let (status, body) = w
+        .client
+        .post(
+            &server,
+            "root",
+            "/api/sites",
+            &json!({
+                "site": "demo",
+                "site_model_toml": std::fs::read_to_string(format!("{}/scenarios/sites/demo-building.toml", common::ROOT)).unwrap(),
+                "vocabulary_toml": std::fs::read_to_string(format!("{}/packs/_vocabulary/hazards.toml", common::ROOT)).unwrap(),
+                "packs": [old],
+                "admins": [w.actors["root"]],
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    ok(
+        &w,
+        &server,
+        "root",
+        &format!("{SITE}/gas-reports"),
+        json!({"space": "L2", "gases": ["h2s"], "note": "Smell of rotten eggs"}),
+    )
+    .await;
+    let view = get(&w, &server, "root", &format!("{SITE}/gas")).await;
+    assert_eq!(view["mark_floor"], false, "{view}");
+    for s in view["spaces"].as_array().unwrap() {
+        assert_eq!(s["floor"], false, "{s}");
+    }
+    // The report marked the rooms only.
+    assert_eq!(space(&view, "L2-office")["state"], "unsafe");
+    assert!(
+        view["spaces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["space"] != "L2"),
+        "{view}"
+    );
+    server.stop().await;
+}

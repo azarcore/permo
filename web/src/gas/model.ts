@@ -136,28 +136,13 @@ export function atmospheresIn(
 }
 
 /**
- * Whether the active gas pack marks floors: a report on a level or the site
- * marks that floor itself, and levels and the site may be tested.
+ * The rooms of the gas view (leaf spaces), and its floors: the levels and
+ * the site it lists, each with its own marking. The server lists every
+ * floor while the gas pack marks floors (`mark_floor`), and otherwise only
+ * one already carrying a marking, so it can still be tested and cleared.
  */
-export function marksFloors(view: GasView | undefined): boolean {
-  return view?.mark_floor === true;
-}
-
-/** The ids of the spaces with spaces beneath them: the levels and the site (the floors). */
-export function floorIds(spaces: readonly SpaceView[]): ReadonlySet<string> {
-  return new Set(spaces.flatMap((s) => (s.parent != null ? [s.parent] : [])));
-}
-
-/**
- * The floors a gas test may be recorded for, in model order: every level
- * and the site when the pack marks floors; otherwise only a floor already
- * carrying a marking (made under such a pack), so it can still be cleared.
- */
-export function testableFloors(view: GasView, spaces: readonly SpaceView[]): SpaceView[] {
-  const floors = floorIds(spaces);
-  const marked = new Set(view.spaces.map((a) => a.space));
-  const all = marksFloors(view);
-  return spaces.filter((s) => floors.has(s.id) && (all || marked.has(s.id)));
+export function roomsAndFloors(view: GasView): { rooms: SpaceAtmosphereView[]; floors: SpaceAtmosphereView[] } {
+  return { rooms: view.spaces.filter((a) => !a.floor), floors: view.spaces.filter((a) => a.floor) };
 }
 
 /**

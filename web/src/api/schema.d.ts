@@ -1177,7 +1177,8 @@ export interface components {
         };
         /**
          * @description `GET /api/sites/{site}/gas`: the gases the active pack defines, every
-         *     leaf space's atmosphere, and every test and report in log order.
+         *     leaf space's atmosphere and each floor's (a level's or the site's own
+         *     marking), and every test and report in log order.
          */
         GasView: {
             /**
@@ -1185,8 +1186,19 @@ export interface components {
              *     active pack defines gases.
              */
             gases: components["schemas"]["GasDefView"][];
+            /**
+             * @description Whether the active gas pack marks floors (`[gas_test] mark_floor`):
+             *     a report on a level or the site marks that space's own shape, and
+             *     levels and the site may be tested (competency design §5.4).
+             */
+            mark_floor: boolean;
             reports: components["schemas"]["GasReportView"][];
-            /** @description Every leaf space of the site model, in id order. */
+            /**
+             * @description In id order: every leaf space of the site model (`floor` false),
+             *     and every level or the site (`floor` true) that has an atmosphere
+             *     state or, when `mark_floor`, may be tested. A floor's state is its
+             *     own marking: a pass of it clears only that, and is never evidence.
+             */
             spaces: components["schemas"]["SpaceAtmosphereView"][];
             tests: components["schemas"]["GasTestView"][];
         };
@@ -1764,8 +1776,10 @@ export interface components {
             seq: number;
             site: string;
         };
-        /** @description The atmosphere state of a leaf space. */
+        /** @description The atmosphere state of a leaf space, or a floor's own marking. */
         SpaceAtmosphereView: {
+            /** @description A level or the site (a space with spaces beneath it), not a room. */
+            floor: boolean;
             /** @description The newest test of this space (any outcome), `GT-<n>`. */
             latest_test?: string | null;
             /**

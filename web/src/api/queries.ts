@@ -32,13 +32,7 @@ export type CertificateView = Schemas["CertificateView"];
 export type PermitSystemView = Schemas["PermitSystemView"];
 export type SystemNeed = Schemas["SystemNeed"];
 export type SystemDefinition = Schemas["SystemDefinition"];
-/**
- * `mark_floor`: whether the active gas pack marks floors (levels and the
- * site may be tested, competency design §5.4). The server does not send it
- * yet; absent reads as false, so floors are offered only once it does (or
- * when a floor already carries a marking in `spaces`).
- */
-export type GasView = Schemas["GasView"] & { mark_floor?: boolean };
+export type GasView = Schemas["GasView"];
 export type GasDefView = Schemas["GasDefView"];
 export type GasTestView = Schemas["GasTestView"];
 export type GasReportView = Schemas["GasReportView"];

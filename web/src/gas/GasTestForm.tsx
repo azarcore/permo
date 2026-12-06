@@ -23,7 +23,7 @@ import { SOFT_CARD } from "../app/soft";
 import { copy } from "../copy";
 import { Outcome } from "../outcome/Outcome";
 import { SECTION_TITLE } from "../permits/section";
-import { floorIds, gasName, gasNames, outOfLimit, parseReading, safeRange, testableFloors, useGasSign } from "./model";
+import { gasName, gasNames, outOfLimit, parseReading, roomsAndFloors, safeRange, useGasSign } from "./model";
 
 type Problem = { field: string; text: string };
 
@@ -45,12 +45,8 @@ export function GasTestForm({
   const [problems, setProblems] = useState<Problem[]>([]);
 
   const names = new Map(spaces.map((s) => [s.id, s.name]));
-  const floorSet = floorIds(spaces);
-  // Rooms: the view's spaces that are not floors (a floor marking it lists
-  // is offered with the floors).
-  const rooms = view.spaces.filter((a) => !floorSet.has(a.space));
-  const floors = testableFloors(view, spaces);
-  const floorChosen = floorSet.has(space);
+  const { rooms, floors } = roomsAndFloors(view);
+  const floorChosen = floors.some((a) => a.space === space);
   const field = (name: string) => `${id}-${name}`;
   const problemId = (name: string) => `${id}-${name}-problem`;
   const problemOf = (name: string) => problems.find((p) => p.field === name);
@@ -139,9 +135,9 @@ export function GasTestForm({
                   ))}
                 </optgroup>
                 <optgroup label={copy.gas.floors}>
-                  {floors.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
+                  {floors.map((a) => (
+                    <option key={a.space} value={a.space}>
+                      {names.get(a.space) ?? a.space}
                     </option>
                   ))}
                 </optgroup>

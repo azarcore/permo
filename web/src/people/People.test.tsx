@@ -57,7 +57,8 @@ const statements = ACTIONS.map((action, i) => ({
 
 const gasView = {
   gases: [{ id: "lel", name: "Flammable gas", unit: "% LEL", low: null, high: { value: "10", inclusive: false } }],
-  spaces: [{ space: "L1-plant", state: "never_tested", until: null, since: null, sources: [], tags: [], latest_test: null }],
+  mark_floor: false,
+  spaces: [{ space: "L1-plant", floor: false, state: "never_tested", until: null, since: null, sources: [], tags: [], latest_test: null }],
   tests: [],
   reports: [],
 };

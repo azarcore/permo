@@ -92,10 +92,12 @@ const pack = { id: "fm", version: "0.4.0" };
 
 const gasView = {
   gases,
+  mark_floor: false,
   spaces: [
-    { space: "L2-office", state: "clear", until: UNTIL, since: null, sources: [], tags: [], latest_test: "GT-1" },
+    { space: "L2-office", floor: false, state: "clear", until: UNTIL, since: null, sources: [], tags: [], latest_test: "GT-1" },
     {
       space: "L2-plant",
+      floor: false,
       state: "unsafe",
       until: null,
       since: "2026-11-23T09:30:00Z",
@@ -103,7 +105,7 @@ const gasView = {
       tags: ["flammable-atmosphere"],
       latest_test: "GT-2",
     },
-    { space: "L2-store", state: "never_tested", until: null, since: null, sources: [], tags: [], latest_test: null },
+    { space: "L2-store", floor: false, state: "never_tested", until: null, since: null, sources: [], tags: [], latest_test: null },
   ],
   tests: [
     {
@@ -346,8 +348,17 @@ describe("gas tests", () => {
     expect(within(space).queryByRole("option", { name: "Level 2" })).toBeNull();
     before.unmount();
 
-    // The pack marks floors: the level is offered with the floors, and its test is described.
-    gasAnswer = () => json(200, { ...gasView, mark_floor: true });
+    // The pack marks floors: the server lists the level as a floor, offered
+    // with the floors, and its test is described.
+    gasAnswer = () =>
+      json(200, {
+        ...gasView,
+        mark_floor: true,
+        spaces: [
+          { space: "L2", floor: true, state: "never_tested", until: null, since: null, sources: [], tags: [], latest_test: null },
+          ...gasView.spaces,
+        ],
+      });
     renderApp("/sites/s1/gas");
     form = await screen.findByRole("form", { name: "Record gas test" });
     space = within(form).getByLabelText("Space");
@@ -372,13 +383,14 @@ describe("gas tests", () => {
 
   it("gas_screen_shows_a_floor_marking", async () => {
     // A floor-wide report marked the level itself: listed as its floor marking,
-    // and testable even without the pack's flag (so it can always be cleared).
+    // and testable even after a pack without mark_floor (so it can always be cleared).
     gasAnswer = () =>
       json(200, {
         ...gasView,
         spaces: [
           {
             space: "L2",
+            floor: true,
             state: "unsafe",
             until: null,
             since: "2026-11-23T09:30:00Z",
@@ -421,6 +433,7 @@ describe("gas tests", () => {
         spaces: [
           {
             space: "L2",
+            floor: true,
             state: "unsafe",
             until: null,
             since: "2026-11-23T09:30:00Z",
@@ -605,7 +618,7 @@ describe("gas tests", () => {
     // that passes, so the client's clock decides, re-read on a timer.
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const soon = new Date(Date.now() + 60_000).toISOString();
-    const office = { space: "L2-office", state: "clear", until: soon, since: null, sources: [], tags: [], latest_test: "GT-1" };
+    const office = { space: "L2-office", floor: false, state: "clear", until: soon, since: null, sources: [], tags: [], latest_test: "GT-1" };
     gasAnswer = () => json(200, { ...gasView, spaces: [office] });
     mockFetch(...siteRoutes());
     renderApp("/sites/s1/check?space=L2-office");

@@ -19,7 +19,7 @@ import { SOFT_CARD } from "../app/soft";
 import { copy } from "../copy";
 import { whenShort } from "../permits/format";
 import { hazardWords } from "../outcome/phrases";
-import { atmospheresIn, floorIds, gasName, gasNames, passExpired, unsafeGases } from "./model";
+import { atmospheresIn, gasName, gasNames, passExpired, unsafeGases } from "./model";
 import { ReportGas } from "./ReportGas";
 
 /** The air of one leaf space: its state, and for unsafe air what made it so. */
@@ -96,7 +96,6 @@ export function AirHere({
   }
   const names = new Map(spaces.map((s) => [s.id, s.name]));
   const here = atmospheresIn(view, space.id, spaces);
-  const floors = floorIds(spaces);
   const many = here.length > 1 || (here.length === 1 && here[0]?.space !== space.id);
   const canReport = member && view.gases.length > 0;
   // A space with no leaf of the model in it, and nothing to report from: nothing to say.
@@ -112,10 +111,10 @@ export function AirHere({
         <ul className="grid gap-2">
           {here.map((a) => (
             <li key={a.space} className="grid gap-0.5 rounded-xl bg-tile px-3.5 py-2.5 text-sm">
-              {(many || floors.has(a.space)) && (
+              {(many || a.floor) && (
                 <p className="font-bold">
                   {names.get(a.space) ?? a.space}
-                  {floors.has(a.space) && ` · ${copy.gas.floorMarking}`}
+                  {a.floor && ` · ${copy.gas.floorMarking}`}
                 </p>
               )}
               <AtmosphereStatus atmosphere={a} view={view} />

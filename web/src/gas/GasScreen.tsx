@@ -23,7 +23,7 @@ import { ActorName } from "../people/ActorName";
 import { whenShort } from "../permits/format";
 import { SECTION_TITLE } from "../permits/section";
 import { GasTestForm } from "./GasTestForm";
-import { floorIds, gasName, gasNames, safeRange } from "./model";
+import { gasName, gasNames, safeRange } from "./model";
 import { ReportGas } from "./ReportGas";
 import { AtmosphereStatus } from "./SpaceAtmosphere";
 
@@ -43,7 +43,6 @@ export function GasScreen() {
     return (id: string) => byId.get(id) ?? id;
   }, [spaces]);
   const view = gas.data;
-  const floors = useMemo(() => floorIds(spaces), [spaces]);
 
   return (
     <section className="grid gap-6" aria-labelledby="gas-title">
@@ -69,14 +68,14 @@ export function GasScreen() {
                       <li key={a.space} className="grid gap-1 px-5 py-3.5 text-sm">
                         <p className="font-bold">
                           {spaceName(a.space)}
-                          {floors.has(a.space) && (
+                          {a.floor && (
                             <span className="ml-2 rounded-lg bg-tile px-2 py-0.5 text-xs font-bold">
                               {copy.gas.floorMarking}
                             </span>
                           )}
                         </p>
                         <AtmosphereStatus atmosphere={a} view={view} detail />
-                        {floors.has(a.space) && (
+                        {a.floor && (
                           <p className="text-xs text-muted-foreground">{copy.gas.floorTestNote}</p>
                         )}
                         {a.latest_test != null && (

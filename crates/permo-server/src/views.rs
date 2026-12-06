@@ -1505,13 +1505,21 @@ impl From<&Certificate> for CertificateView {
 }
 
 /// `GET /api/sites/{site}/gas`: the gases the active pack defines, every
-/// leaf space's atmosphere, and every test and report in log order.
+/// leaf space's atmosphere and each floor's (a level's or the site's own
+/// marking), and every test and report in log order.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct GasView {
     /// The gases of the active gas pack with their limits; empty when no
     /// active pack defines gases.
     pub gases: Vec<GasDefView>,
-    /// Every leaf space of the site model, in id order.
+    /// Whether the active gas pack marks floors (`[gas_test] mark_floor`):
+    /// a report on a level or the site marks that space's own shape, and
+    /// levels and the site may be tested (competency design §5.4).
+    pub mark_floor: bool,
+    /// In id order: every leaf space of the site model (`floor` false),
+    /// and every level or the site (`floor` true) that has an atmosphere
+    /// state or, when `mark_floor`, may be tested. A floor's state is its
+    /// own marking: a pass of it clears only that, and is never evidence.
     pub spaces: Vec<SpaceAtmosphereView>,
     pub tests: Vec<GasTestView>,
     pub reports: Vec<GasReportView>,
@@ -1539,11 +1547,13 @@ pub struct LimitView {
     pub inclusive: bool,
 }
 
-/// The atmosphere state of a leaf space.
+/// The atmosphere state of a leaf space, or a floor's own marking.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SpaceAtmosphereView {
     #[schema(value_type = String)]
     pub space: SpaceId,
+    /// A level or the site (a space with spaces beneath it), not a room.
+    pub floor: bool,
     /// `never_tested`; `clear` (a passing test, still valid); `expired`
     /// (cleared by a passing test whose validity has ended: not evidence,
     /// but not unsafe); `unsafe` (a failed test or report, until a passing
@@ -1646,15 +1656,35 @@ impl GasView {
                 .find(|t| &t.space == space)
                 .map(|t| t.id.to_string())
         };
+        let mark_floor = packs
+            .gas_pack()
+            .and_then(|(_, pack)| pack.gas_test.as_ref())
+            .is_some_and(|settings| settings.mark_floor);
+        let leaves = permo_mod_gas_tests::leaf_spaces(model);
+        // Floors: a level or the site with a marking (also one made under an
+        // earlier mark_floor pack, still testable: ruling C8), and every one
+        // while the pack marks floors.
+        let listed: BTreeSet<&SpaceId> = model
+            .spaces
+            .keys()
+            .filter(|id| leaves.contains(*id) || mark_floor || book.atmospheres().contains_key(*id))
+            .collect();
         GasView {
             gases: packs
                 .gas_pack()
                 .map(|(_, pack)| pack.gases.iter().map(GasDefView::from).collect())
                 .unwrap_or_default(),
-            spaces: permo_mod_gas_tests::leaf_spaces(model)
-                .iter()
-                .map(|leaf| {
-                    SpaceAtmosphereView::new(leaf, book.atmosphere(leaf), latest(leaf), now)
+            mark_floor,
+            spaces: listed
+                .into_iter()
+                .map(|space| {
+                    SpaceAtmosphereView::new(
+                        space,
+                        !leaves.contains(space),
+                        book.atmosphere(space),
+                        latest(space),
+                        now,
+                    )
                 })
                 .collect(),
             tests: book.tests().iter().map(GasTestView::from).collect(),
@@ -1682,12 +1712,14 @@ impl From<&GasDef> for GasDefView {
 impl SpaceAtmosphereView {
     fn new(
         space: &SpaceId,
+        floor: bool,
         state: &Atmosphere,
         latest_test: Option<String>,
         now: Timestamp,
     ) -> SpaceAtmosphereView {
         let mut view = SpaceAtmosphereView {
             space: space.clone(),
+            floor,
             state: "never_tested",
             until: None,
             tags: Vec::new(),

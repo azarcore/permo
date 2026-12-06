@@ -22,7 +22,7 @@ export const gettingAround: Article = {
     },
     {
       kind: "p",
-      text: "The menu on the left lists the main places: Overview, Map, Permits and Check here. Safety managers also see Overrides and Areas. The bar along the top shows where you are, a search for a permit or room, whether the live feed is working, and your account.",
+      text: "The menu on the left lists the main places: Overview, Map, Permits and Check here. Anyone with a role at the site also sees Isolations, Gas tests and People, and safety managers also see Overrides and Areas. The bar along the top shows where you are, a search for a permit or room, whether the live feed is working, and your account.",
     },
     {
       kind: "p",

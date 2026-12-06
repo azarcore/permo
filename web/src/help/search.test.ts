@@ -41,6 +41,23 @@ describe("searchArticles", () => {
     expect(searchArticles("lapsed", list, ctx)[0]?.id).toBe("exp");
   });
 
+  it("does not turn multi-word synonyms into stop-words", () => {
+    const list = [
+      art("noise", { title: "Noise", body: [{ kind: "p", text: "A list of the things over there, out of the way" }] }),
+      art("exp", { title: "Expired", keywords: ["expired"] }),
+      art("ho", { title: "Handover", keywords: ["handover"] }),
+    ];
+    expect(searchArticles("lapsed", list, ctx).map((a) => a.id)).toEqual(["exp"]);
+    expect(searchArticles("handover", list, ctx).map((a) => a.id)).toEqual(["ho"]);
+  });
+
+  it("reaches a group by typing its phrase", () => {
+    const list = [art("ho", { title: "Handover", keywords: ["handover"] }), art("x", { title: "X" })];
+    expect(searchArticles("hand over", list, ctx).map((a) => a.id)).toEqual(["ho"]);
+    const exp = [art("exp", { title: "Expired" })];
+    expect(searchArticles("out of date", exp, ctx).map((a) => a.id)).toEqual(["exp"]);
+  });
+
   it("ranks a title match above a body match", () => {
     const list = [
       art("body", { title: "Other", body: [{ kind: "p", text: "about gas tests" }] }),

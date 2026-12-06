@@ -45,7 +45,7 @@ export const forbidden: Article = {
     },
     {
       kind: "p",
-      text: "Being a site admin is not enough on its own. The admin stands in only for recording gas tests, the isolation steps, and closing and reopening areas. Approving, issuing, confirming a control, overriding and every other step need the role itself.",
+      text: "Being a site admin is not enough on its own. The admin stands in only for recording gas tests, the isolation authority's steps (define, plan, lock, verify, remove), and closing and reopening areas. Approving, issuing, confirming a control, overriding and every other step need the role itself.",
     },
     {
       kind: "steps",

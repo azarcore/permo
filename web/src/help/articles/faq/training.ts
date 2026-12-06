@@ -50,7 +50,7 @@ export const trainingNotCurrent: Article = {
     },
     {
       kind: "note",
-      text: "Stopping work never needs current training. You can still suspend work, report gas or a lost isolation, and the other steps that make the site safer.",
+      text: "Stopping work never needs current training. Where you hold the role for it, you can still suspend work. With any role at the site you can report gas or a lost isolation, and the other steps that make the site safer need no training.",
     },
     {
       kind: "who",
@@ -119,7 +119,7 @@ export const trainingExpiredWhatCanIDo: Article = {
     },
     {
       kind: "p",
-      text: "Until the course is current again, the role can't be used to request, approve, issue or resume a permit, hand one over or accept it, confirm a control, sign an emergency override, record a passing gas test, take the isolation steps that start or keep a lockout, or reopen an area. Those buttons are not offered.",
+      text: "Until the course is current again, the role can't be used to request, approve, issue or resume a permit, hand one over or accept it, confirm a control, sign an emergency override, record a passing gas test, take the isolation steps that start or keep a lockout, or reopen an area. Those buttons are not offered; for Issue, Resume and Accept handover the permit shows a line saying why.",
     },
     {
       kind: "p",

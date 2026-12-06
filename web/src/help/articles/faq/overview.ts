@@ -87,7 +87,7 @@ export const buttonMissing: Article = {
     },
     {
       kind: "p",
-      text: "Training. You hold the role, but a course it needs is not current, or the permit holder's course is not. Where Issue, Resume or Accept handover would be, the permit says which course is missing and whose. You keep the role, but you can't use it to start or continue work until the course is current again.",
+      text: "Training. You hold the role, but a course it needs is not current, or the permit holder's course is not. For Issue, Resume and Accept handover, the permit shows a line saying which course is missing and whose. For other steps, such as Approve, Hand over or confirming a control, the button is simply not offered; your own training is on the Me screen. You keep the role, but you can't use it to start or continue work until the course is current again.",
     },
     {
       kind: "p",
@@ -167,7 +167,7 @@ export const whoCanFixThis: Article = {
     {
       kind: "who",
       roles: ["site-admin"],
-      text: "Give and remove roles, record and withdraw other people's training, and change the site's rules. A site admin stands in only for recording gas tests, the isolation steps, and closing and reopening areas.",
+      text: "Give and remove roles, record and withdraw other people's training, and change the site's rules. A site admin stands in only for recording gas tests, the isolation authority's steps (define, plan, lock, verify, remove), and closing and reopening areas.",
     },
     {
       kind: "p",

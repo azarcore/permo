@@ -60,7 +60,9 @@ function HelpHome({ site, notFound }: { site: string; notFound: boolean }) {
   if (searching) {
     body =
       found.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{copy.help.noResults}</p>
+        <p role="status" className="text-sm text-muted-foreground">
+          {copy.help.noResults}
+        </p>
       ) : (
         <>
           <p role="status" className="text-sm text-muted-foreground">

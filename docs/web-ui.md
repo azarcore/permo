@@ -367,7 +367,7 @@ screens around it stay in `web/src/copy.ts` (`copy.help`).
 `permo-events` and `permo-service`, and the short list of names recorded
 elsewhere, kept in the script). `--check` (run by `scripts/check.sh`) compares
 them with `web/src/help/errorNames.json` and fails on any difference. When it
-fails, regenerate the file (`scripts/error-names.sh > web/src/help/errorNames.json`)
+fails, regenerate the file (`scripts/error-names.sh --json > web/src/help/errorNames.json`)
 and write the missing answers.
 
 ## Run the demo

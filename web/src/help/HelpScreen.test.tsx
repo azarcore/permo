@@ -81,7 +81,7 @@ describe("Help screen", () => {
     const user = userEvent.setup();
     await helpHome([]);
     await user.type(screen.getByRole("searchbox"), "zzzzqqq");
-    expect(screen.getByText(copy.help.noResults)).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(copy.help.noResults);
   });
 
   it("opens_one_article_with_related_links", async () => {

@@ -69,7 +69,7 @@ export const gasTests: Article = {
     },
     {
       kind: "p",
-      text: "Some work needs a gas test before it can be issued, such as a confined space entry. Every room the work overlaps needs a pass that still counts. The permit lists the rooms covered and the rooms not covered. When a pass runs out, work relying on it is suspended, so plan retests before then. A floor pass never counts for a permit. Work drawn partly outside the mapped rooms can never be covered. Create a new permit drawn inside the rooms, and end the old one: cancel it if it is a draft or approved, or ask an area authority to reject it if it is requested. If it had already started, it is suspended, can't be resumed, and is closed once its time ends.",
+      text: "Some work needs a gas test before it can be issued, such as a confined space entry. Every room the work overlaps needs a pass that still counts. The permit lists the rooms covered and the rooms not covered. When a pass runs out, work relying on it is suspended, so plan retests before then. A floor pass never counts for a permit. Work drawn partly outside the mapped rooms can never be covered. Create a new permit drawn inside the rooms, and end the old one: cancel it if it is a draft or approved, or ask an area authority to reject it if it is requested. If it had already started, it is suspended, can't be resumed, and expires when its time ends. An area authority must still close it, and until then it keeps blocking its space.",
     },
     {
       kind: "note",

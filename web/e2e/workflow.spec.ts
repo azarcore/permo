@@ -1170,7 +1170,7 @@ test("help_why_sheet_for_refused_fire_watch_and_search", async ({ browser }) => 
   const facts = sheet.getByRole("region", { name: "What this screen says" });
   await expect(facts).toContainText(/fire watch training expired on 9 [A-Z][a-z]+ \d{4}/i);
   await expect(sheet.getByRole("heading", { name: /training is not current/ })).toBeVisible();
-  await expect(sheet).toContainText("You can still suspend work, report gas or a lost isolation");
+  await expect(sheet).toContainText("Where you hold the role for it, you can still suspend work");
   await expect(sheet).toContainText("never sign under someone else's name");
   await expect(sheet.getByRole("link", { name: "Open in Help" })).toBeVisible();
   await axeClean(fp, "why sheet, desktop");

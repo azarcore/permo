@@ -127,6 +127,26 @@ describe("guide articles", () => {
     }
   });
 
+  it("final_review_copy_corrections", () => {
+    const all = (id: string) => bodyText(articleById(id) as Article);
+    // Suspending needs the role: the qualifier is on every statement of it.
+    expect(ARTICLES.map((a) => bodyText(a)).join("\n")).not.toContain("You can still suspend work");
+    // Only Issue, Resume and Accept handover get a line; other steps are simply not offered.
+    const missing = ARTICLES.map((a) => bodyText(a)).join("\n");
+    expect(missing).toContain("the permit shows a line saying which course is missing and whose");
+    expect(missing).toContain("the button is simply not offered");
+    // An ended gas-tested permit expires and still needs closing.
+    expect(all("gas-tests")).toContain("An area authority must still close it");
+    expect(all("gas-tests")).not.toContain("closed once its time ends");
+    // The admin stands in for the isolation authority's steps, not "the isolation steps".
+    for (const a of ARTICLES) {
+      expect(bodyText(a), a.id).not.toContain("the isolation steps, and closing");
+    }
+    expect(all("roles-and-training")).toContain("the isolation authority's steps (define, plan, lock, verify, remove)");
+    // Overrides and Areas are for named roles, not "safety managers".
+    expect(all("getting-around")).toContain("site admins and area authorities also see Overrides and Areas");
+  });
+
   it("no_bypass_advice", () => {
     const bypass = /\b(use|request|ask for) an (emergency )?override\b/i;
     for (const a of ARTICLES) {

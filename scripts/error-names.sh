@@ -2,7 +2,8 @@
 # Prints the sorted, unique names of every outcome error the server can
 # record (the `error:<Name>` of an outcome). With --check, compares them with
 # web/src/help/errorNames.json (the list the in-app help is tested against)
-# and exits 1 printing the difference.
+# and exits 1 printing the difference. With --json, prints the names as the
+# JSON array committed in that file.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -29,9 +30,11 @@ if [ "${1:-}" = "--check" ]; then
   if ! diff_out="$(diff <(printf '%s\n' "$committed") <(printf '%s\n' "$list"))"; then
     printf '%s\n' "$diff_out" >&2
     echo "error: web/src/help/errorNames.json is out of date (< committed, > server)." >&2
-    echo "       Regenerate it with: scripts/error-names.sh > web/src/help/errorNames.json, then add help for new names." >&2
+    echo "       Regenerate it with: scripts/error-names.sh --json > web/src/help/errorNames.json, then add help for new names." >&2
     exit 1
   fi
+elif [ "${1:-}" = "--json" ]; then
+  printf '%s\n' "$list" | node -e 'const l=require("fs").readFileSync(0,"utf8").split("\n").filter(Boolean);console.log(JSON.stringify(l,null,2))'
 else
   printf '%s\n' "$list"
 fi

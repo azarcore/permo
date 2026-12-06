@@ -352,7 +352,7 @@ async fn sr_cmp_010_training_lifecycle_over_http(_pool: PgPoolOptions, opts: PgC
         "FW-0",
     )
     .await;
-    let view = get(&w, &server, "bob", &format!("{SITE}/people")).await;
+    let view = get(&w, &server, "cara", &format!("{SITE}/people")).await;
     let gus = person(&view, &json!(w.actors["gus"]));
     assert_eq!(
         role(gus, "gas-tester"),
@@ -428,6 +428,34 @@ async fn sr_cmp_010_training_lifecycle_over_http(_pool: PgPoolOptions, opts: PgC
             "at": at(7, 0),
             "reason": "Certificate revoked by the provider",
         })
+    );
+    // Ruling C10: the texts are shown to the record's subject, competency
+    // assessors and site admins only; other members see null.
+    for (who, sees) in [
+        ("alice", true),
+        ("cara", true),
+        ("root", true),
+        ("gus", false),
+        ("bob", false),
+    ] {
+        let view = get(&w, &server, who, &format!("{SITE}/people")).await;
+        let record = training(person(&view, &json!(w.actors["alice"])), &hot);
+        let (certificate, reason) = if sees {
+            (json!("HW-1"), json!("Certificate revoked by the provider"))
+        } else {
+            (Value::Null, Value::Null)
+        };
+        assert_eq!(record["certificate"], certificate, "{who}: {record}");
+        assert_eq!(record["withdrawn"]["reason"], reason, "{who}: {record}");
+        // The rest of the record is the same for everyone.
+        assert_eq!(record["state"], "withdrawn", "{who}");
+        assert_eq!(record["withdrawn"]["by"], json!(w.actors["cara"]), "{who}");
+    }
+    // gus sees his own certificate, not alice's.
+    let view = get(&w, &server, "gus", &format!("{SITE}/people")).await;
+    assert_eq!(
+        training(person(&view, &json!(w.actors["gus"])), "TR-1")["certificate"],
+        "GT-4471"
     );
 
     // Withdrawing twice, an unknown record, a non-assessor: refused.
@@ -629,7 +657,7 @@ async fn erasure_blanks_certificate_keeps_record(_pool: PgPoolOptions, opts: PgC
         Some("GT-1")
     );
     assert_eq!(raw_log(&opts).await, before, "the log is unchanged");
-    let view = get(&w, &server, "bob", &format!("{SITE}/people")).await;
+    let view = get(&w, &server, "root", &format!("{SITE}/people")).await;
     let alice = person(&view, &json!(w.actors["alice"]));
     assert_eq!(alice["name"], Value::Null);
     let record = training(alice, &tr);

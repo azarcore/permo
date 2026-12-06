@@ -12,6 +12,7 @@ use permo_core::{
     PackRef, PermitId, PointId, Reading, ReasonCode, RoleId, SiteId, SpaceId, SystemId, SystemNeed,
     TimeWindow, Timestamp, TrainingRecordId,
 };
+use permo_events::SITE_ADMIN;
 use permo_events::dto::state_name;
 use permo_events::{
     Command, DecisionDto, EventBody, PackPin, ReplayError, ReplayPlan, SegmentMode, SiteState,
@@ -27,8 +28,8 @@ use permo_mod_permits::{
 };
 use permo_mod_zones::SiteModel;
 use permo_pack::{
-    ControlDef, GasDef, GasTestRule, IsolationRule, Limit, OverrideRules, PackSet, PermitTypeDef,
-    StatementDef, TransitionName, WorkTypeDef, statement_hash,
+    COMPETENCY_ASSESSOR, ControlDef, GasDef, GasTestRule, IsolationRule, Limit, OverrideRules,
+    PackSet, PermitTypeDef, StatementDef, TransitionName, WorkTypeDef, statement_hash,
 };
 use permo_spatial::Shape;
 use permo_store::{SaltedText, TrainingText, TrainingTexts, VerifyReport};
@@ -2023,7 +2024,8 @@ pub struct TrainingView {
     pub expires_on: NaiveDate,
     pub state: TrainingStateView,
     /// The certificate reference; null once the person was erased (the
-    /// record and its hash stay).
+    /// record and its hash stay), and null for a viewer who is not the
+    /// record's subject, a competency assessor or a site admin.
     pub certificate: Option<String>,
     #[schema(value_type = String)]
     pub recorded_by: ActorId,
@@ -2039,7 +2041,8 @@ pub struct WithdrawalView {
     pub by: ActorId,
     #[schema(value_type = String, format = DateTime)]
     pub at: Timestamp,
-    /// Why; null once the person was erased.
+    /// Why; null once the person was erased, and null for a viewer who is
+    /// not the record's subject, a competency assessor or a site admin.
     pub reason: Option<String>,
 }
 
@@ -2074,13 +2077,43 @@ impl TrainingView {
     }
 }
 
+/// Who reads the people view, for the visibility of the training texts
+/// (ruling C10).
+#[derive(Debug, Clone)]
+pub struct TextViewer {
+    pub actor: ActorId,
+    /// Holds (is granted) `competency-assessor` or the site admin role,
+    /// training current or not (ruling C11).
+    pub privileged: bool,
+}
+
+impl TextViewer {
+    /// `actor` as `state` grants its roles.
+    pub fn of(state: &SiteState, actor: &ActorId) -> TextViewer {
+        TextViewer {
+            actor: actor.clone(),
+            privileged: state.roles.has(actor, COMPETENCY_ASSESSOR)
+                || state.roles.has(actor, SITE_ADMIN),
+        }
+    }
+
+    /// Whether the certificate and reason texts of a record of `subject`
+    /// are shown: to the subject, competency assessors and site admins.
+    pub fn sees_texts_of(&self, subject: &ActorId) -> bool {
+        self.privileged || &self.actor == subject
+    }
+}
+
 impl PeopleView {
     /// Everyone holding a role in `state` or with a training record there,
-    /// at `now`, named by `names` and with the stored `texts`.
+    /// at `now`, named by `names` and with the stored `texts`, as `viewer`
+    /// may see them: the texts of a record are null unless the viewer is
+    /// its subject, a competency assessor or a site admin (ruling C10).
     pub fn new(
         state: &SiteState,
         names: &BTreeMap<ActorId, Option<String>>,
         texts: &BTreeMap<String, TrainingTexts>,
+        viewer: &TextViewer,
         now: Timestamp,
     ) -> PeopleView {
         let packs = state.runtime.site.packs();
@@ -2121,7 +2154,13 @@ impl PeopleView {
                         training: records
                             .iter()
                             .filter(|r| &r.actor == actor)
-                            .map(|r| TrainingView::new(r, texts.get(r.id.as_str()), now))
+                            .map(|r| {
+                                let shown = viewer
+                                    .sees_texts_of(&r.actor)
+                                    .then(|| texts.get(r.id.as_str()))
+                                    .flatten();
+                                TrainingView::new(r, shown, now)
+                            })
                             .collect(),
                     }
                 })

@@ -56,7 +56,7 @@ use crate::views::{
 };
 use crate::views::{
     ActivationPreviewRequest, ActivationPreviewView, LostRoleView, PeopleView,
-    RecordTrainingRequest, WithdrawTrainingRequest,
+    RecordTrainingRequest, TextViewer, WithdrawTrainingRequest,
 };
 use crate::views::{
     DefineSystemRequest, GasView, IsolationsView, JoinIsolationRequest, LockPointRequest,
@@ -1533,7 +1533,8 @@ async fn gas(
 
 /// `GET /people`: the courses of the active packs and everyone with a role
 /// or a training record, with their roles' usability and their records
-/// (texts from the erasable store; null once erased). Names never come
+/// (texts from the erasable store; null once erased, and shown only to the
+/// record's subject, competency assessors and site admins). Names never come
 /// from, nor go into, the event log.
 async fn people(
     State(state): State<AppState>,
@@ -1547,10 +1548,12 @@ async fn people(
         .actor_names(&PeopleView::actors(&snapshot.state))
         .await?;
     let texts = state.store.training_texts(&site).await?;
+    let viewer = TextViewer::of(&snapshot.state, &principal.actor);
     Ok(Json(PeopleView::new(
         &snapshot.state,
         &names,
         &texts,
+        &viewer,
         state.clock.now(),
     )))
 }

@@ -519,7 +519,7 @@ export interface paths {
         };
         /**
          * People: everyone's roles and training records
-         * @description Any site member. The courses of the active packs; then everyone holding a role or with a training record, in actor-id order: the display name (null when none or erased), each granted role with whether it is usable now (every course it requires is current; the site admin role always is) and the courses missing for it, and each training record with its state now (current; expiring: its last day within 30 days; expired; withdrawn), its certificate reference and any withdrawal reason (null once the person was erased: the record and its hash stay).
+         * @description Any site member. The courses of the active packs; then everyone holding a role or with a training record, in actor-id order: the display name (null when none or erased), each granted role with whether it is usable now (every course it requires is current; the site admin role always is) and the courses missing for it, and each training record with its state now (current; expiring: its last day within 30 days; expired; withdrawn), its certificate reference and any withdrawal reason (null once the person was erased: the record and its hash stay; and null unless the caller is the record's subject, a competency assessor or a site admin, by granted role).
          */
         get: operations["people"];
         put?: never;
@@ -1880,7 +1880,8 @@ export interface components {
         TrainingView: {
             /**
              * @description The certificate reference; null once the person was erased (the
-             *     record and its hash stay).
+             *     record and its hash stay), and null for a viewer who is not the
+             *     record's subject, a competency assessor or a site admin.
              */
             certificate?: string | null;
             course: string;
@@ -1967,7 +1968,10 @@ export interface components {
             /** Format: date-time */
             at: string;
             by: string;
-            /** @description Why; null once the person was erased. */
+            /**
+             * @description Why; null once the person was erased, and null for a viewer who is
+             *     not the record's subject, a competency assessor or a site admin.
+             */
             reason?: string | null;
         };
         /** @description A work type of the catalog. */

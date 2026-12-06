@@ -1306,4 +1306,16 @@ export const copy = {
     constraint: (c: string) => `A site rule (${c}) is not met.`,
     cannotCheck: (message: string) => `Permo couldn't check this: ${message}`,
   },
+
+  help: {
+    /** The small link beside a refusal, a blocked step or a reason line. */
+    why: "Why?",
+    /** The help sheet's title. */
+    sheetTitle: "Help",
+    /** The lines the screen already shows, repeated at the top of the sheet. */
+    facts: "What this screen says",
+    openInHelp: "Open in Help",
+    close: "Close",
+    whoCanDoThis: "Who can do this:",
+  },
 } as const;

@@ -37,6 +37,7 @@ import { useNow } from "../app/useNow";
 import { IdPill, SOFT_CARD } from "../app/soft";
 import { copy, localName, roleLabel } from "../copy";
 import { passExpired } from "../gas/model";
+import { WhyLink } from "../help/WhyLink";
 import { useShownCurrent } from "../live/LiveProvider";
 import { VERDICT_GLYPH, VERDICT_ICON, VERDICT_LINE } from "../map/AnswerPanel";
 import { roomsOverlapping } from "../map/plan";
@@ -216,7 +217,7 @@ function Permit({
             {rooms[0] !== undefined && (
               <RightNow site={site} p={p} room={rooms[0]} />
             )}
-            <SideBlocks p={p} current={permitCurrent} />
+            <SideBlocks site={site} p={p} current={permitCurrent} />
           </div>
         )}
 
@@ -478,7 +479,7 @@ function RightNow({
   );
 }
 
-function SideBlocks({ p, current }: { p: PermitView; current: boolean }) {
+function SideBlocks({ site, p, current }: { site: string; p: PermitView; current: boolean }) {
   const ov = p.override ?? null;
   const handover = p.pending_handover ?? null;
   return (
@@ -515,10 +516,15 @@ function SideBlocks({ p, current }: { p: PermitView; current: boolean }) {
         p.override_blocked !== "" && (
           // Where the override button would be: why the server refuses it
           // (gas, unsafe air, lockout, isolation). Ink, not a safety colour.
-          <Card className={cn(SOFT_CARD, "p-5")}>
+          <Card className={cn(SOFT_CARD, "flex-row items-start justify-between gap-2 p-5")}>
             <p className="border-l-4 border-foreground pl-2 text-sm font-semibold">
               {copy.permits.overrideBlocked(p.override_blocked)}
             </p>
+            <WhyLink
+              site={site}
+              helpKey="override-blocked"
+              facts={[copy.permits.overrideBlocked(p.override_blocked)]}
+            />
           </Card>
         )}
 

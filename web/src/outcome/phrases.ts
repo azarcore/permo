@@ -160,6 +160,16 @@ function single(reason: Reason, ctx: PhraseContext): ReasonLine {
   return { ...singleText(reason, ctx), helpKey: helpKeyOf([reason]) };
 }
 
+/**
+ * A line's case facts for its help sheet: the line, then each server message
+ * the screen shows under it (once each, none repeating the line).
+ */
+export function lineFacts(line: ReasonLine): string[] {
+  const facts = [line.text];
+  for (const r of line.reasons) if (!facts.includes(r.message)) facts.push(r.message);
+  return facts;
+}
+
 export function phraseReasons(reasons: readonly Reason[], ctx: PhraseContext): ReasonLine[] {
   // Slots keep the order of each group's first reason.
   const slots: ({ permit: string; reasons: Reason[] } | { reason: Reason })[] = [];

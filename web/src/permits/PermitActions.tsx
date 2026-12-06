@@ -28,6 +28,7 @@ import { Outcome } from "../outcome/Outcome";
 import { actorLabel } from "../people/ActorName";
 import { useNow } from "../app/useNow";
 import { evidenceMissing, evidenceOutside } from "../gas/model";
+import { WhyLink } from "../help/WhyLink";
 import { useSystemNames } from "../isolations/model";
 import { useSignedAction, type Signature } from "../sign/useSignedAction";
 import { missingIsolation } from "./PermitIsolation";
@@ -284,18 +285,24 @@ export function PermitActions({
               )}
             </p>
           ))}
-          {blockedLines.map((b) => (
-            // permit__blocked is a test hook. Ink, not a safety colour.
-            <p
-              key={`blocked-${b.transition}`}
-              className="permit__blocked border-l-4 border-foreground pl-2 text-sm font-semibold"
-            >
-              {copy.permits.stepBlocked(
-                transitionButton(b.transition),
-                b.reason,
-              )}
-            </p>
-          ))}
+          {blockedLines.map((b) => {
+            const line = copy.permits.stepBlocked(
+              transitionButton(b.transition),
+              b.reason,
+            );
+            return (
+              <div
+                key={`blocked-${b.transition}`}
+                className="flex items-start justify-between gap-2"
+              >
+                {/* permit__blocked is a test hook. Ink, not a safety colour. */}
+                <p className="permit__blocked border-l-4 border-foreground pl-2 text-sm font-semibold">
+                  {line}
+                </p>
+                <WhyLink site={site} helpKey="blocked-step" facts={[line]} />
+              </div>
+            );
+          })}
           {gasLines.map((t) => (
             <p
               key={`gas-${t}`}

@@ -8,6 +8,8 @@ import { json, mockFetch, on } from "../test/harness";
 
 import type { Decision } from "../api/events";
 import type { PermitView, SpaceView } from "../api/queries";
+import { copy } from "../copy";
+import { answerFor } from "../help/articles";
 import type { PhraseContext } from "../outcome/phrases";
 import { AnswerPanel } from "./AnswerPanel";
 
@@ -80,6 +82,19 @@ describe("AnswerPanel", () => {
       expect(screen.getByText(`server says ${t}`)).toBeVisible();
     }
     expect(screen.getByText(/Answered by the Permo server at/)).toBeInTheDocument();
+  });
+
+  it("reason_line_why_opens_its_family_answer_with_the_line_first", async () => {
+    mockFetch();
+    show();
+    await userEvent.click(screen.getByRole("button", { name: copy.help.why }));
+    const sheet = await screen.findByRole("dialog");
+    const facts = within(sheet).getByRole("list", { name: copy.help.facts });
+    expect(within(facts).getByText(/is under way here/)).toBeInTheDocument();
+    for (const t of ["flammable-atmosphere", "ignition", "sparks"]) {
+      expect(within(facts).getByText(`server says ${t}`)).toBeInTheDocument();
+    }
+    expect(within(sheet).getByRole("heading", { name: answerFor("hazard").title })).toBeInTheDocument();
   });
 
   it("picked_time_red_wording", () => {

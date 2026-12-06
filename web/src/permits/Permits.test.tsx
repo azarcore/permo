@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TOKEN_KEY } from "../api/auth";
 import { copy, PERMIT_STATES, stateName } from "../copy";
+import { answerFor } from "../help/articles";
 import {
   json,
   mockFetch,
@@ -461,12 +462,67 @@ describe("permits", () => {
     mockFetch(...siteRoutes());
     await openDetail();
     const actions = await screen.findByRole("region", { name: "Actions" });
-    expect(within(actions).queryAllByRole("button")).toHaveLength(0);
+    // No step button: only the line's Why? link.
+    expect(
+      within(actions)
+        .queryAllByRole("button")
+        .filter((b) => b.textContent !== copy.help.why),
+    ).toHaveLength(0);
     expect(
       within(actions).getByText(
         "Issue is refused: Your training for the Issuer role is not current: Permit issuer authorisation.",
       ),
     ).toHaveClass("permit__blocked");
+  });
+
+  it("blocked_step_why_opens_the_blocked_step_answer", async () => {
+    const user = userEvent.setup();
+    const line =
+      "Issue is refused: Your training for the Issuer role is not current: Permit issuer authorisation.";
+    current = permitView({
+      state: "approved",
+      approved: true,
+      blocked: [
+        {
+          transition: "issue",
+          reason: "Your training for the Issuer role is not current: Permit issuer authorisation",
+        },
+      ],
+    });
+    mockFetch(...siteRoutes());
+    await openDetail();
+    const actions = await screen.findByRole("region", { name: "Actions" });
+    await user.click(within(actions).getByRole("button", { name: copy.help.why }));
+    const sheet = await screen.findByRole("dialog");
+    expect(within(sheet).getByText(line)).toBeInTheDocument();
+    expect(
+      within(sheet).getByRole("heading", { name: answerFor("blocked-step").title }),
+    ).toBeInTheDocument();
+  });
+
+  it("override_blocked_why_opens_the_override_blocked_answer", async () => {
+    const user = userEvent.setup();
+    current = permitView({
+      state: "active",
+      approved: true,
+      override_blocked: "No passing gas test covers Level 2 plant room",
+    });
+    mockFetch(...siteRoutes());
+    await openDetail();
+    const line = await screen.findByText(
+      copy.permits.overrideBlocked("No passing gas test covers Level 2 plant room"),
+    );
+    const card = line.parentElement as HTMLElement;
+    await user.click(within(card).getByRole("button", { name: copy.help.why }));
+    const sheet = await screen.findByRole("dialog");
+    expect(
+      within(sheet).getByText(
+        copy.permits.overrideBlocked("No passing gas test covers Level 2 plant room"),
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(sheet).getByRole("heading", { name: answerFor("override-blocked").title }),
+    ).toBeInTheDocument();
   });
 
   it("phone_action_buttons_are_44px_tall", async () => {

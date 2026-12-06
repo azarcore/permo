@@ -12,6 +12,7 @@ import type { EventBody, Outcome as OutcomeValue, TrainingRefusal } from "../api
 import { usePeople } from "../api/queries";
 import { useNow } from "../app/useNow";
 import { copy } from "../copy";
+import { WhyLink } from "../help/WhyLink";
 import { refusalLines } from "../people/model";
 import { Verdict } from "../verdict/Verdict";
 import { explain, type ExplainContext } from "./explain";
@@ -41,13 +42,16 @@ export function Outcome({
   /** Move focus to the title when shown (e.g. a dialog's last step). */
   autoFocus?: boolean;
 }) {
+  const { site = "" } = useParams();
   const titleId = useId();
   const titleRef = useRef<HTMLHeadingElement>(null);
   const outcome = outcomeOf(event);
   const decision = context?.decision ?? ("decision" in event ? event.decision : null);
   const transition = event.kind === "permit_transitioned" ? event.transition.name : undefined;
-  const { title, details } = explain(outcome, { transition, ...context, decision });
+  const { title, details, helpKey } = explain(outcome, { transition, ...context, decision });
   const refused = isRefusal(event);
+  const showTraining = refusal != null && outcome.result === "error" && TRAINING_ERRORS.has(outcome.error);
+  const trainingLines = useTrainingLines(site, showTraining ? refusal : null);
   const showVerdict =
     refused &&
     decision !== null &&
@@ -92,8 +96,12 @@ export function Outcome({
           <Verdict value={decision.verdict} current />
         </div>
       )}
-      {refusal != null && outcome.result === "error" && TRAINING_ERRORS.has(outcome.error) && (
-        <TrainingLines refusal={refusal} />
+      {trainingLines.length > 0 && (
+        <ul className="grid gap-1 pl-1 text-sm font-semibold">
+          {trainingLines.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
       )}
       {details.length > 0 && (
         <ul className="grid list-disc gap-1 pl-5 text-sm">
@@ -102,7 +110,15 @@ export function Outcome({
           ))}
         </ul>
       )}
-      {refused && <p className="text-xs text-muted-foreground">{copy.outcome.recorded}</p>}
+      {refused && (
+        <div className="flex flex-wrap items-center justify-between gap-x-3">
+          <p className="text-xs text-muted-foreground">{copy.outcome.recorded}</p>
+          {helpKey !== undefined && site !== "" && (
+            // The case facts are the lines shown above, as shown.
+            <WhyLink site={site} helpKey={helpKey} facts={[...trainingLines, ...details]} />
+          )}
+        </div>
+      )}
     </section>
   );
 }
@@ -110,19 +126,12 @@ export function Outcome({
 /**
  * Each course of a training refusal in plain words ("Your gas testing
  * training expired on 3 March 2026"), read from the people view; the
- * course names alone while it loads or when it could not be read.
+ * course names alone while it loads or when it could not be read. None
+ * without a refusal to show.
  */
-function TrainingLines({ refusal }: { refusal: TrainingRefusal }) {
-  const { site = "" } = useParams();
+function useTrainingLines(site: string, refusal: TrainingRefusal | null): string[] {
   const { actor } = useAuth();
-  const people = usePeople(site, { enabled: site !== "" });
+  const people = usePeople(site, { enabled: site !== "" && refusal !== null });
   const now = useNow();
-  const lines = refusalLines(refusal, people.data, actor, now);
-  return (
-    <ul className="grid gap-1 pl-1 text-sm font-semibold">
-      {lines.map((line) => (
-        <li key={line}>{line}</li>
-      ))}
-    </ul>
-  );
+  return refusal === null ? [] : refusalLines(refusal, people.data, actor, now);
 }

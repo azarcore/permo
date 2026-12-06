@@ -108,4 +108,11 @@ describe("explain", () => {
       "The statement changed. Please read it again.",
     );
   });
+  it("help_key_is_the_error_name_or_generic", () => {
+    expect(explain({ result: "error", error: "TrainingNotCurrent" }).helpKey).toBe("TrainingNotCurrent");
+    expect(explain({ result: "error", error: "Zzz" }).helpKey).toBe("generic");
+    expect(explain({ result: "ok" }).helpKey).toBeUndefined();
+    expect(explain({ result: "state", state: "active" }).helpKey).toBeUndefined();
+    expect(explain({ result: "later" } as unknown as Parameters<typeof explain>[0]).helpKey).toBe("generic");
+  });
 });

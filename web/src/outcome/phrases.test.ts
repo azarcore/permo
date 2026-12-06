@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Reason } from "../api/events";
 import type { AreaView, PermitView } from "../api/queries";
-import { familyOf, hazardWords, phraseReasons, REASON_FAMILIES, type PhraseContext } from "./phrases";
+import { familyOf, hazardWords, lineFacts, phraseReasons, REASON_FAMILIES, type PhraseContext } from "./phrases";
 
 const r = (
   code: string,
@@ -30,6 +30,17 @@ const line = (reasons: Reason[]) => {
   if (!l) throw new Error("no line");
   return l;
 };
+
+describe("lineFacts", () => {
+  it("the_line_then_each_message_once", () => {
+    const hz = ["ignition", "sparks"].map((t) => r(`hazard:${t}`, ["permit:GAS-1"]));
+    const l = line([...hz, r("hazard:sparks", ["permit:GAS-1"])]);
+    expect(lineFacts(l)).toEqual([l.text, "server: hazard:ignition", "server: hazard:sparks"]);
+    // A line that is the server's message is not repeated.
+    const unknown = line([r("zzz", [], "Something new.")]);
+    expect(lineFacts(unknown)).toEqual(["Something new."]);
+  });
+});
 
 describe("phraseReasons", () => {
   it("groups_hazards_by_permit", () => {

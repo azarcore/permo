@@ -14,7 +14,8 @@ import type { SpaceView } from "../api/queries";
 import { paths } from "../app/paths";
 import { ID_PILL } from "../app/soft";
 import { copy, localName } from "../copy";
-import { phraseReasons, type PhraseContext } from "../outcome/phrases";
+import { WhyLink } from "../help/WhyLink";
+import { lineFacts, phraseReasons, type PhraseContext } from "../outcome/phrases";
 import { whenShort } from "../permits/format";
 import { shownVerdict, type VerdictShown } from "../verdict/Verdict";
 
@@ -109,7 +110,13 @@ export function PhoneVerdict({
         {shown === "unknown" && greyReason !== null && <p className="font-semibold">{greyReason}</p>}
       </div>
       {shown !== "unknown" && (
-        <p className="my-3 text-[1.0625rem]">{first === undefined ? copy.phone.noReasons : first.text}</p>
+        // The Why? sits beside the reason, below the verdict block: never on it.
+        <div className="my-3 flex items-start justify-between gap-2">
+          <p className="text-[1.0625rem]">{first === undefined ? copy.phone.noReasons : first.text}</p>
+          {first !== undefined && (
+            <WhyLink site={site} helpKey={first.helpKey} facts={lineFacts(first)} className="-mt-2" />
+          )}
+        </div>
       )}
       {decision.controls.length > 0 && shown !== "unknown" && (
         <>
@@ -132,7 +139,10 @@ export function PhoneVerdict({
           <ul className="grid gap-3">
             {lines.map((l, i) => (
               <li key={`${l.text}-${i}`}>
-                {!l.reasons.some((r) => r.message === l.text) && <p className="font-semibold">{l.text}</p>}
+                <div className="flex items-start justify-between gap-2">
+                  {!l.reasons.some((r) => r.message === l.text) && <p className="font-semibold">{l.text}</p>}
+                  <WhyLink site={site} helpKey={l.helpKey} facts={lineFacts(l)} className="-mt-2 ml-auto" />
+                </div>
                 <ul className="mt-1 grid gap-2 border-l-2 border-hairline pl-3">
                   {l.reasons.map((r, j) => (
                     <li key={`${r.code}-${j}`}>

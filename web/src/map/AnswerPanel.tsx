@@ -18,8 +18,9 @@ import { useMembers, type SpaceView } from "../api/queries";
 import { paths } from "../app/paths";
 import { IdPill, SOFT_CARD } from "../app/soft";
 import { copy, localName } from "../copy";
+import { WhyLink } from "../help/WhyLink";
 import { actorLabel } from "../people/ActorName";
-import { phraseReasons, type PhraseContext } from "../outcome/phrases";
+import { lineFacts, phraseReasons, type PhraseContext } from "../outcome/phrases";
 import { whenShort } from "../permits/format";
 import { shownVerdict, type VerdictShown } from "../verdict/Verdict";
 
@@ -165,15 +166,18 @@ export function AnswerPanel({
                 <ul className="answer__reasons grid gap-3">
                   {lines.map((l, i) => (
                     <li key={`${l.text}-${i}`} className="grid gap-0.5">
-                      <p className="text-sm font-medium">
-                        {l.text}
-                        {l.reasons.length > 1 && (
-                          <span className="font-normal text-muted-foreground">
-                            {" "}
-                            {copy.answer.reasonCount(l.reasons.length)}
-                          </span>
-                        )}
-                      </p>
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="text-sm font-medium">
+                          {l.text}
+                          {l.reasons.length > 1 && (
+                            <span className="font-normal text-muted-foreground">
+                              {" "}
+                              {copy.answer.reasonCount(l.reasons.length)}
+                            </span>
+                          )}
+                        </p>
+                        <WhyLink site={site} helpKey={l.helpKey} facts={lineFacts(l)} className="-mt-2.5 md:-mt-1.5" />
+                      </div>
                       <Disclosure label={copy.answer.details}>
                         <ul className="mt-1 grid gap-2 border-l-2 border-hairline pl-3">
                           {l.reasons.map((r, j) => (

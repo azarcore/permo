@@ -21,6 +21,8 @@ export interface ExplainContext {
 export interface Explanation {
   title: string;
   details: string[];
+  /** The help answer's key: the error name, "generic" for one this client does not know, none for success. */
+  helpKey: string | undefined;
 }
 
 function lookup(table: Record<string, string>, code: string): string | undefined {
@@ -56,18 +58,22 @@ function errorDetails(code: string, ctx: ExplainContext): string[] {
 export function explain(outcome: Outcome, ctx: ExplainContext = {}): Explanation {
   switch (outcome.result) {
     case "ok":
-      return { title: copy.outcome.done, details: [] };
+      return { title: copy.outcome.done, details: [], helpKey: undefined };
     case "state":
-      return { title: copy.outcome.doneState(outcome.state), details: [] };
+      return { title: copy.outcome.doneState(outcome.state), details: [], helpKey: undefined };
     case "error": {
       const title = lookup(copy.outcome.errors, outcome.error);
       if (title === undefined) {
-        return { title: copy.outcome.unknownTitle, details: [copy.outcome.unknownCode(outcome.error)] };
+        return {
+          title: copy.outcome.unknownTitle,
+          details: [copy.outcome.unknownCode(outcome.error)],
+          helpKey: "generic",
+        };
       }
-      return { title, details: errorDetails(outcome.error, ctx) };
+      return { title, details: errorDetails(outcome.error, ctx), helpKey: outcome.error };
     }
   }
   // An outcome shape this client does not know: never read as success.
   const result = String((outcome as { result?: unknown }).result);
-  return { title: copy.outcome.unknownTitle, details: [copy.outcome.unknownCode(result)] };
+  return { title: copy.outcome.unknownTitle, details: [copy.outcome.unknownCode(result)], helpKey: "generic" };
 }

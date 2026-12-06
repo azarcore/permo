@@ -11,6 +11,7 @@ import { TOKEN_KEY } from "../api/auth";
 import { AppProviders, makeQueryClient } from "../app/App";
 import { AppRoutes } from "../app/routes";
 import { copy } from "../copy";
+import { answerFor } from "../help/articles";
 import { whenShort } from "../permits/format";
 import { json, mockFetch, on, renderApp, type Route, type SeenRequest } from "../test/harness";
 
@@ -273,6 +274,37 @@ describe("check here", () => {
     fireEvent.click(screen.getByRole("button", { name: copy.check.otherWork }));
     expect(await screen.findByRole("button", { name: "Electrical work" })).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Level 2 plant room" })).toBeNull();
+  });
+
+  it("unsafe_air_reason_has_a_why_link_to_the_unsafe_air_answer", async () => {
+    const unsafe = {
+      verdict: "red",
+      controls: [],
+      reasons: [
+        {
+          code: "atmosphere-unsafe:L2-plant",
+          source: "core",
+          message: "Level 2 plant room",
+          related: ["L2-plant"],
+        },
+      ],
+      evaluated_at: "2026-11-23T10:00:00Z",
+      packs: [],
+    };
+    mockFetch(...siteRoutes(answerWith(unsafe)));
+    renderApp("/sites/s1/check");
+    const result = await checkSpace("Level 2 plant room", "Hot work");
+    await waitFor(() => expect(within(result).getByText(copy.phone.word.red)).toBeInTheDocument());
+    // The first is beside the reason under the verdict (the rest are behind "Why").
+    const [why] = within(result).getAllByRole("button", { name: copy.help.why });
+    fireEvent.click(why as HTMLElement);
+    const sheet = await screen.findByRole("dialog");
+    expect(within(sheet).getByText(copy.reasons.atmosphereUnsafe("Level 2 plant room"))).toBeInTheDocument();
+    expect(
+      within(sheet).getByRole("heading", { name: answerFor("atmosphere-unsafe").title }),
+    ).toBeInTheDocument();
+    // Never a way around unsafe air.
+    expect(sheet.textContent?.toLowerCase()).not.toMatch(/override (it|this|the air)/);
   });
 
   it("check_late_answer_is_not_shown_for_another_choice", async () => {

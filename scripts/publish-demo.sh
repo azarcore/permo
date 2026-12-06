@@ -13,8 +13,8 @@
 # of index.html, so a deep link (/permo/sites/demo/permits/GAS-1) opened or
 # reloaded on Pages loads the app instead of GitHub's 404 page. The publishing
 # commit uses the project's public no-reply identity. A real publish refuses
-# uncommitted changes and any origin other than github.com/azarcore/permo;
-# --dry-run needs no remote at all.
+# uncommitted changes, untracked files under web/ and any origin other than
+# github.com/azarcore/permo; --dry-run needs no remote at all.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
@@ -56,6 +56,10 @@ origin_ok() {
   [ "$rest" = "$EXPECTED_REPO" ]
 }
 
+# Files under web/ that git neither tracks nor ignores, one per line. The build
+# reads web/, so a real publish would ship them in a demo no commit holds.
+untracked_web() { git -C "$1" ls-files --others --exclude-standard -- web/; }
+
 self_test() {
   local u=git x=x pw=secret fails=0 url
   # The user parts are variables so no address-like text sits in this file.
@@ -70,6 +74,18 @@ self_test() {
     "http://github.com/$EXPECTED_REPO" ""; do
     origin_ok "$url" && { echo "self-test: accepted $url" >&2; fails=1; }
   done
+  # The untracked-files check: ignored files (node_modules) and files outside
+  # web/ do not count; a new file under web/ does.
+  local repo
+  repo=$(mktemp -d)
+  git -C "$repo" init --quiet
+  printf 'web/node_modules/\n' >"$repo/.gitignore"
+  mkdir -p "$repo/web/src" "$repo/web/node_modules/pkg"
+  touch "$repo/web/node_modules/pkg/index.js" "$repo/notes.txt"
+  [ -z "$(untracked_web "$repo")" ] || { echo "self-test: ignored or outside files counted as untracked under web/" >&2; fails=1; }
+  touch "$repo/web/src/new.ts"
+  [ "$(untracked_web "$repo")" = "web/src/new.ts" ] || { echo "self-test: an untracked file under web/ was missed" >&2; fails=1; }
+  rm -rf "$repo"
   [ "$fails" -eq 0 ] && echo "publish-demo: self-test ok"
   return "$fails"
 }
@@ -103,6 +119,16 @@ if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
     exit 1
   fi
   echo "publish-demo: note: uncommitted changes (allowed for a dry run only)"
+fi
+UNTRACKED=$(untracked_web "$ROOT")
+if [ -n "$UNTRACKED" ]; then
+  if [ "$DRY_RUN" -eq 0 ]; then
+    echo "publish-demo: untracked files under web/ would be built into the demo but no commit holds them;" \
+      "commit, ignore or remove them first:" >&2
+    printf '%s\n' "$UNTRACKED" | sed 's/^/  /' >&2
+    exit 1
+  fi
+  echo "publish-demo: note: untracked files under web/ (allowed for a dry run only)"
 fi
 COMMIT=$(git rev-parse --short HEAD)
 

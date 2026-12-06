@@ -286,7 +286,7 @@ impl SiteRuntime {
     /// The roles that may do pack role `role`'s job: `role`, and the site
     /// admin while `role` requires no course (with requirements, the admin
     /// acts in it only with its training, competency design §5.3).
-    fn pack_role_job(&self, role: &'static str) -> Vec<&'static str> {
+    pub fn pack_role_job(&self, role: &'static str) -> Vec<&'static str> {
         if self
             .site
             .packs()
@@ -1428,11 +1428,11 @@ impl SiteRuntime {
 
 #[cfg(all(feature = "test-engine-variant", not(debug_assertions)))]
 compile_error!(
-    "the `test-engine-variant` feature (test-only engine variant 0.5.1-test) must never be in a release build"
+    "the `test-engine-variant` feature (test-only engine variant 0.6.1-test) must never be in a release build"
 );
 
 /// **Test-only** (feature `test-engine-variant`, enabled through
-/// `permo-events/test-engine-variant`): the extra rule of engine `0.5.1-test`. It
+/// `permo-events/test-engine-variant`): the extra rule of engine `0.6.1-test`. It
 /// refuses (Red) every check of work type
 /// `facility-maintenance/gas-line-work`, which engine 0.3.0 allows when
 /// nothing conflicts, so a permit 0.3.0 made Active is suspended by the
@@ -1486,7 +1486,7 @@ pub mod test_variant {
                         constraint: CONSTRAINT_ID.into(),
                     },
                     source: CONSTRAINT_ID.into(),
-                    message: "engine 0.5.1-test refuses gas-line work".into(),
+                    message: "engine 0.6.1-test refuses gas-line work".into(),
                     related: vec![],
                 }],
             })

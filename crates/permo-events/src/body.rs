@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use chrono::NaiveDate;
 use permo_core::{Reading, SystemNeed, Timestamp};
 use permo_spatial::Shape;
 use serde::{Deserialize, Serialize};
@@ -13,8 +14,8 @@ use crate::dto::{
 use crate::effects::{Effects, Snapshot};
 
 /// `signature` (on `PacksActivated`, `PermitTransitioned`,
-/// `ControlConfirmed`, `PermitOverridden`, the isolation and the gas events) is the
-/// signature presented with the command, recorded
+/// `ControlConfirmed`, `PermitOverridden`, the isolation, gas and training
+/// events) is the signature presented with the command, recorded
 /// as given (also when the command failed because of it); `None` when none
 /// was presented (outcome `SignatureRequired`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -322,6 +323,38 @@ pub enum EventBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         effects: Option<Effects>,
     },
+    /// Training recorded (competency design §5.2): its inputs (dates as
+    /// `YYYY-MM-DD`; `expires_on` as given, `None` for the course's
+    /// default), and `record`, the id the runtime assigned (`TR-<n>`;
+    /// `None` when the command failed). Nothing is re-checked: training
+    /// gates actions, not running work. Engine 0.6.0 on.
+    TrainingRecorded {
+        by: String,
+        actor: String,
+        course: String,
+        passed_on: NaiveDate,
+        expires_on: Option<NaiveDate>,
+        certificate_sha256: String,
+        record: Option<String>,
+        now: Timestamp,
+        outcome: OutcomeDto,
+        signature: Option<SignatureDto>,
+        /// The state this event produced. See [`Effects`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effects: Option<Effects>,
+    },
+    /// Training record `record` withdrawn. Engine 0.6.0 on.
+    TrainingWithdrawn {
+        by: String,
+        record: String,
+        reason_sha256: String,
+        now: Timestamp,
+        outcome: OutcomeDto,
+        signature: Option<SignatureDto>,
+        /// The state this event produced. See [`Effects`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effects: Option<Effects>,
+    },
     /// The site moved from engine `from` to the newer engine `to`. System
     /// event (no actor, no signature) like `Ticked`: `rechecks` are the
     /// re-check results of every live permit under the new engine.
@@ -363,7 +396,9 @@ macro_rules! with_effects_slot {
             | EventBody::IsolationRemoved { effects: $slot, .. }
             | EventBody::IsolationLost { effects: $slot, .. }
             | EventBody::GasTestRecorded { effects: $slot, .. }
-            | EventBody::GasReported { effects: $slot, .. } => $some,
+            | EventBody::GasReported { effects: $slot, .. }
+            | EventBody::TrainingRecorded { effects: $slot, .. }
+            | EventBody::TrainingWithdrawn { effects: $slot, .. } => $some,
             EventBody::SiteCreated { .. }
             | EventBody::CheckRecorded { .. }
             | EventBody::EngineUpgraded { .. } => None,
@@ -399,6 +434,8 @@ impl EventBody {
             EventBody::IsolationLost { .. } => "isolation_lost",
             EventBody::GasTestRecorded { .. } => "gas_test_recorded",
             EventBody::GasReported { .. } => "gas_reported",
+            EventBody::TrainingRecorded { .. } => "training_recorded",
+            EventBody::TrainingWithdrawn { .. } => "training_withdrawn",
         }
     }
 
@@ -442,7 +479,9 @@ impl EventBody {
             | EventBody::IsolationRemoved { by, .. }
             | EventBody::IsolationLost { by, .. }
             | EventBody::GasTestRecorded { by, .. }
-            | EventBody::GasReported { by, .. } => Some(by),
+            | EventBody::GasReported { by, .. }
+            | EventBody::TrainingRecorded { by, .. }
+            | EventBody::TrainingWithdrawn { by, .. } => Some(by),
             EventBody::SiteCreated { .. }
             | EventBody::Ticked { .. }
             | EventBody::EngineUpgraded { .. } => None,
@@ -475,7 +514,9 @@ impl EventBody {
             | EventBody::IsolationRemoved { now, .. }
             | EventBody::IsolationLost { now, .. }
             | EventBody::GasTestRecorded { now, .. }
-            | EventBody::GasReported { now, .. } => Some(*now),
+            | EventBody::GasReported { now, .. }
+            | EventBody::TrainingRecorded { now, .. }
+            | EventBody::TrainingWithdrawn { now, .. } => Some(*now),
         }
     }
 }

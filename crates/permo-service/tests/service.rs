@@ -970,6 +970,45 @@ async fn sr_aud_009_unknown_actor_rejected(pool: PgPool) {
     assert_eq!(store.head(&site()).await.unwrap().0, 2);
 }
 
+fn record_training(trainee: &str) -> Command {
+    Command::RecordTraining {
+        actor: ActorId::new(trainee),
+        course: permo_core::CourseId::new("permit-issuer"),
+        passed_on: chrono::NaiveDate::from_ymd_opt(2026, 1, 15).unwrap(),
+        expires_on: None,
+        certificate_sha256: permo_events::text_hash("PI-0042"),
+        signature: None,
+    }
+}
+
+/// Competency design §5.2: training of an unknown or erased person is
+/// refused, as a grant to one is, and nothing is recorded; a registered
+/// trainee's training is recorded.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn record_training_of_unknown_trainee_rejected(pool: PgPool) {
+    let store = store_of(pool).await;
+    let mut svc = created(&store).await;
+    let unknown = |r: &Result<EventBody, ServiceError>, who: &str| matches!(r, Err(ServiceError::UnknownActor(a)) if a.as_str() == who);
+    let r = run(&mut svc, Some("root"), at(7, 0), record_training("mallory")).await;
+    assert!(unknown(&r, "mallory"), "{r:?}");
+    store
+        .erase_actor(&ActorId::new("carol"), at(6, 30))
+        .await
+        .unwrap();
+    let r = run(&mut svc, Some("root"), at(7, 0), record_training("carol")).await;
+    assert!(unknown(&r, "carol"), "{r:?}");
+    assert_eq!(store.head(&site()).await.unwrap().0, 1);
+    assert!(svc.state().runtime.competency.records().is_empty());
+    let r = run(&mut svc, Some("root"), at(7, 1), record_training("ivan"))
+        .await
+        .unwrap();
+    assert!(
+        matches!(&r, EventBody::TrainingRecorded { record: Some(id), .. } if id == "TR-1"),
+        "{r:?}"
+    );
+    assert_eq!(store.head(&site()).await.unwrap().0, 2);
+}
+
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn sr_aud_009_erased_actor_rejected_as_holder_and_grantee(pool: PgPool) {
     let store = store_of(pool).await;

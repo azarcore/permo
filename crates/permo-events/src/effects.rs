@@ -10,7 +10,8 @@
 //! and reopened, every system and isolation certificate defined or changed
 //! (engine 0.4.0 on; whole values), every gas test and gas report recorded
 //! and every space (a leaf, or a level or the site marked floor-wide) whose
-//! atmosphere state changed (engine 0.5.0 on; whole values), the active
+//! atmosphere state changed (engine 0.5.0 on; whole values), every training
+//! record recorded or withdrawn (engine 0.6.0 on; whole values), the active
 //! packs and the signer's resolved role.
 //!
 //! **Rebuilt, not recorded:** an activity's hazard effect volumes, its reach
@@ -22,7 +23,9 @@
 //!
 //! **Consistency checks** (all in [`apply`], each refusal an
 //! `Inconsistent { seq, reason }`): time never goes backwards; a signer role
-//! is held by the acting actor before the event, and role, pack and area
+//! is held by the acting actor before the event and, unless the action makes
+//! the site safer, usable at the event's time (its courses current in the
+//! recorded training records; competency design §5.3), and role, pack and area
 //! changes come with the role that authorises them; packs change only by a
 //! successful activation of exactly those pins; removed activities exist and
 //! rebuilt reaches match; areas closed and reopened match the zone
@@ -51,17 +54,25 @@
 //! the gas book is well formed and agrees with the site's atmosphere
 //! activities, no ActiveOverridden permit's decision carries
 //! `AtmosphereUnsafe`, and after an evidence-syncing event no running
-//! permit lacks valid gas-test evidence.
+//! permit lacks valid gas-test evidence; a successful Request, Issue,
+//! Resume, AcceptHandover or override passes the holder gate at the event's
+//! time; a training record is recorded or withdrawn only by a successful
+//! training command, as the competency book makes it; a confirmation is
+//! signed by its control's confirming role and an override by the override
+//! authority.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use chrono::NaiveDate;
 use permo_core::{
-    ActivityId, ActorId, CertificateId, Control, ControlKindId, Decision, GasId, GasReportId,
-    GasTestId, HazardTag, ModuleId, Need, PackRef, PermitId, PointId, Reading, Reason, ReasonCode,
-    RoleId, SpaceId, SystemId, SystemNeed, TimeWindow, Timestamp, Verdict, WorkTypeId,
+    ActivityId, ActorId, CertificateId, Control, ControlKindId, CourseId, Decision, GasId,
+    GasReportId, GasTestId, HazardTag, ModuleId, Need, PackRef, PermitId, PointId, Reading, Reason,
+    ReasonCode, RoleId, SpaceId, SystemId, SystemNeed, TimeWindow, Timestamp, TrainingRecordId,
+    Verdict, WorkTypeId,
 };
 use permo_engine::{Activity, IndexedActivity};
-use permo_mod_gas_tests::{Atmosphere, GasBook, GasReport, GasTest, Outcome};
+use permo_mod_competency::{CompetencyBook, TrainingRecord, Withdrawal};
+use permo_mod_gas_tests::{Atmosphere, GasBook, GasReport, GasTest, Outcome, leaf_spaces};
 use permo_mod_isolations::{
     Certificate, CertificateState, IsolationBook, IsolationPoint, PointLock, System,
 };
@@ -69,7 +80,7 @@ use permo_mod_permits::{
     AttachedControl, Override, OverrideOrigin, PendingHandover, Permit, PermitState, Signature,
     Transition, transition_allowed, unconfirmed_evidence,
 };
-use permo_pack::{GasTestRule, IsolationRule, Pack, TransitionName};
+use permo_pack::{COMPETENCY_ASSESSOR, GasTestRule, IsolationRule, Pack, TransitionName};
 use permo_runtime::GAS_TESTER;
 use permo_spatial::{Aabb, Shape};
 use serde::{Deserialize, Serialize};
@@ -129,6 +140,10 @@ pub struct Effects {
     /// the site marked floor-wide under a `mark_floor` gas pack.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub atmospheres: Vec<AtmosphereRecord>,
+    /// Every training record the event recorded or withdrew, whole, in
+    /// record order (engine 0.6.0 on).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub training: Vec<TrainingRecordRecord>,
     /// The active pack pins after the event.
     pub packs: Vec<PackPin>,
     /// The role the acting actor was authorised by, when the command
@@ -192,6 +207,11 @@ pub struct PermitOrigin {
     /// false).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gas_test_required: bool,
+    /// The courses the creating pack version requires of the permit's
+    /// holder, in id order (competency design §5.3; engine 0.6.0 on,
+    /// omitted when none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holder_requires: Vec<String>,
 }
 
 /// A system after the event (isolations design §5.1).
@@ -357,6 +377,48 @@ impl GasRecord {
     }
 }
 
+/// A training record's withdrawal (competency design §5.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WithdrawalRecord {
+    pub by: String,
+    pub at: Timestamp,
+    /// Hex SHA-256 of the reason text.
+    pub reason_sha256: String,
+}
+
+/// A training record, whole (competency design §5.2). Dates are
+/// `YYYY-MM-DD`; `expires_on` is the last valid day.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrainingRecordRecord {
+    pub id: String,
+    pub actor: String,
+    pub course: String,
+    pub passed_on: NaiveDate,
+    pub expires_on: NaiveDate,
+    /// Hex SHA-256 of the certificate text.
+    pub certificate_sha256: String,
+    pub recorded_by: String,
+    pub recorded_at: Timestamp,
+    pub withdrawn: Option<WithdrawalRecord>,
+}
+
+/// Every training record of a site, in record order: a checkpoint's
+/// training records; omitted from a checkpoint when there are none.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompetencyRecord {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub records: Vec<TrainingRecordRecord>,
+}
+
+impl CompetencyRecord {
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "name", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PermitStateRecord {
@@ -480,6 +542,10 @@ pub struct Snapshot {
     /// omitted when there are none).
     #[serde(default, skip_serializing_if = "GasRecord::is_empty")]
     pub gas: GasRecord,
+    /// Every training record (engine 0.6.0 on; omitted when there are
+    /// none).
+    #[serde(default, skip_serializing_if = "CompetencyRecord::is_empty")]
+    pub competency: CompetencyRecord,
 }
 
 // ---- conversions ----
@@ -689,6 +755,15 @@ impl CertificateRecord {
     }
 }
 
+/// The courses `names` lists, which must be unique and in id order.
+fn course_set(names: &[String]) -> Result<BTreeSet<CourseId>, String> {
+    if ordered(names.iter().map(String::as_str)) {
+        Ok(names.iter().map(CourseId::new).collect())
+    } else {
+        Err("holder courses repeat or are out of order".into())
+    }
+}
+
 fn tag_names(tags: &BTreeSet<HazardTag>) -> Vec<String> {
     tags.iter().map(|t| t.as_str().to_string()).collect()
 }
@@ -880,6 +955,67 @@ impl GasRecord {
     }
 }
 
+impl From<&TrainingRecord> for TrainingRecordRecord {
+    fn from(r: &TrainingRecord) -> TrainingRecordRecord {
+        TrainingRecordRecord {
+            id: r.id.as_str().to_string(),
+            actor: r.actor.as_str().to_string(),
+            course: r.course.as_str().to_string(),
+            passed_on: r.passed_on,
+            expires_on: r.expires_on,
+            certificate_sha256: r.certificate_sha256.clone(),
+            recorded_by: r.recorded_by.as_str().to_string(),
+            recorded_at: r.recorded_at,
+            withdrawn: r.withdrawn.as_ref().map(|w| WithdrawalRecord {
+                by: w.by.as_str().to_string(),
+                at: w.at,
+                reason_sha256: w.reason_sha256.clone(),
+            }),
+        }
+    }
+}
+
+impl TrainingRecordRecord {
+    fn to_record(&self) -> TrainingRecord {
+        TrainingRecord {
+            id: TrainingRecordId::new(self.id.clone()),
+            actor: ActorId::new(self.actor.clone()),
+            course: CourseId::new(self.course.clone()),
+            passed_on: self.passed_on,
+            expires_on: self.expires_on,
+            certificate_sha256: self.certificate_sha256.clone(),
+            recorded_by: ActorId::new(self.recorded_by.clone()),
+            recorded_at: self.recorded_at,
+            withdrawn: self.withdrawn.as_ref().map(|w| Withdrawal {
+                by: ActorId::new(w.by.clone()),
+                at: w.at,
+                reason_sha256: w.reason_sha256.clone(),
+            }),
+        }
+    }
+}
+
+impl CompetencyRecord {
+    fn of(book: &CompetencyBook) -> CompetencyRecord {
+        CompetencyRecord {
+            records: book
+                .records()
+                .iter()
+                .map(TrainingRecordRecord::from)
+                .collect(),
+        }
+    }
+
+    fn to_book(&self) -> CompetencyBook {
+        CompetencyBook::from_parts(
+            self.records
+                .iter()
+                .map(TrainingRecordRecord::to_record)
+                .collect(),
+        )
+    }
+}
+
 fn pin_ref(p: &PinRef) -> Result<PackRef, String> {
     let version = semver::Version::parse(&p.version)
         .map_err(|e| format!("pack {}@{}: {e}", p.id, p.version))?;
@@ -996,6 +1132,11 @@ impl PermitRecord {
                 systems: p.systems.clone(),
                 isolation_required: p.isolation_required,
                 gas_test_required: p.gas_test_required,
+                holder_requires: p
+                    .holder_requires
+                    .iter()
+                    .map(|c| c.as_str().to_string())
+                    .collect(),
             }),
             state: PermitStateRecord::from(&p.state),
             approved: p.approved,
@@ -1034,9 +1175,12 @@ impl PermitRecord {
                         .map_err(|e| format!("permit {}: {e}", self.id))?,
                     pin_ref(&o.pack)?,
                     o.systems.clone(),
-                    // Holder courses are not recorded yet (competency
-                    // Task 5 adds them to the origin).
-                    (o.isolation_required, o.gas_test_required, BTreeSet::new()),
+                    (
+                        o.isolation_required,
+                        o.gas_test_required,
+                        course_set(&o.holder_requires)
+                            .map_err(|e| format!("permit {}: {e}", self.id))?,
+                    ),
                 ),
                 (Some(p), None) => (
                     p.permit_type.clone(),
@@ -1143,6 +1287,7 @@ pub(crate) struct Before {
     roles: RoleBook,
     isolations: IsolationBook,
     gas: GasBook,
+    competency: CompetencyBook,
 }
 
 impl Before {
@@ -1163,6 +1308,7 @@ impl Before {
             roles: state.roles.clone(),
             isolations: state.runtime.isolations.clone(),
             gas: state.runtime.gas.clone(),
+            competency: state.runtime.competency.clone(),
         }
     }
 }
@@ -1189,7 +1335,9 @@ fn outcome_of(body: &EventBody) -> Option<&OutcomeDto> {
         | EventBody::IsolationRemoved { outcome, .. }
         | EventBody::IsolationLost { outcome, .. }
         | EventBody::GasTestRecorded { outcome, .. }
-        | EventBody::GasReported { outcome, .. } => Some(outcome),
+        | EventBody::GasReported { outcome, .. }
+        | EventBody::TrainingRecorded { outcome, .. }
+        | EventBody::TrainingWithdrawn { outcome, .. } => Some(outcome),
         EventBody::SiteCreated { .. }
         | EventBody::CheckRecorded { .. }
         | EventBody::EngineUpgraded { .. } => None,
@@ -1269,13 +1417,51 @@ fn syncs_evidence(body: &EventBody) -> bool {
         )
 }
 
-/// The role an isolation-authority command (define, retire, plan, lock,
-/// verify, remove) was authorised by.
-fn isolation_signer(roles: &RoleBook, by: &str) -> String {
+/// The role `by` did pack role `role`'s job with, in an action that needs
+/// the role usable: the site admin while `role` requires no course (as
+/// before competency, so logs of packs without courses record the same
+/// signer), otherwise `role` itself, which the admin then acts in with its
+/// training (competency design §5.3).
+fn job_signer(roles: &RoleBook, after: &SiteState, by: &str, role: &'static str) -> String {
+    let admin = roles.has(&ActorId::new(by), SITE_ADMIN);
+    if admin && after.runtime.pack_role_job(role).contains(&SITE_ADMIN) {
+        SITE_ADMIN.to_string()
+    } else {
+        role.to_string()
+    }
+}
+
+/// The role `by` was authorised by in an action that needs only `role` or
+/// the site admin held (it makes the site safer): the site admin, or
+/// `role`.
+fn held_signer(roles: &RoleBook, by: &str, role: &str) -> String {
     if roles.has(&ActorId::new(by), SITE_ADMIN) {
         SITE_ADMIN.to_string()
     } else {
-        ISOLATION_AUTHORITY.to_string()
+        role.to_string()
+    }
+}
+
+/// Whether the event's signer acted to make the site safer, so needed its
+/// role only held, training current or not (competency design §5.3): the
+/// stopping transitions, closing an area, leaving an isolation, a failed or
+/// incomplete gas test and withdrawing training. Every other signer needed
+/// its role usable at the event's time.
+fn signer_reduces_risk(body: &EventBody, effects: &Effects) -> bool {
+    use TransitionName as T;
+    match body {
+        EventBody::PermitTransitioned { transition, .. } => matches!(
+            Transition::from(transition).name(),
+            T::Suspend | T::Cancel | T::Reject | T::Complete | T::Close
+        ),
+        EventBody::AreaClosed { .. }
+        | EventBody::IsolationLeft { .. }
+        | EventBody::TrainingWithdrawn { .. } => true,
+        EventBody::GasTestRecorded { .. } => effects
+            .gas_tests
+            .first()
+            .is_some_and(|t| t.outcome != GasOutcomeRecord::Pass),
+        _ => false,
     }
 }
 
@@ -1293,12 +1479,9 @@ fn signer_role(before: &Before, after: &SiteState, body: &EventBody) -> Option<S
         EventBody::PacksActivated { .. }
         | EventBody::RoleGranted { .. }
         | EventBody::RoleRevoked { .. } => Some(SITE_ADMIN.to_string()),
-        EventBody::AreaClosed { by, .. } | EventBody::AreaReopened { by, .. } => {
-            if before.roles.has(&ActorId::new(by.clone()), SITE_ADMIN) {
-                Some(SITE_ADMIN.to_string())
-            } else {
-                Some(AREA_AUTHORITY.to_string())
-            }
+        EventBody::AreaClosed { by, .. } => Some(held_signer(&before.roles, by, AREA_AUTHORITY)),
+        EventBody::AreaReopened { by, .. } => {
+            Some(job_signer(&before.roles, after, by, AREA_AUTHORITY))
         }
         EventBody::PermitTransitioned { permit, .. } => {
             let id = PermitId::new(permit.clone());
@@ -1323,13 +1506,24 @@ fn signer_role(before: &Before, after: &SiteState, body: &EventBody) -> Option<S
         | EventBody::IsolationPlanned { by, .. }
         | EventBody::PointLocked { by, .. }
         | EventBody::IsolationVerified { by, .. }
-        | EventBody::IsolationRemoved { by, .. } => Some(isolation_signer(&before.roles, by)),
+        | EventBody::IsolationRemoved { by, .. } => {
+            Some(job_signer(&before.roles, after, by, ISOLATION_AUTHORITY))
+        }
         EventBody::GasTestRecorded { by, .. } => {
-            if before.roles.has(&ActorId::new(by.clone()), SITE_ADMIN) {
-                Some(SITE_ADMIN.to_string())
+            let pass = after
+                .runtime
+                .gas
+                .tests()
+                .last()
+                .is_some_and(|t| t.outcome == Outcome::Pass);
+            Some(if pass {
+                job_signer(&before.roles, after, by, GAS_TESTER)
             } else {
-                Some(GAS_TESTER.to_string())
-            }
+                held_signer(&before.roles, by, GAS_TESTER)
+            })
+        }
+        EventBody::TrainingRecorded { by, .. } | EventBody::TrainingWithdrawn { by, .. } => {
+            Some(held_signer(&before.roles, by, COMPETENCY_ASSESSOR))
         }
         // The holder leaves without a role; anyone else needs one.
         EventBody::IsolationLeft { by, permit, .. } => {
@@ -1424,6 +1618,15 @@ pub(crate) fn compute(before: &Before, after: &SiteState, body: &EventBody) -> E
         .filter(|(space, a)| before.gas.atmospheres().get(*space) != Some(*a))
         .map(|(space, a)| AtmosphereRecord::of(space, a))
         .collect();
+    let training = after
+        .runtime
+        .competency
+        .records()
+        .iter()
+        .enumerate()
+        .filter(|(i, r)| before.competency.records().get(*i) != Some(*r))
+        .map(|(_, r)| TrainingRecordRecord::from(r))
+        .collect();
     Effects {
         permits,
         activities_added,
@@ -1437,6 +1640,7 @@ pub(crate) fn compute(before: &Before, after: &SiteState, body: &EventBody) -> E
         gas_tests,
         gas_reports,
         atmospheres,
+        training,
         packs: after.packs.clone(),
         signer_role: signer_role(before, after, body),
     }
@@ -1489,6 +1693,7 @@ pub(crate) fn snapshot(state: &SiteState) -> Snapshot {
                 .collect(),
         },
         gas: GasRecord::of(&state.runtime.gas),
+        competency: CompetencyRecord::of(&state.runtime.competency),
     }
 }
 
@@ -1549,6 +1754,7 @@ pub(crate) fn check_state(state: &SiteState) -> Result<(), String> {
     }
     check_isolations(state)?;
     check_gas(state)?;
+    check_competency(&state.runtime.competency)?;
     // A checkpoint is taken right after the upgrade's re-check synced every
     // permit's evidence.
     check_gas_invariants(state, state.last_now, true)?;
@@ -1616,6 +1822,36 @@ fn check_gas(state: &SiteState) -> Result<(), String> {
         .collect();
     if !on_site.into_iter().eq(book.activities(model).iter()) {
         return Err("the site's atmosphere activities differ from the gas book's".into());
+    }
+    Ok(())
+}
+
+/// The training records are well formed (competency design §5.2): numbered
+/// `TR-1…` in record order; none recorded or withdrawn by its own subject;
+/// each passed no later than the day it was recorded and expiring after
+/// that pass; a withdrawal no earlier than its recording. The course is
+/// not required to be in the active packs: an activation may drop it.
+fn check_competency(book: &CompetencyBook) -> Result<(), String> {
+    for (i, r) in book.records().iter().enumerate() {
+        let id = &r.id;
+        if id.as_str() != format!("TR-{}", i + 1) {
+            return Err(format!("training record {id} is out of sequence"));
+        }
+        let self_made =
+            r.recorded_by == r.actor || r.withdrawn.as_ref().is_some_and(|w| w.by == r.actor);
+        if self_made {
+            return Err(format!(
+                "training record {id} is recorded or withdrawn by its own subject"
+            ));
+        }
+        if r.passed_on > r.recorded_at.date_naive() || r.expires_on <= r.passed_on {
+            return Err(format!("training record {id} has impossible dates"));
+        }
+        if r.withdrawn.as_ref().is_some_and(|w| w.at < r.recorded_at) {
+            return Err(format!(
+                "training record {id} is withdrawn before it was recorded"
+            ));
+        }
     }
     Ok(())
 }
@@ -1840,6 +2076,28 @@ pub(crate) fn fill_checkpoint(
                 record.id
             )));
         }
+        let courses: BTreeSet<&str> = pt.holder_requires.iter().map(|c| c.as_str()).collect();
+        if !o.holder_requires.iter().map(String::as_str).eq(courses) {
+            return Err(fail(format!(
+                "permit {}: holder_requires differs from its pack's",
+                record.id
+            )));
+        }
+    }
+    // A test or an atmosphere state of a level or the site exists only once
+    // a pack marking floors was active (competency design §5.4; a marking
+    // then stays testable under a later pack without it, ruling C8).
+    let leaves = leaf_spaces(&state.runtime.model);
+    let floor = |space: &str| !leaves.contains(&SpaceId::new(space));
+    let floor_records = cp.gas.tests.iter().any(|t| floor(&t.space))
+        || cp.gas.atmospheres.iter().any(|a| floor(&a.space));
+    let marked_floors = history
+        .iter()
+        .any(|p| p.gas_test.as_ref().is_some_and(|g| g.mark_floor));
+    if floor_records && !marked_floors {
+        return Err(fail(
+            "floor-wide gas records, but no pack marking floors was ever active".into(),
+        ));
     }
     let recorded: Vec<(String, TransitionName, String)> = cp
         .signing
@@ -1884,6 +2142,7 @@ fn fill_state(state: &mut SiteState, cp: &Snapshot) -> Result<(), String> {
     let held = state.runtime.isolations.held();
     state.runtime.site.set_held_systems(held);
     state.runtime.gas = cp.gas.to_book()?;
+    state.runtime.competency = cp.competency.to_book();
     for record in &cp.activities {
         let activity = record.to_activity()?;
         let id = activity.id.clone();
@@ -2026,7 +2285,8 @@ fn rechecked_unsafe_air(body: &EventBody, id: &str) -> bool {
 /// `required`: whether the active packs require isolation for the type of
 /// a permit this event creates (its recorded `isolation_required`).
 /// `gas_required`: whether they require a gas test for it (its recorded
-/// `gas_test_required`). `gas_lost`: the permit has, after the event, an
+/// `gas_test_required`). `holder_courses`: the courses they require of
+/// its holder (its recorded `holder_requires`). `gas_lost`: the permit has, after the event, an
 /// evidence-linked control not confirmed and valid at the event's time,
 /// which the event's evidence sync suspends it by the system for from
 /// Active or ActiveOverridden.
@@ -2039,6 +2299,7 @@ fn check_permit(
     lost_joined: bool,
     required: bool,
     gas_required: bool,
+    holder_courses: &BTreeSet<CourseId>,
     gas_lost: bool,
 ) -> Result<(), String> {
     let id = after.id.as_str();
@@ -2065,6 +2326,7 @@ fn check_permit(
             && after.systems == *systems
             && after.isolation_required == required
             && after.gas_test_required == gas_required
+            && after.holder_requires == *holder_courses
             && after.signatures.is_empty()
             && after.overrides.is_empty();
         return if origin_ok {
@@ -2511,7 +2773,10 @@ fn apply_isolations(
     ok: bool,
     signer: Option<&str>,
 ) -> Result<(), String> {
-    let authority = matches!(signer, Some(SITE_ADMIN | ISOLATION_AUTHORITY));
+    // The isolation authority's job: the site admin only while that role
+    // requires no course (competency design §5.3).
+    let job = state.runtime.pack_role_job(ISOLATION_AUTHORITY);
+    let authority = signer.is_some_and(|r| job.contains(&r));
     let needs_authority = matches!(
         body,
         EventBody::SystemDefined { .. }
@@ -2614,7 +2879,19 @@ fn apply_gas(
             now,
             ..
         } => {
-            if !matches!(signer, Some(SITE_ADMIN | GAS_TESTER)) {
+            // A pass needs the gas tester's job (the site admin only while
+            // that role requires no course); a fail or incomplete test the
+            // role or the site admin held.
+            let pass = effects
+                .gas_tests
+                .first()
+                .is_some_and(|t| t.outcome == GasOutcomeRecord::Pass);
+            let allowed = if pass {
+                rt.pack_role_job(GAS_TESTER)
+            } else {
+                vec![GAS_TESTER, SITE_ADMIN]
+            };
+            if !signer.is_some_and(|r| allowed.contains(&r)) {
                 return Err("a gas test without the gas tester role".into());
             }
             let ([record], []) = (effects.gas_tests.as_slice(), effects.gas_reports.as_slice())
@@ -2749,6 +3026,145 @@ fn apply_gas(
     Ok(())
 }
 
+/// The holder gate, re-derived from the recorded training at the event's
+/// time (competency design §5.3): a successful Request, Issue or Resume,
+/// or an override, needs the holder's `holder_requires` courses current,
+/// and an AcceptHandover the new holder's (the acting actor `by`).
+fn check_holder_gate(
+    state: &SiteState,
+    prior: &Permit,
+    body: &EventBody,
+    by: Option<&ActorId>,
+    now: Timestamp,
+) -> Result<(), String> {
+    use TransitionName as T;
+    if prior.holder_requires.is_empty() {
+        return Ok(());
+    }
+    let holder = match target(body, prior.id.as_str()) {
+        Target::Transition(t, OutcomeDto::State { .. }) => match Transition::from(t).name() {
+            T::Request | T::Issue | T::Resume => Some(&prior.holder),
+            T::AcceptHandover => by,
+            _ => None,
+        },
+        Target::Override(OutcomeDto::State { .. }) => Some(&prior.holder),
+        _ => None,
+    };
+    let Some(holder) = holder else {
+        return Ok(());
+    };
+    let missing = state
+        .runtime
+        .competency
+        .missing(holder, &prior.holder_requires, now);
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "permit {}: holder {holder} lacks current training ({})",
+            prior.id,
+            missing
+                .iter()
+                .map(|c| c.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+    }
+}
+
+/// Applies the recorded training records of `body`, checking them against
+/// the command (competency design §5.2): only a successful training command
+/// records any, exactly one record, signed by a competency assessor or the
+/// site admin; a recording is the record the command makes (the next id
+/// `TR-<n>`, as the event names it, its inputs, actor and time, the expiry
+/// the course gives, never by its subject), a withdrawal the named record
+/// withdrawn by the actor at the event's time (never by its subject).
+fn apply_training(
+    state: &mut SiteState,
+    body: &EventBody,
+    effects: &Effects,
+    ok: bool,
+    signer: Option<&str>,
+) -> Result<(), String> {
+    let training_event = matches!(
+        body,
+        EventBody::TrainingRecorded { .. } | EventBody::TrainingWithdrawn { .. }
+    );
+    if !(ok && training_event) {
+        return if effects.training.is_empty() {
+            Ok(())
+        } else {
+            Err("training changed without a training command".into())
+        };
+    }
+    if !matches!(signer, Some(SITE_ADMIN | COMPETENCY_ASSESSOR)) {
+        return Err("training recorded without the competency assessor role".into());
+    }
+    let [record] = effects.training.as_slice() else {
+        return Err("a training command records exactly one training record".into());
+    };
+    let recorded = record.to_record();
+    let mut probe = state.runtime.competency.clone();
+    let expected = match body {
+        EventBody::TrainingRecorded {
+            by,
+            actor,
+            course,
+            passed_on,
+            expires_on,
+            certificate_sha256,
+            record: id,
+            now,
+            ..
+        } => {
+            let expected = probe
+                .record(
+                    state.runtime.site.packs(),
+                    &ActorId::new(actor.clone()),
+                    &CourseId::new(course.clone()),
+                    *passed_on,
+                    *expires_on,
+                    certificate_sha256.clone(),
+                    &ActorId::new(by.clone()),
+                    *now,
+                )
+                .map_err(|e| format!("training record {}: {e}", record.id))?
+                .clone();
+            if id.as_deref() != Some(expected.id.as_str()) {
+                return Err(format!(
+                    "training record {} is not the next record {}",
+                    record.id, expected.id
+                ));
+            }
+            expected
+        }
+        EventBody::TrainingWithdrawn {
+            by,
+            record: id,
+            reason_sha256,
+            now,
+            ..
+        } => probe
+            .withdraw(
+                &TrainingRecordId::new(id.clone()),
+                reason_sha256.clone(),
+                &ActorId::new(by.clone()),
+                *now,
+            )
+            .map_err(|e| format!("training record {id}: {e}"))?
+            .clone(),
+        _ => unreachable!("not a training event"),
+    };
+    if recorded != expected {
+        return Err(format!(
+            "training record {} is not the one the command recorded",
+            record.id
+        ));
+    }
+    state.runtime.competency = probe;
+    Ok(())
+}
+
 /// Applies `effects` of `body` (event `seq`) to `state`, checking that the
 /// event is consistent with the state it applies to. Never runs the
 /// engine's decision logic, the permit lifecycle or the re-checks. On error
@@ -2788,8 +3204,22 @@ pub(crate) fn apply(
         if !ok {
             return Err(fail(format!("signer role {role} on a failed command")));
         }
-        if !state.roles.has(by, role) {
+        // Re-derived from the recorded state at the event's time
+        // (competency design §5.3): the role held (for the admin, also a
+        // pack role with requirements it acts in), and usable, its courses
+        // current, unless the action makes the site safer.
+        let Some(at) = body.now() else {
+            return Err(fail(format!("signer role {role} without a command time")));
+        };
+        let ctx = state.ctx(by, at);
+        let role_id = RoleId::new(role.clone());
+        if !ctx.held.contains(&role_id) {
             return Err(fail(format!("actor {by} does not hold role {role}")));
+        }
+        if !signer_reduces_risk(body, effects) && !ctx.roles.contains(&role_id) {
+            return Err(fail(format!(
+                "actor {by} holds role {role} without its training current"
+            )));
         }
     }
     let signer = effects.signer_role.as_deref();
@@ -2806,6 +3236,34 @@ pub(crate) fn apply(
     }
     if areas_changed && !matches!(signer, Some(SITE_ADMIN | AREA_AUTHORITY)) {
         return Err(fail("an area change without an area role".into()));
+    }
+    // Reopening needs the area authority's job: the site admin only while
+    // that role requires no course.
+    let reopen_job = state.runtime.pack_role_job(AREA_AUTHORITY);
+    if !effects.areas_reopened.is_empty() && !signer.is_some_and(|r| reopen_job.contains(&r)) {
+        return Err(fail("an area change without an area role".into()));
+    }
+    // The fixed signers of a confirmation and an override.
+    match body {
+        EventBody::ControlConfirmed { control, .. } if ok => {
+            let confirm = state
+                .runtime
+                .site
+                .packs()
+                .control(&ControlKindId::new(control.clone()))
+                .map(|def| def.confirm_role.as_str());
+            if signer.is_none() || signer != confirm {
+                return Err(fail(format!(
+                    "control {control} confirmed without its confirming role"
+                )));
+            }
+        }
+        EventBody::PermitOverridden { .. } if ok && signer != Some(OVERRIDE_AUTHORITY) => {
+            return Err(fail(
+                "an override without the override authority role".into(),
+            ));
+        }
+        _ => {}
     }
     match activation {
         Some(pins) => {
@@ -2934,6 +3392,7 @@ pub(crate) fn apply(
     };
     apply_isolations(state, body, effects, ok, signer).map_err(fail)?;
     apply_gas(state, body, effects, ok, signer).map_err(fail)?;
+    apply_training(state, body, effects, ok, signer).map_err(fail)?;
     let now = body.now();
 
     // Permits.
@@ -2957,6 +3416,13 @@ pub(crate) fn apply(
             .packs()
             .permit_type(&permit.permit_type)
             .is_some_and(|(_, pt)| pt.gas_test == GasTestRule::Required);
+        let holder_courses: BTreeSet<CourseId> = state
+            .runtime
+            .site
+            .packs()
+            .permit_type(&permit.permit_type)
+            .map(|(_, pt)| pt.holder_requires.iter().cloned().collect())
+            .unwrap_or_default();
         let gas_lost = now.is_some_and(|now| {
             !unconfirmed_evidence(state.runtime.site.packs(), &permit, now).is_empty()
         });
@@ -2968,9 +3434,13 @@ pub(crate) fn apply(
             lost,
             required,
             gas_required,
+            &holder_courses,
             gas_lost,
         )
         .map_err(fail)?;
+        if let (Some(prior), Some(now)) = (&prior, now) {
+            check_holder_gate(state, prior, body, by.as_ref(), now).map_err(fail)?;
+        }
         let signed_before = prior.as_ref().map_or(0, |p| p.signatures.len());
         if let Some(sig) = permit.signatures.get(signed_before) {
             // Signed under the packs active now: their approvals decide.

@@ -104,8 +104,8 @@ enum Need {
 }
 
 /// Every actor id `env` references, with what it must be: the acting actor
-/// (except for `Tick`, which is not attributed), grantees, permit holders
-/// and handover targets must be live; a `RevokeRole` target only needs to be
+/// (except for `Tick`, which is not attributed), grantees, trainees, permit
+/// holders and handover targets must be live; a `RevokeRole` target only needs to be
 /// registered.
 fn referenced_actors(env: &CommandEnvelope) -> Vec<(&ActorId, Need)> {
     let mut ids = Vec::new();
@@ -121,7 +121,11 @@ fn referenced_actors(env: &CommandEnvelope) -> Vec<(&ActorId, Need)> {
             transition: Transition::Handover { to },
             ..
         } => ids.push((to, Need::Live)),
-        // Isolation and gas commands reference no actor but the acting one.
+        // A trainee must be registered and live, as a grantee is.
+        Command::RecordTraining { actor, .. } => ids.push((actor, Need::Live)),
+        // Isolation, gas and withdrawal commands reference no actor but the
+        // acting one (a withdrawal names a record, whose subject may since
+        // have been erased).
         _ => {}
     }
     ids

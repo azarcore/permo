@@ -864,11 +864,36 @@ impl Executor for Recorded {
                     signature: None,
                 },
             ),
-            Op::RecordTraining { .. } | Op::WithdrawTraining { .. } => {
-                return Err(ScenarioError::Execution(
-                    "training is not recorded in the event log yet".into(),
-                ));
-            }
+            Op::RecordTraining {
+                actor,
+                trainee,
+                course,
+                passed_on,
+                expires_on,
+                certificate_sha256,
+            } => (
+                Some(self.id(&actor.id)?),
+                Command::RecordTraining {
+                    actor: self.id(&trainee)?,
+                    course,
+                    passed_on,
+                    expires_on,
+                    certificate_sha256,
+                    signature: None,
+                },
+            ),
+            Op::WithdrawTraining {
+                actor,
+                record,
+                reason_sha256,
+            } => (
+                Some(self.id(&actor.id)?),
+                Command::WithdrawTraining {
+                    record,
+                    reason_sha256,
+                    signature: None,
+                },
+            ),
         };
         let body = self.command(actor, now, command).await?;
         Ok(match &body {
@@ -895,6 +920,8 @@ impl Executor for Recorded {
             | EventBody::IsolationLost { outcome, .. }
             | EventBody::GasTestRecorded { outcome, .. }
             | EventBody::GasReported { outcome, .. }
+            | EventBody::TrainingRecorded { outcome, .. }
+            | EventBody::TrainingWithdrawn { outcome, .. }
             | EventBody::PermitOverridden { outcome, .. } => recorded_outcome(outcome, None),
             other => {
                 return Err(ScenarioError::Execution(format!(

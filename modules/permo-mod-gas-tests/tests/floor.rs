@@ -332,3 +332,29 @@ fn mark_floor_off_behaves_as_before() {
         Err(GasError::UnknownSpace(sp("nope")))
     );
 }
+
+/// Ruling C8: a level marked under a `mark_floor` pack stays testable after
+/// a downgrade to a pack without it, so the marking can still be cleared;
+/// an unmarked level stays refused.
+#[test]
+fn marked_floor_testable_after_pack_downgrade() {
+    let m = model();
+    let old = packs_from(&[FACILITY_0_4]);
+    let mut book = GasBook::new();
+    report_on(&m, &packs(), &mut book, "L2", "h2s");
+    assert!(is_unsafe(&book, "L2"));
+    // L3 carries no marking: still refused under the old pack.
+    assert_eq!(
+        test_on(&m, &old, &mut book, "L3", clean(), ts(1)),
+        Err(GasError::UnknownSpace(sp("L3")))
+    );
+    let pass = test_on(&m, &old, &mut book, "L2", clean(), ts(1)).unwrap();
+    assert_eq!(pass.outcome, Outcome::Pass);
+    assert!(matches!(
+        book.atmosphere(&sp("L2")),
+        Atmosphere::Clear { .. }
+    ));
+    assert!(activity(&book, "L2").is_none());
+    // The rooms keep their own markings.
+    assert!(is_unsafe(&book, "L2-office"));
+}

@@ -903,14 +903,15 @@ fn sr_aud_007_out_of_range_year_rejected_without_event() {
 
 #[test]
 fn engine_history_is_ordered_and_ends_with_current() {
-    assert_eq!(ENGINE_VERSION, "0.5.0");
+    assert_eq!(ENGINE_VERSION, "0.6.0");
     assert_eq!(
         ENGINE_HISTORY,
         &[
             ("0.2.0", Replay::Exact),
             ("0.3.0", Replay::Exact),
             ("0.4.0", Replay::Exact),
-            ("0.5.0", Replay::Current)
+            ("0.5.0", Replay::Exact),
+            ("0.6.0", Replay::Current)
         ]
     );
     let (last, how) = ENGINE_HISTORY.last().unwrap();
@@ -949,7 +950,7 @@ fn engine_history_is_ordered_and_ends_with_current() {
 fn only_a_newer_unknown_engine_is_an_inability() {
     let unknown = |v: &str| ReplayError::UnknownEngine { recorded: v.into() };
     assert!(unknown("9.9.9").is_inability());
-    assert!(unknown("0.6.0").is_inability());
+    assert!(unknown("0.7.0").is_inability());
     for v in ["0.1.0", "0.0.0-other", "not-a-version", ""] {
         assert!(!unknown(v).is_inability(), "{v}");
     }
@@ -958,7 +959,7 @@ fn only_a_newer_unknown_engine_is_an_inability() {
 #[test]
 fn sr_eng_013_unknown_or_newer_engine_refused() {
     // Unknown at the start of a log, and newer than the running engine.
-    for version in ["0.0.0-other", "0.1.0", "0.6.0", "9.9.9"] {
+    for version in ["0.0.0-other", "0.1.0", "0.7.0", "9.9.9"] {
         match SiteState::create(&site_created_by(version), &resolver()) {
             Err(ReplayError::UnknownEngine { recorded }) => assert_eq!(recorded, version),
             Err(e) => panic!("expected UnknownEngine, got {e}"),
@@ -974,7 +975,7 @@ fn sr_eng_013_unknown_or_newer_engine_refused() {
     // upgrade that goes backwards.
     let mut log = Log::on("0.2.0");
     let up = log.state.upgrade(at(7, 0), &log.resolver).unwrap();
-    for to in ["0.6.0", "0.1.0"] {
+    for to in ["0.7.0", "0.1.0"] {
         let mut bad = up.clone();
         if let EventBody::EngineUpgraded { to: t, .. } = &mut bad {
             *t = to.into();
@@ -1282,6 +1283,7 @@ fn encoding_of_existing_events_unchanged() {
             activities: vec![],
             isolations: IsolationsRecord::default(),
             gas: GasRecord::default(),
+            competency: CompetencyRecord::default(),
         },
     };
     assert_eq!(
@@ -2377,8 +2379,13 @@ mod guard {
             prop_assert!(replayed.same_state(&log.state));
             let rebuilt = recorded(&log.bodies, &log.resolver).unwrap();
             prop_assert!(rebuilt.same_state(&log.state));
-            // The state's checkpoint loads back into the same state.
+            // The state's checkpoint loads back into the same state. A
+            // checkpoint is taken right after the upgrade's re-check synced
+            // every permit's gas-test evidence; a tick at the same time does
+            // the same (without it, a pass that ran out since the last
+            // syncing command fails the checkpoint's gas invariants).
             if let Some(now) = log.state.last_now {
+                log.run(None, now, Command::Tick);
                 let up = EventBody::EngineUpgraded {
                     from: "0.2.0".into(),
                     to: ENGINE_VERSION.into(),
@@ -2766,7 +2773,7 @@ const ISOLATION_KINDS: [&str; 9] = [
 ];
 
 #[test]
-fn zero_three_log_replays_exactly_under_0_5_0() {
+fn zero_three_log_replays_exactly_under_0_6_0() {
     let mut day = zero_three_day();
     assert_eq!(day.state.effective_engine(), "0.3.0");
     // Every event is re-executed and reproduces its recorded bytes.
@@ -2791,11 +2798,11 @@ fn zero_three_log_replays_exactly_under_0_5_0() {
     let loaded =
         SiteState::from_checkpoint(&day.bodies[0], &up, day.state.seq, &day.resolver).unwrap();
     assert!(loaded.same_state(&day.state));
-    // Upgrading to 0.5.0 is recorded and replays; the 0.3.0 gas permit
+    // Upgrading to 0.6.0 is recorded and replays; the 0.3.0 gas permit
     // carries on (named no systems, in flight under the old pack).
     let up = day.state.upgrade(at(11, 30), &day.resolver).unwrap();
     day.bodies.push(up);
-    assert_eq!(day.state.effective_engine(), "0.5.0");
+    assert_eq!(day.state.effective_engine(), "0.6.0");
     assert_eq!(day.state_of("gas"), "active");
     let replayed = replay(&day.bodies, &day.resolver).unwrap();
     assert!(replayed.same_state(&day.state));
@@ -3479,7 +3486,7 @@ fn sr_iso_010_activation_refused_without_isolation_statements() {
 // ---- gas tests (engine 0.5.0) ----
 
 #[test]
-fn zero_four_log_replays_exactly_under_0_5_0() {
+fn zero_four_log_replays_exactly_under_0_6_0() {
     let mut day = zero_four_day();
     assert_eq!(day.state.effective_engine(), "0.4.0");
     // Every event is re-executed and reproduces its recorded bytes.
@@ -3505,13 +3512,14 @@ fn zero_four_log_replays_exactly_under_0_5_0() {
     };
     let text = encode(&up).unwrap();
     assert!(!text.contains("\"gas\"") && !text.contains("gas_test_required"));
+    assert!(!text.contains("competency") && !text.contains("holder_requires"));
     let loaded =
         SiteState::from_checkpoint(&day.bodies[0], &up, day.state.seq, &day.resolver).unwrap();
     assert!(loaded.same_state(&day.state));
-    // Upgrading to 0.5.0 is recorded and replays.
+    // Upgrading to 0.6.0 is recorded and replays.
     let up = day.state.upgrade(at(11, 30), &day.resolver).unwrap();
     day.bodies.push(up);
-    assert_eq!(day.state.effective_engine(), "0.5.0");
+    assert_eq!(day.state.effective_engine(), "0.6.0");
     assert_eq!(day.state_of("T1"), "active");
     let replayed = replay(&day.bodies, &day.resolver).unwrap();
     assert!(replayed.same_state(&day.state));
@@ -3725,20 +3733,61 @@ fn gas_events_replay_exactly() {
     }
     let replayed = replay(&day.bodies, &day.resolver).unwrap();
     assert!(replayed.same_state(&day.state));
-    // The golden 0.5.0 log.
+    // The running engine records the golden 0.5.0 log byte for byte, but
+    // for the engine its `site_created` names.
     let text: String = day
         .bodies
         .iter()
         .map(|b| encode(b).unwrap() + "\n")
         .collect();
-    assert_eq!(text, GOLDEN_ZERO_FIVE);
+    let named = format!("\"engine_version\":\"{ENGINE_VERSION}\"");
+    assert!(text.contains(&named));
+    assert_eq!(
+        text.replacen(&named, "\"engine_version\":\"0.5.0\"", 1),
+        GOLDEN_ZERO_FIVE
+    );
     assert_eq!(
         hex::encode(sha2::Sha256::digest(GOLDEN_ZERO_FIVE.as_bytes())),
         ZERO_FIVE_SHA
     );
-    // Read back, the golden log replays exactly.
+    // Read back, the golden log replays exactly, to the same site state
+    // but for the engine its segment names.
     let golden = golden_day(GOLDEN_ZERO_FIVE, ZERO_FIVE_SHA, day.resolver.clone());
-    assert!(golden.state.same_state(&day.state));
+    assert_eq!(golden.state.effective_engine(), "0.5.0");
+    let (mut read, live) = (golden.state.checkpoint(), day.state.checkpoint());
+    read.engine = live.engine.clone();
+    assert_eq!(read, live);
+}
+
+#[test]
+fn zero_five_log_replays_exactly_under_0_6_0() {
+    let mut day = zero_five_day();
+    assert_eq!(day.state.effective_engine(), "0.5.0");
+    // Every event is re-executed and reproduces its recorded bytes.
+    let plan = replay_plan(&day.bodies).unwrap();
+    assert_eq!(plan.start_seq, 1);
+    assert!(
+        plan.segments
+            .iter()
+            .all(|s| s.mode == SegmentMode::Reexecuted)
+    );
+    // Applied as recorded it rebuilds the same state, the signers of pack
+    // 0.4.0 (no courses) re-derived from the recorded state.
+    let rebuilt = recorded(&day.bodies, &day.resolver).unwrap();
+    assert!(rebuilt.same_state(&day.state));
+    // The checkpoint round trip holds and records no training.
+    let cp = day.state.checkpoint();
+    assert!(cp.competency.is_empty());
+    let text = encode(&upgraded_with(&day.state, cp.clone())).unwrap();
+    assert!(!text.contains("competency") && !text.contains("holder_requires"));
+    let loaded = load_checkpoint(&day, &day.state, cp).unwrap();
+    assert!(loaded.same_state(&day.state));
+    // Upgrading to 0.6.0 is recorded and replays.
+    let up = day.state.upgrade(at(11, 30), &day.resolver).unwrap();
+    day.bodies.push(up);
+    assert_eq!(day.state.effective_engine(), "0.6.0");
+    let replayed = replay(&day.bodies, &day.resolver).unwrap();
+    assert!(replayed.same_state(&day.state));
 }
 
 /// Competency design §5.4 under the live pack (`mark_floor`): a report on
@@ -4331,4 +4380,638 @@ fn closure_named_like_atmosphere_cannot_block_a_fail() {
             .is_some()
     );
     assert!(replay(&log.bodies, &log.resolver).is_ok());
+}
+
+// ---- engine 0.6.0: training records ----
+
+const GOLDEN_ZERO_SIX: &str = include_str!("golden/zero_six_log.jsonl");
+/// Recorded by engine 0.6.0 (`training_day`); must never change once 0.6.0
+/// is released.
+const ZERO_SIX_SHA: &str = "bfc942023ad615d6220453c5e0c91ed1195a51006fa0056cc626b0436522c84c";
+
+/// Pack facility-maintenance 0.5.0 with its course requirements (roles
+/// `issuer`, `fire-watch`, `gas-tester`, `isolation-authority`; holders of
+/// hot work and confined-space entry), vendored so the golden 0.6.0 log
+/// keeps resolving whatever later versions of the pack change.
+const GOLDEN_PACK_V5: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/golden/facility-maintenance-v5"
+);
+
+/// A site on the running engine pinned to the vendored pack 0.5.0 (its
+/// vocabulary is unchanged since pack 0.4.0).
+fn vendored_v5_log() -> Log {
+    let sources = read_pack_sources(Path::new(GOLDEN_PACK_V5)).unwrap();
+    let pin = pin_of(&sources);
+    assert_eq!(pin.version, "0.5.0");
+    let resolver = MemoryResolver(BTreeMap::from([(pin.clone(), sources)]));
+    let model = SiteModel::from_toml_str("site_model.toml", &model_text()).unwrap();
+    let created = EventBody::SiteCreated {
+        site: model.site.as_str().to_string(),
+        engine_version: ENGINE_VERSION.into(),
+        site_model_toml: model_text(),
+        vocabulary_toml: GOLDEN_VOCAB_V4.to_string(),
+        packs: vec![pin],
+        admins: vec!["root".into()],
+    };
+    let state = SiteState::create(&created, &resolver).unwrap();
+    Log {
+        state,
+        bodies: vec![created],
+        resolver,
+    }
+}
+
+fn date(s: &str) -> chrono::NaiveDate {
+    s.parse().unwrap()
+}
+
+impl Log {
+    /// `by` records `trainee` passing `course` on `passed_on`.
+    fn record_training(
+        &mut self,
+        now: Timestamp,
+        by: &str,
+        trainee: &str,
+        course: &str,
+        passed_on: &str,
+    ) -> EventBody {
+        self.run(
+            Some(by),
+            now,
+            Command::RecordTraining {
+                actor: ActorId::new(trainee),
+                course: permo_core::CourseId::new(course),
+                passed_on: date(passed_on),
+                expires_on: None,
+                certificate_sha256: text_hash(&format!("{course} certificate of {trainee}")),
+                signature: None,
+            },
+        )
+    }
+
+    fn withdraw_training(&mut self, now: Timestamp, by: &str, record: &str) -> EventBody {
+        self.run(Some(by), now, withdraw_cmd(record))
+    }
+}
+
+fn withdraw_cmd(record: &str) -> Command {
+    Command::WithdrawTraining {
+        record: permo_core::TrainingRecordId::new(record),
+        reason_sha256: text_hash("Certificate found to be forged"),
+        signature: None,
+    }
+}
+
+/// The 0.6.0 day behind `golden/zero_six_log.jsonl`, under the vendored
+/// pack 0.5.0 with course requirements: both training event kinds. Four
+/// recordings are refused (the assessor recording herself, an issuer
+/// recording, an unknown course, a pass in the future). cara records
+/// ivan's issuer training (TR-1), gus's gas testing (TR-2), and the admin
+/// alice's confined-space entry with an explicit expiry (TR-3). The admin
+/// cannot define a system before its isolation training (TR-4), then
+/// defines one as the isolation authority. gus's pass clears the plant
+/// room and a confined-space entry `CSE` held by alice is requested,
+/// approved and issued. cara withdraws ivan's training: he can still
+/// suspend the entry but not resume it, and a second withdrawal is
+/// refused. With his training renewed (TR-5), the resume is refused for
+/// the holder once alice's training is withdrawn, and goes through once it
+/// is recorded again (TR-6).
+fn training_day() -> Log {
+    let mut log = vendored_v5_log();
+    for (actor, role) in [
+        ("alice", "requester"),
+        ("bob", "area-authority"),
+        ("ivan", "issuer"),
+        ("gus", "gas-tester"),
+        ("cara", "competency-assessor"),
+    ] {
+        log.grant(at(7, 0), actor, role);
+    }
+    let refused = [
+        (
+            at(7, 1),
+            "cara",
+            "cara",
+            "gas-testing",
+            "2026-01-15",
+            "SelfRecording",
+        ),
+        (
+            at(7, 2),
+            "ivan",
+            "ivan",
+            "permit-issuer",
+            "2026-01-15",
+            "Forbidden",
+        ),
+        (
+            at(7, 3),
+            "cara",
+            "gus",
+            "crane-driving",
+            "2026-01-15",
+            "UnknownCourse",
+        ),
+        (
+            at(7, 4),
+            "cara",
+            "gus",
+            "gas-testing",
+            "2026-11-24",
+            "BadTrainingDates",
+        ),
+    ];
+    for (now, by, trainee, course, passed, error) in refused {
+        let body = log.record_training(now, by, trainee, course, passed);
+        assert_eq!(outcome_any(&body), err(error), "{course}");
+    }
+    assert!(log.state.runtime.competency.records().is_empty());
+    log.record_training(at(7, 5), "cara", "ivan", "permit-issuer", "2026-01-15");
+    log.record_training(at(7, 6), "cara", "gus", "gas-testing", "2025-06-01");
+    let tr3 = log.run(
+        Some("root"),
+        at(7, 7),
+        Command::RecordTraining {
+            actor: ActorId::new("alice"),
+            course: permo_core::CourseId::new("confined-space-entry"),
+            passed_on: date("2026-02-01"),
+            expires_on: Some(date("2027-02-01")),
+            certificate_sha256: text_hash("CSE-0117"),
+            signature: None,
+        },
+    );
+    assert_eq!(outcome_any(&tr3), OutcomeDto::Ok);
+    let define = Command::DefineSystem {
+        system: lv_board(),
+        signature: None,
+    };
+    let untrained = log.run(Some("root"), at(7, 8), define.clone());
+    assert_eq!(outcome_any(&untrained), err("TrainingNotCurrent"));
+    log.record_training(
+        at(7, 9),
+        "cara",
+        "root",
+        "isolation-authorisation",
+        "2026-03-01",
+    );
+    let defined = log.run(Some("root"), at(7, 10), define);
+    assert_eq!(outcome_any(&defined), OutcomeDto::Ok);
+
+    log.gas_test(at(7, 15), "L2-plant-room", &CLEAN);
+    log.create_with(
+        at(7, 16),
+        "CSE",
+        "confined-space-entry",
+        plant_room(),
+        vec![],
+    );
+    log.transition(at(7, 17), "alice", "CSE", Transition::Request);
+    log.transition(at(7, 18), "bob", "CSE", Transition::Approve);
+    log.transition(at(8, 0), "ivan", "CSE", Transition::Issue);
+    assert_eq!(log.state_of("CSE"), "active");
+
+    let withdrawn = log.withdraw_training(at(8, 5), "cara", "TR-1");
+    assert_eq!(outcome_any(&withdrawn), OutcomeDto::Ok);
+    let suspended = log.run(
+        Some("ivan"),
+        at(8, 10),
+        Command::Transition {
+            permit: PermitId::new("CSE"),
+            transition: Transition::Suspend {
+                reason: "Issuer training withdrawn".into(),
+            },
+            signature: None,
+        },
+    );
+    assert_eq!(outcome(&suspended), state("suspended"));
+    let resume = log.transition(at(8, 15), "ivan", "CSE", Transition::Resume);
+    assert_eq!(outcome(&resume), err("TrainingNotCurrent"));
+    let again = log.withdraw_training(at(8, 16), "cara", "TR-1");
+    assert_eq!(outcome_any(&again), err("AlreadyWithdrawn"));
+
+    log.record_training(at(8, 20), "cara", "ivan", "permit-issuer", "2026-11-20");
+    log.withdraw_training(at(8, 21), "cara", "TR-3");
+    let resume = log.transition(at(8, 22), "ivan", "CSE", Transition::Resume);
+    assert_eq!(outcome(&resume), err("HolderTrainingNotCurrent"));
+    log.record_training(
+        at(8, 25),
+        "cara",
+        "alice",
+        "confined-space-entry",
+        "2026-11-23",
+    );
+    let resume = log.transition(at(8, 30), "ivan", "CSE", Transition::Resume);
+    assert_eq!(outcome(&resume), state("active"));
+    log.run(None, at(8, 40), Command::Tick);
+    log
+}
+
+const TRAINING_KINDS: [&str; 2] = ["training_recorded", "training_withdrawn"];
+
+#[test]
+fn training_events_replay_exactly() {
+    let day = training_day();
+    let kinds: BTreeSet<&str> = day.bodies.iter().map(EventBody::kind).collect();
+    for kind in TRAINING_KINDS {
+        assert!(kinds.contains(kind), "{kind} missing");
+    }
+    for body in &day.bodies {
+        assert_eq!(decode(&encode(body).unwrap()).unwrap(), *body);
+        if TRAINING_KINDS.contains(&body.kind()) {
+            assert!(body.effects().is_some(), "{body:?}");
+        }
+    }
+    let replayed = replay(&day.bodies, &day.resolver).unwrap();
+    assert!(replayed.same_state(&day.state));
+    // The golden 0.6.0 log.
+    let text: String = day
+        .bodies
+        .iter()
+        .map(|b| encode(b).unwrap() + "\n")
+        .collect();
+    assert_eq!(text, GOLDEN_ZERO_SIX);
+    assert_eq!(
+        hex::encode(sha2::Sha256::digest(GOLDEN_ZERO_SIX.as_bytes())),
+        ZERO_SIX_SHA
+    );
+    // Read back, the golden log replays exactly.
+    let golden = zero_six_day();
+    assert!(golden.state.same_state(&day.state));
+}
+
+/// The 0.6.0 day of `golden/zero_six_log.jsonl`, replayed.
+fn zero_six_day() -> Log {
+    let sources = read_pack_sources(Path::new(GOLDEN_PACK_V5)).unwrap();
+    let resolver = MemoryResolver(BTreeMap::from([(pin_of(&sources), sources)]));
+    golden_day(GOLDEN_ZERO_SIX, ZERO_SIX_SHA, resolver)
+}
+
+/// The `training_recorded` event that recorded `id`.
+fn training_event(id: &'static str) -> impl Fn(&EventBody) -> bool {
+    move |b| matches!(b, EventBody::TrainingRecorded { record: Some(r), .. } if r == id)
+}
+
+#[test]
+fn training_effects_rebuild_state() {
+    let day = zero_six_day();
+    // Applied as recorded, the log rebuilds exactly the re-executed state,
+    // training records included, and so does every prefix.
+    let rebuilt = recorded(&day.bodies, &day.resolver).unwrap();
+    assert!(rebuilt.same_state(&day.state));
+    assert_eq!(rebuilt.runtime.competency, day.state.runtime.competency);
+    for n in 2..day.bodies.len() {
+        let prefix = &day.bodies[..n];
+        let a = recorded(prefix, &day.resolver).unwrap();
+        let b = replay(prefix, &day.resolver).unwrap();
+        assert!(a.same_state(&b), "prefix {n}");
+    }
+    // A recording: the whole record, its default expiry resolved, signed
+    // by the assessor.
+    let fx = day.bodies[index_of(&day, training_event("TR-1"))]
+        .effects()
+        .unwrap();
+    assert_eq!(fx.signer_role.as_deref(), Some("competency-assessor"));
+    assert_eq!(
+        fx.training,
+        vec![TrainingRecordRecord {
+            id: "TR-1".into(),
+            actor: "ivan".into(),
+            course: "permit-issuer".into(),
+            passed_on: date("2026-01-15"),
+            expires_on: date("2028-01-14"),
+            certificate_sha256: text_hash("permit-issuer certificate of ivan"),
+            recorded_by: "cara".into(),
+            recorded_at: at(7, 5),
+            withdrawn: None,
+        }]
+    );
+    // The admin records as the site admin (admin-only actions need no
+    // training).
+    let fx = day.bodies[index_of(&day, training_event("TR-3"))]
+        .effects()
+        .unwrap();
+    assert_eq!(fx.signer_role.as_deref(), Some("site-admin"));
+    assert_eq!(fx.training[0].expires_on, date("2027-02-01"));
+    // A withdrawal carries the record whole, withdrawn.
+    let withdrawal = index_of(&day, |b| b.kind() == "training_withdrawn");
+    let fx = day.bodies[withdrawal].effects().unwrap();
+    assert_eq!(fx.training[0].id, "TR-1");
+    assert_eq!(
+        fx.training[0].withdrawn,
+        Some(WithdrawalRecord {
+            by: "cara".into(),
+            at: at(8, 5),
+            reason_sha256: text_hash("Certificate found to be forged"),
+        })
+    );
+    // A refused training command changes nothing: its effects carry only
+    // the packs.
+    for body in day.bodies.iter().filter(|b| {
+        TRAINING_KINDS.contains(&b.kind()) && matches!(outcome_any(b), OutcomeDto::Error { .. })
+    }) {
+        let fx = body.effects().unwrap();
+        assert_eq!(
+            *fx,
+            Effects {
+                packs: fx.packs.clone(),
+                ..Effects::default()
+            },
+            "{body:?}"
+        );
+    }
+    // The permit records its holder's courses at creation.
+    let cse = index_of(&day, created_permit("CSE"));
+    let origin = day.bodies[cse].effects().unwrap().permits[0]
+        .created
+        .clone()
+        .unwrap();
+    assert_eq!(origin.holder_requires, ["confined-space-entry"]);
+    let holder_requires = &rebuilt
+        .runtime
+        .permits
+        .get(&PermitId::new("CSE"))
+        .unwrap()
+        .holder_requires;
+    assert_eq!(holder_requires.len(), 1);
+    // A creation recorded without the holder courses its pack sets is
+    // refused.
+    let mut bodies = day.bodies.clone();
+    let fx = bodies[cse].effects_mut().unwrap();
+    fx.permits[0]
+        .created
+        .as_mut()
+        .unwrap()
+        .holder_requires
+        .clear();
+    assert_tamper_rejected(&day, cse, bodies, "not the one the command created");
+}
+
+/// Ruling (a): when the admin does a pack role's job and that role
+/// requires courses, the recorded signer role is the pack role (here the
+/// isolation authority, with the admin's isolation training); under a pack
+/// whose role requires none it stays `site-admin`, as before competency.
+/// Recorded apply holds the admin to the same rule.
+#[test]
+fn admin_signs_as_the_pack_role_that_requires_courses() {
+    let day = zero_six_day();
+    let defined = index_of(&day, |b| {
+        matches!(
+            b,
+            EventBody::SystemDefined {
+                outcome: OutcomeDto::Ok,
+                ..
+            }
+        )
+    });
+    let fx = day.bodies[defined].effects().unwrap();
+    assert_eq!(fx.signer_role.as_deref(), Some("isolation-authority"));
+    // Recorded as the site admin, the definition is refused.
+    let mut bodies = day.bodies.clone();
+    bodies[defined].effects_mut().unwrap().signer_role = Some("site-admin".into());
+    assert_tamper_rejected_on_apply(&day, defined, bodies, "isolation authority role");
+    // Recorded before the admin's isolation training, it is refused.
+    let tr4 = index_of(&day, training_event("TR-4"));
+    let mut bodies = day.bodies.clone();
+    let training = bodies.remove(tr4);
+    bodies.insert(defined, training);
+    match recorded(&bodies, &day.resolver) {
+        Err(ReplayError::Inconsistent { seq, reason }) => {
+            assert_eq!(seq, defined as i64, "{reason}");
+            assert!(reason.contains("without its training current"), "{reason}");
+        }
+        other => panic!("expected Inconsistent, got {:?}", other.err()),
+    }
+    // Under the live pack (no requirements yet), the admin's definition is
+    // signed `site-admin`, exactly as before.
+    let mut log = Log::new();
+    let body = log.run(
+        Some("root"),
+        at(7, 0),
+        Command::DefineSystem {
+            system: lv_board(),
+            signature: None,
+        },
+    );
+    assert_eq!(outcome_any(&body), OutcomeDto::Ok);
+    assert_eq!(
+        body.effects().unwrap().signer_role.as_deref(),
+        Some("site-admin")
+    );
+    let rebuilt = recorded(&log.bodies, &log.resolver).unwrap();
+    assert!(rebuilt.same_state(&log.state));
+}
+
+/// A tampered log refused on recorded apply (`Inconsistent` at event `i`,
+/// the reason containing `why`). Its decisions may still replay (a
+/// recorded signer role is not an input), so replay is not checked.
+fn assert_tamper_rejected_on_apply(log: &Log, i: usize, bodies: Vec<EventBody>, why: &str) {
+    let kind = bodies[i].kind();
+    match recorded(&bodies, &log.resolver) {
+        Err(ReplayError::Inconsistent { seq, reason }) => {
+            assert_eq!(seq, i as i64 + 1, "{kind}: {reason}");
+            assert!(reason.contains(why), "{kind}: {reason}");
+        }
+        other => panic!("{kind}: expected Inconsistent, got {:?}", other.err()),
+    }
+}
+
+/// `bodies` with a genuine withdrawal of training record `record` by cara,
+/// executed on the state just before event `i` at that event's time,
+/// inserted before it.
+fn with_withdrawal_before(day: &Log, i: usize, record: &str) -> Vec<EventBody> {
+    let mut state = replay(&day.bodies[..i], &day.resolver).unwrap();
+    let now = day.bodies[i].now().unwrap();
+    let command = signed(&state, withdraw_cmd(record), now);
+    let env = CommandEnvelope {
+        actor: Some(ActorId::new("cara")),
+        now,
+        command,
+    };
+    let forged = state.execute(env, &day.resolver).unwrap();
+    assert_eq!(outcome_any(&forged), OutcomeDto::Ok);
+    let mut bodies = day.bodies.clone();
+    bodies.insert(i, forged);
+    bodies
+}
+
+/// Competency design §5.3 (SR-CMP-009): replay and recorded apply check
+/// training from the recorded state at each event's time. A log in which
+/// the gas tester's record is withdrawn before his pass is refused at the
+/// pass (recorded apply: the signer's training was not current; replay:
+/// the pass now diverges as `TrainingNotCurrent`); likewise a resume after
+/// the holder's training was withdrawn (the holder gate).
+#[test]
+fn sr_cmp_009_recorded_action_by_untrained_signer_rejected() {
+    let day = zero_six_day();
+    let pass = index_of(&day, test_event("GT-1"));
+    let bodies = with_withdrawal_before(&day, pass, "TR-2");
+    assert_tamper_rejected(&day, pass + 1, bodies, "without its training current");
+    // The holder gate: alice's renewed record withdrawn before the resume.
+    let resumed = day.bodies.len() - 2;
+    assert!(matches!(
+        &day.bodies[resumed],
+        EventBody::PermitTransitioned { outcome: OutcomeDto::State { state }, .. } if state == "active"
+    ));
+    let bodies = with_withdrawal_before(&day, resumed, "TR-6");
+    assert_tamper_rejected(&day, resumed + 1, bodies, "lacks current training");
+    // A risk-reducing action stands without training: ivan's suspend
+    // after his record was withdrawn is in the genuine log, which applies.
+    assert!(recorded(&day.bodies, &day.resolver).is_ok());
+}
+
+#[test]
+fn tampered_training_effects_rejected() {
+    let day = zero_six_day();
+    let tr1 = index_of(&day, training_event("TR-1"));
+    let withdrawal = index_of(&day, |b| b.kind() == "training_withdrawn");
+    let granted = index_of(&day, |b| b.kind() == "role_granted");
+    let record = day.bodies[tr1].effects().unwrap().training[0].clone();
+    type Tamper = Box<dyn Fn(&mut Effects)>;
+    let cases: Vec<(usize, Tamper, &str)> = vec![
+        // An expiry later than the course allows.
+        (
+            tr1,
+            Box::new(|fx| fx.training[0].expires_on = date("2030-01-01")),
+            "not the one the command recorded",
+        ),
+        // Recorded by someone else.
+        (
+            tr1,
+            Box::new(|fx| fx.training[0].recorded_by = "root".into()),
+            "not the one the command recorded",
+        ),
+        // A record id that is not the next one.
+        (
+            tr1,
+            Box::new(|fx| fx.training[0].id = "TR-7".into()),
+            "not the one the command recorded",
+        ),
+        // Signed by a role that does not record training.
+        (
+            tr1,
+            Box::new(|fx| fx.signer_role = Some("requester".into())),
+            "role",
+        ),
+        // A withdrawal that leaves the record standing.
+        (
+            withdrawal,
+            Box::new(|fx| fx.training[0].withdrawn = None),
+            "not the one the command recorded",
+        ),
+        // A record slipped into an event that records none.
+        (
+            granted,
+            Box::new(move |fx| fx.training.push(record.clone())),
+            "without a training command",
+        ),
+    ];
+    for (i, tamper, why) in cases {
+        let mut bodies = day.bodies.clone();
+        tamper(bodies[i].effects_mut().unwrap());
+        assert_tamper_rejected_on_apply(&day, i, bodies, why);
+    }
+}
+
+#[test]
+fn checkpoint_carries_competency() {
+    let day = zero_six_day();
+    // Taken with ivan's record withdrawn, and at the end: both load back
+    // into exactly the state they were taken from.
+    let withdrawal = index_of(&day, |b| b.kind() == "training_withdrawn") + 1;
+    for n in [withdrawal, day.bodies.len()] {
+        let state = replay(&day.bodies[..n], &day.resolver).unwrap();
+        let cp = state.checkpoint();
+        assert_eq!(
+            cp.competency
+                .records
+                .iter()
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            (1..=state.runtime.competency.records().len())
+                .map(|i| format!("TR-{i}"))
+                .collect::<Vec<_>>()
+        );
+        assert!(cp.competency.records[0].withdrawn.is_some());
+        let cse = cp.permits.iter().find(|p| p.id == "CSE").unwrap();
+        assert_eq!(
+            cse.created.as_ref().unwrap().holder_requires,
+            ["confined-space-entry"]
+        );
+        let up = EventBody::EngineUpgraded {
+            from: "0.5.0".into(),
+            to: cp.engine.clone(),
+            now: state.last_now.unwrap(),
+            rechecks: vec![],
+            checkpoint: cp.clone(),
+        };
+        assert!(encode(&up).unwrap().contains("\"competency\""));
+        let loaded = load_checkpoint(&day, &state, cp).unwrap();
+        assert!(loaded.same_state(&state), "checkpoint at {n}");
+        assert_eq!(loaded.runtime.competency, state.runtime.competency);
+    }
+    let state = day.state.clone();
+    let refused = |f: &dyn Fn(&mut Snapshot), why: &str| {
+        let mut cp = state.checkpoint();
+        f(&mut cp);
+        match load_checkpoint(&day, &state, cp) {
+            Err(ReplayError::Inconsistent { reason, .. }) => {
+                assert!(reason.contains(why), "{why}: {reason}")
+            }
+            other => panic!("{why}: expected Inconsistent, got {:?}", other.err()),
+        }
+    };
+    refused(&|cp| cp.competency.records.swap(0, 1), "out of sequence");
+    refused(
+        &|cp| cp.competency.records[0].recorded_by = "ivan".into(),
+        "its own subject",
+    );
+    refused(
+        &|cp| cp.competency.records[1].expires_on = date("2025-01-01"),
+        "impossible dates",
+    );
+    refused(
+        &|cp| {
+            let cse = cp.permits.iter_mut().find(|p| p.id == "CSE").unwrap();
+            cse.created.as_mut().unwrap().holder_requires.clear();
+        },
+        "holder_requires",
+    );
+}
+
+/// Competency design §5.4 under pack 0.4.0 (no `mark_floor`): a floor-wide
+/// atmosphere slipped into the level report's effects, a gas test of a
+/// level, and a checkpoint carrying either, are refused.
+#[test]
+fn floor_records_need_a_mark_floor_pack() {
+    let day = zero_five_day();
+    let report = index_of(&day, |b| b.kind() == "gas_reported");
+    let mut bodies = day.bodies.clone();
+    let fx = bodies[report].effects_mut().unwrap();
+    let mut floor = fx.atmospheres[0].clone();
+    floor.space = "L2".into();
+    fx.atmospheres.insert(0, floor);
+    assert_tamper_rejected_on_apply(&day, report, bodies, "atmospheres contradict");
+    let pass = index_of(&day, test_event("GT-1"));
+    let mut bodies = day.bodies.clone();
+    if let EventBody::GasTestRecorded { space, effects, .. } = &mut bodies[pass] {
+        *space = "L2".into();
+        let fx = effects.as_mut().unwrap();
+        fx.gas_tests[0].space = "L2".into();
+        fx.atmospheres[0].space = "L2".into();
+    }
+    assert_tamper_rejected(&day, pass, bodies, "unknown space");
+    // A checkpoint with a floor marking, under a pack history that never
+    // marked floors.
+    let state = day.state.clone();
+    let mut cp = state.checkpoint();
+    let mut floor = cp.gas.atmospheres[0].clone();
+    floor.space = "L2".into();
+    cp.gas.atmospheres.insert(0, floor);
+    match load_checkpoint(&day, &state, cp) {
+        Err(ReplayError::Inconsistent { reason, .. }) => {
+            assert!(reason.contains("no pack marking floors"), "{reason}")
+        }
+        other => panic!("expected Inconsistent, got {:?}", other.err()),
+    }
 }

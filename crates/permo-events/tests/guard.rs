@@ -612,3 +612,65 @@ fn sr_gas_004_report_and_fail_are_risk_reducing() {
     assert_eq!(log.state.seq, seq);
     assert!(log.state.runtime.gas.tests().is_empty());
 }
+
+fn record_training(trainee: &str) -> Command {
+    Command::RecordTraining {
+        actor: ActorId::new(trainee),
+        course: permo_core::CourseId::new("permit-issuer"),
+        passed_on: chrono::NaiveDate::from_ymd_opt(2026, 1, 15).unwrap(),
+        expires_on: None,
+        certificate_sha256: text_hash("PI-0042"),
+        signature: None,
+    }
+}
+
+/// Grants `cara` the competency-assessor role and records ivan's issuer
+/// training as TR-1.
+fn with_training(log: &mut Log) {
+    log.run(
+        Some("root"),
+        at(8, 30),
+        Command::GrantRole {
+            actor: ActorId::new("cara"),
+            role: RoleId::new("competency-assessor"),
+        },
+    );
+    log.run(Some("cara"), at(8, 31), record_training("ivan"));
+}
+
+/// Competency design §3, §5.3: withdrawing training takes authority away,
+/// so it is risk-reducing: with the guard objecting it is still recorded.
+/// Recording training grants the use of roles and is refused like any
+/// command that increases risk, changing nothing.
+#[test]
+fn withdraw_is_risk_reducing() {
+    let log = recorded_after(
+        with_training,
+        Some("cara"),
+        at(9, 0),
+        Command::WithdrawTraining {
+            record: permo_core::TrainingRecordId::new("TR-1"),
+            reason_sha256: text_hash("Certificate revoked"),
+            signature: None,
+        },
+    );
+    assert_eq!(log.bodies.last().unwrap().kind(), "training_withdrawn");
+    assert!(
+        log.state.runtime.competency.records()[0]
+            .withdrawn
+            .is_some()
+    );
+    let mut log = base();
+    with_training(&mut log);
+    let seq = log.state.seq;
+    let before = log.state.runtime.competency.clone();
+    force_guard_objection(true);
+    let result = log.try_run(Some("cara"), at(9, 0), record_training("bob"));
+    force_guard_objection(false);
+    assert!(
+        matches!(result, Err(CommandRejected::Unrecordable { .. })),
+        "{result:?}"
+    );
+    assert_eq!(log.state.seq, seq);
+    assert_eq!(log.state.runtime.competency, before);
+}

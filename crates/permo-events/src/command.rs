@@ -3,9 +3,10 @@
 
 use std::collections::BTreeMap;
 
+use chrono::NaiveDate;
 use permo_core::{
-    ActivityId, ActorId, CertificateId, ControlKindId, GasId, PermitId, PointId, Reading, RoleId,
-    SpaceId, SystemId, SystemNeed, TimeWindow, Timestamp, WorkTypeId,
+    ActivityId, ActorId, CertificateId, ControlKindId, CourseId, GasId, PermitId, PointId, Reading,
+    RoleId, SpaceId, SystemId, SystemNeed, TimeWindow, Timestamp, TrainingRecordId, WorkTypeId,
 };
 use permo_mod_permits::Transition;
 use permo_pack::{SignableAction, StatementDef, statement_hash};
@@ -46,8 +47,9 @@ impl SignatureInput {
 }
 
 /// Signable commands (`Transition`, `ConfirmControl`, `ActivatePacks`,
-/// `Override`, every isolation command and both gas commands) carry
-/// `signature`; without a valid one they are recorded as errors.
+/// `Override`, every isolation command, both gas commands and both training
+/// commands) carry `signature`; without a valid one they are recorded as
+/// errors.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     ActivatePacks {
@@ -174,6 +176,27 @@ pub enum Command {
         note: String,
         signature: Option<SignatureInput>,
     },
+    /// Records `actor` passing `course` (competency design §5.2), by a
+    /// competency assessor or site admin, never the trainee; the runtime
+    /// assigns its id `TR-<n>`. `expires_on` defaults from the course's
+    /// validity. The certificate text itself is erasable and kept outside
+    /// the log: the event carries `certificate_sha256` (64 lowercase hex).
+    RecordTraining {
+        actor: ActorId,
+        course: CourseId,
+        passed_on: NaiveDate,
+        expires_on: Option<NaiveDate>,
+        certificate_sha256: String,
+        signature: Option<SignatureInput>,
+    },
+    /// Withdraws training record `record`, by a competency assessor or site
+    /// admin holding the role (training current or not), never its subject.
+    /// The reason text is erasable: the event carries `reason_sha256`.
+    WithdrawTraining {
+        record: TrainingRecordId,
+        reason_sha256: String,
+        signature: Option<SignatureInput>,
+    },
 }
 
 impl Command {
@@ -197,6 +220,8 @@ impl Command {
             Command::ReportIsolationLost { .. } => Some(SignableAction::ReportIsolationLost),
             Command::RecordGasTest { .. } => Some(SignableAction::RecordGasTest),
             Command::ReportGas { .. } => Some(SignableAction::ReportGas),
+            Command::RecordTraining { .. } => Some(SignableAction::RecordTraining),
+            Command::WithdrawTraining { .. } => Some(SignableAction::WithdrawTraining),
             Command::GrantRole { .. }
             | Command::RevokeRole { .. }
             | Command::CloseArea { .. }
@@ -224,7 +249,9 @@ impl Command {
             | Command::RemoveIsolation { signature, .. }
             | Command::ReportIsolationLost { signature, .. }
             | Command::RecordGasTest { signature, .. }
-            | Command::ReportGas { signature, .. } => signature.as_ref(),
+            | Command::ReportGas { signature, .. }
+            | Command::RecordTraining { signature, .. }
+            | Command::WithdrawTraining { signature, .. } => signature.as_ref(),
             _ => None,
         }
     }
@@ -246,7 +273,9 @@ impl Command {
             | Command::RemoveIsolation { signature, .. }
             | Command::ReportIsolationLost { signature, .. }
             | Command::RecordGasTest { signature, .. }
-            | Command::ReportGas { signature, .. } => Some(signature),
+            | Command::ReportGas { signature, .. }
+            | Command::RecordTraining { signature, .. }
+            | Command::WithdrawTraining { signature, .. } => Some(signature),
             _ => None,
         }
     }

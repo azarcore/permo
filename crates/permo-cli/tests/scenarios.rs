@@ -120,8 +120,7 @@ const GAS_SCENARIOS: [&str; 7] = [
     "override-needs-gas-test.toml",
 ];
 
-/// The competency scenarios. They run in memory only until training is
-/// recorded in the event log (competency Task 5 removes this filter).
+/// The competency scenarios (recorded from engine 0.6.0 like every other).
 const TRAINING_SCENARIOS: [&str; 4] = [
     "holder-training.toml",
     "lapse-never-stops-stopping-work.toml",
@@ -151,21 +150,70 @@ fn gas_scenarios_are_shipped() {
     }
 }
 
+/// Whether scenario `p` is a competency scenario.
+fn is_training(p: &Path) -> bool {
+    p.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| TRAINING_SCENARIOS.contains(&n))
+}
+
+/// Every shipped scenario records and replays. The competency scenarios
+/// pin the course fixture pack, facility-maintenance 0.5.0 with role and
+/// holder requirements, whose content differs from the live 0.5.0 until
+/// the live pack carries them; a store holds one content per pack version,
+/// so they record in a store of their own
+/// (`sr_aud_005_training_scenarios_record_and_replay`).
 #[sqlx::test]
 async fn sr_aud_005_all_scenarios_record_and_replay(pool: sqlx::PgPool) {
     let store = permo_store::Store::from_pool(pool);
     store.migrate().await.unwrap();
+    let files = passing_scenarios();
+    assert_eq!(files.len(), 25, "{files:?}");
+    let (training, others): (Vec<PathBuf>, Vec<PathBuf>) =
+        files.into_iter().partition(|p| is_training(p));
+    assert_eq!(training.len(), TRAINING_SCENARIOS.len());
+    record_and_replay(&store, others).await;
+    let err = permo_cli::scenario::run_scenario_recorded(
+        &scenarios_dir().join("missing-matrix-entry.toml"),
+        &store,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("matrix.toml"), "{err}");
+    assert!(
+        store
+            .verify_chain(&permo_core::SiteId::new("missing-matrix-entry"))
+            .await
+            .is_err(),
+        "no site may be created for a pack that does not load"
+    );
+    assert!(
+        store.pack_pin("broken-matrix", "0.1.0").await.is_err(),
+        "a pack that does not load is never published"
+    );
+}
+
+/// The competency scenarios record and replay (training recorded in the
+/// event log from engine 0.6.0), in a store of their own (see
+/// `sr_aud_005_all_scenarios_record_and_replay`).
+#[sqlx::test]
+async fn sr_aud_005_training_scenarios_record_and_replay(pool: sqlx::PgPool) {
+    let store = permo_store::Store::from_pool(pool);
+    store.migrate().await.unwrap();
     let files: Vec<PathBuf> = passing_scenarios()
         .into_iter()
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_none_or(|n| !TRAINING_SCENARIOS.contains(&n))
-        })
+        .filter(|p| is_training(p))
         .collect();
-    assert_eq!(files.len(), 21, "{files:?}");
+    assert_eq!(files.len(), TRAINING_SCENARIOS.len());
+    record_and_replay(&store, files).await;
+}
+
+/// Records each scenario of `files` in `store` (one site per scenario),
+/// replays it, and checks its log: chained, opaque actor ids, every
+/// signable command signed with the active statement.
+async fn record_and_replay(store: &permo_store::Store, files: Vec<PathBuf>) {
     for f in files {
-        let report = permo_cli::scenario::run_scenario_recorded(&f, &store)
+        let report = permo_cli::scenario::run_scenario_recorded(&f, store)
             .await
             .unwrap_or_else(|e| panic!("{}: {e}", f.display()));
         let failures: Vec<_> = report.steps.iter().filter(|s| !s.ok).collect();
@@ -194,11 +242,14 @@ async fn sr_aud_005_all_scenarios_record_and_replay(pool: sqlx::PgPool) {
             for name in [
                 "alice",
                 "bob",
+                "cara",
                 "carol",
                 "ivan",
                 "fran",
                 "gus",
                 "ian",
+                "iris",
+                "lars",
                 "oscar",
                 "scenario-admin",
             ] {
@@ -217,7 +268,9 @@ async fn sr_aud_005_all_scenarios_record_and_replay(pool: sqlx::PgPool) {
                 | EventBody::ControlConfirmed { signature, .. }
                 | EventBody::PacksActivated { signature, .. }
                 | EventBody::GasTestRecorded { signature, .. }
-                | EventBody::GasReported { signature, .. } => signature,
+                | EventBody::GasReported { signature, .. }
+                | EventBody::TrainingRecorded { signature, .. }
+                | EventBody::TrainingWithdrawn { signature, .. } => signature,
                 _ => continue,
             };
             let sig = signature.unwrap_or_else(|| panic!("{stem}: unsigned {}", e.payload));
@@ -232,22 +285,4 @@ async fn sr_aud_005_all_scenarios_record_and_replay(pool: sqlx::PgPool) {
         };
         assert!(admins.iter().all(|a| a.starts_with("act_")), "{admins:?}");
     }
-    let err = permo_cli::scenario::run_scenario_recorded(
-        &scenarios_dir().join("missing-matrix-entry.toml"),
-        &store,
-    )
-    .await
-    .unwrap_err();
-    assert!(err.to_string().contains("matrix.toml"), "{err}");
-    assert!(
-        store
-            .verify_chain(&permo_core::SiteId::new("missing-matrix-entry"))
-            .await
-            .is_err(),
-        "no site may be created for a pack that does not load"
-    );
-    assert!(
-        store.pack_pin("broken-matrix", "0.1.0").await.is_err(),
-        "a pack that does not load is never published"
-    );
 }

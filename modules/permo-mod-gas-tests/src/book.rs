@@ -94,7 +94,9 @@ impl GasBook {
     /// a level or the site may be tested too, judged the same way: its
     /// state is that space's own marking, so a pass clears only that
     /// marking (never the rooms beneath it) and is never evidence, which
-    /// reads leaves only. Otherwise a non-leaf space is `UnknownSpace`.
+    /// reads leaves only. Otherwise a non-leaf space is `UnknownSpace`,
+    /// unless it already has an atmosphere state (a marking made under an
+    /// earlier `mark_floor` pack; ruling C8).
     #[allow(clippy::too_many_arguments)]
     pub fn record_test(
         &mut self,
@@ -106,10 +108,14 @@ impl GasBook {
         by: &ActorId,
         now: Timestamp,
     ) -> Result<&GasTest, GasError> {
+        // A level or the site that already carries a floor-wide marking
+        // stays testable under a pack without `mark_floor` (ruling C8), so
+        // a pack downgrade never leaves a marking nobody can clear.
         let testable = if marks_floor(packs) {
             model.spaces.contains_key(space)
         } else {
             leaf_spaces(model).contains(space)
+                || (model.spaces.contains_key(space) && self.atmospheres.contains_key(space))
         };
         if !testable {
             return Err(GasError::UnknownSpace(space.clone()));

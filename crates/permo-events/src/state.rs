@@ -7,8 +7,9 @@ use std::sync::Arc;
 
 use chrono::Datelike;
 use permo_core::{
-    ATMOSPHERE_ACTIVITY_PREFIX, ActivityId, ActorId, CertificateId, ControlKindId, GasId, PermitId,
-    PointId, RoleId, SiteId, SpaceId, SystemId, TimeError, TimeWindow, Timestamp, WorkTypeId,
+    ATMOSPHERE_ACTIVITY_PREFIX, ActivityId, ActorId, CertificateId, ControlKindId, CourseId, GasId,
+    PermitId, PointId, RoleId, SiteId, SpaceId, SystemId, TimeError, TimeWindow, Timestamp,
+    TrainingRecordId, WorkTypeId,
 };
 use permo_mod_permits::{ActorContext, PermitError, Transition};
 use permo_mod_zones::{SiteModel, ZonesError};
@@ -144,7 +145,7 @@ impl ReplayError {
 
 /// Whether refusing `command` could leave a hazard standing: stopping work,
 /// closing an area, expiring time-limited authority, withdrawing authority
-/// and recording bad air. The effects guard never refuses these (see
+/// (a role or training) and recording bad air. The effects guard never refuses these (see
 /// [`SiteState::execute_guarded`]). `effects` are the command's recorded
 /// effects: a gas test is risk-reducing when it recorded a Fail or an
 /// Incomplete (a Pass clears a space and becomes evidence, so it goes
@@ -175,6 +176,10 @@ fn reduces_risk(command: &Command, effects: Option<&Effects>) -> bool {
         Command::RecordGasTest { .. } => effects
             .and_then(|fx| fx.gas_tests.first())
             .is_some_and(|t| !matches!(t.outcome, GasOutcomeRecord::Pass)),
+        // Withdrawing training takes authority away; recording it grants
+        // the use of roles.
+        Command::WithdrawTraining { .. } => true,
+        Command::RecordTraining { .. } => false,
         Command::ActivatePacks { .. }
         | Command::GrantRole { .. }
         | Command::ReopenArea { .. }
@@ -483,6 +488,32 @@ fn check_text(what: &str, value: &str) -> Result<(), CommandRejected> {
     Ok(())
 }
 
+/// A hex SHA-256: exactly 64 lowercase hexadecimal characters.
+fn check_sha256(what: &str, value: &str) -> Result<(), CommandRejected> {
+    let hex = value.len() == 64
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if hex {
+        Ok(())
+    } else {
+        Err(invalid(format!(
+            "{what} is not 64 lowercase hexadecimal characters"
+        )))
+    }
+}
+
+/// Dates outside 1970..=9999, like timestamps, are not recordable.
+fn check_date(what: &str, d: chrono::NaiveDate) -> Result<(), CommandRejected> {
+    if (1970..=9999).contains(&d.year()) {
+        Ok(())
+    } else {
+        Err(invalid(format!(
+            "{what} {d} is outside the years 1970..=9999"
+        )))
+    }
+}
+
 fn check_system_input(system: &SystemDto) -> Result<(), CommandRejected> {
     check_name("system id", &system.id)?;
     check_name("system name", &system.name)?;
@@ -523,7 +554,9 @@ fn check_reserved_ids(command: &Command) -> Result<(), CommandRejected> {
 /// §15.8). `CreatePermit` and `CloseArea` volumes must fully validate.
 /// Isolation and gas commands need non-empty ids and names and free text of
 /// at most [`MAX_ISOLATION_TEXT_CHARS`] characters (a loss report's reason
-/// is required); readings are typed, so always well formed. The domain
+/// is required); readings are typed, so always well formed. Training
+/// commands need non-empty ids, dates in 1970..=9999 and hashes of 64
+/// lowercase hex characters. The domain
 /// rules (unknown ids, states, a gas report naming no gas) are recorded
 /// outcomes.
 fn validate_input(env: &CommandEnvelope) -> Result<(), CommandRejected> {
@@ -620,6 +653,30 @@ fn validate_input(env: &CommandEnvelope) -> Result<(), CommandRejected> {
                 check_name("gas id", gas.as_str())?;
             }
             check_text("note", note)
+        }
+        Command::RecordTraining {
+            actor,
+            course,
+            passed_on,
+            expires_on,
+            certificate_sha256,
+            ..
+        } => {
+            check_name("trainee id", actor.as_str())?;
+            check_name("course id", course.as_str())?;
+            check_date("pass date", *passed_on)?;
+            if let Some(d) = expires_on {
+                check_date("expiry date", *d)?;
+            }
+            check_sha256("certificate hash", certificate_sha256)
+        }
+        Command::WithdrawTraining {
+            record,
+            reason_sha256,
+            ..
+        } => {
+            check_name("training record id", record.as_str())?;
+            check_sha256("reason hash", reason_sha256)
         }
         _ => Ok(()),
     }
@@ -968,6 +1025,44 @@ fn envelope_of(body: &EventBody, seq: i64) -> Result<CommandEnvelope, ReplayErro
                 space: SpaceId::new(space.clone()),
                 gases: gases.iter().map(GasId::new).collect(),
                 note: note.clone(),
+                signature: sig(signature),
+            },
+        ),
+        EventBody::TrainingRecorded {
+            by,
+            actor: trainee,
+            course,
+            passed_on,
+            expires_on,
+            certificate_sha256,
+            now,
+            signature,
+            ..
+        } => (
+            actor(by),
+            *now,
+            Command::RecordTraining {
+                actor: ActorId::new(trainee.clone()),
+                course: CourseId::new(course.clone()),
+                passed_on: *passed_on,
+                expires_on: *expires_on,
+                certificate_sha256: certificate_sha256.clone(),
+                signature: sig(signature),
+            },
+        ),
+        EventBody::TrainingWithdrawn {
+            by,
+            record,
+            reason_sha256,
+            now,
+            signature,
+            ..
+        } => (
+            actor(by),
+            *now,
+            Command::WithdrawTraining {
+                record: TrainingRecordId::new(record.clone()),
+                reason_sha256: reason_sha256.clone(),
                 signature: sig(signature),
             },
         ),
@@ -1555,7 +1650,8 @@ impl SiteState {
 
     /// Whether two states are the same site state: pins, roles, permits,
     /// activities (with effects and reach), the isolation book and the
-    /// systems it holds, the gas book, command time, `seq` and engine.
+    /// systems it holds, the gas book, the training records, command time,
+    /// `seq` and engine.
     /// The engine, pack set and spatial index are derived from these.
     pub fn same_state(&self, other: &SiteState) -> bool {
         self.site == other.site
@@ -1579,6 +1675,7 @@ impl SiteState {
             && self.runtime.isolations == other.runtime.isolations
             && self.runtime.site.held_systems() == other.runtime.site.held_systems()
             && self.runtime.gas == other.runtime.gas
+            && self.runtime.competency == other.runtime.competency
     }
 
     fn rechecks(&mut self) -> Vec<RecheckDto> {
@@ -2043,6 +2140,76 @@ impl SiteState {
                     effects: None,
                 }
             }
+            Command::RecordTraining {
+                actor,
+                course,
+                passed_on,
+                expires_on,
+                certificate_sha256,
+                ..
+            } => {
+                let r = match unsigned {
+                    Some(e) => Err(error(e)),
+                    None => {
+                        let ctx = self.ctx(&by, now);
+                        self.runtime
+                            .record_training(
+                                &ctx,
+                                &actor,
+                                &course,
+                                passed_on,
+                                expires_on,
+                                certificate_sha256.clone(),
+                                now,
+                            )
+                            .map_err(|e| error(error_name(&e)))
+                    }
+                };
+                let (outcome, record) = match r {
+                    Ok(id) => (OutcomeDto::Ok, Some(id.as_str().to_string())),
+                    Err(o) => (o, None),
+                };
+                EventBody::TrainingRecorded {
+                    by: by_name,
+                    actor: actor.as_str().to_string(),
+                    course: course.as_str().to_string(),
+                    passed_on,
+                    expires_on,
+                    certificate_sha256,
+                    record,
+                    now,
+                    outcome,
+                    signature: recorded,
+                    effects: None,
+                }
+            }
+            Command::WithdrawTraining {
+                record,
+                reason_sha256,
+                ..
+            } => {
+                let outcome = match unsigned {
+                    Some(e) => error(e),
+                    None => {
+                        let ctx = self.ctx(&by, now);
+                        outcome(&self.runtime.withdraw_training(
+                            &ctx,
+                            &record,
+                            reason_sha256.clone(),
+                            now,
+                        ))
+                    }
+                };
+                EventBody::TrainingWithdrawn {
+                    by: by_name,
+                    record: record.as_str().to_string(),
+                    reason_sha256,
+                    now,
+                    outcome,
+                    signature: recorded,
+                    effects: None,
+                }
+            }
         }
     }
 
@@ -2206,7 +2373,9 @@ impl SiteState {
             | Command::Tick
             | Command::Check { .. }
             | Command::RecordGasTest { .. }
-            | Command::ReportGas { .. } => unreachable!("not an isolation command"),
+            | Command::ReportGas { .. }
+            | Command::RecordTraining { .. }
+            | Command::WithdrawTraining { .. } => unreachable!("not an isolation command"),
         }
     }
 }
@@ -2863,6 +3032,179 @@ mod tests {
                 signature: Some(SignatureInput::from(&sig("report-gas").unwrap())),
             }
         );
+    }
+
+    #[test]
+    fn training_events_round_trip() {
+        use crate::effects::{Effects, TrainingRecordRecord, WithdrawalRecord};
+        let t = Utc.with_ymd_and_hms(2026, 11, 23, 9, 0, 0).unwrap();
+        let day = |y, m, d| chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let sig = |id: &str| {
+            Some(SignatureDto {
+                statement_id: id.into(),
+                statement_version: 1,
+                statement_hash: "ab".into(),
+                reauthenticated_at: t,
+            })
+        };
+        let cert = "c".repeat(64);
+        let reason = "d".repeat(64);
+        let record = TrainingRecordRecord {
+            id: "TR-1".into(),
+            actor: "gus".into(),
+            course: "gas-testing".into(),
+            passed_on: day(2026, 1, 15),
+            expires_on: day(2029, 1, 14),
+            certificate_sha256: cert.clone(),
+            recorded_by: "cara".into(),
+            recorded_at: t,
+            withdrawn: None,
+        };
+        let recorded = EventBody::TrainingRecorded {
+            by: "cara".into(),
+            actor: "gus".into(),
+            course: "gas-testing".into(),
+            passed_on: day(2026, 1, 15),
+            expires_on: None,
+            certificate_sha256: cert.clone(),
+            record: Some("TR-1".into()),
+            now: t,
+            outcome: OutcomeDto::Ok,
+            signature: sig("record-training"),
+            effects: Some(Effects {
+                training: vec![record.clone()],
+                signer_role: Some("competency-assessor".into()),
+                ..Effects::default()
+            }),
+        };
+        let withdrawn = EventBody::TrainingWithdrawn {
+            by: "cara".into(),
+            record: "TR-1".into(),
+            reason_sha256: reason.clone(),
+            now: t,
+            outcome: OutcomeDto::Ok,
+            signature: sig("withdraw-training"),
+            effects: Some(Effects {
+                training: vec![TrainingRecordRecord {
+                    withdrawn: Some(WithdrawalRecord {
+                        by: "cara".into(),
+                        at: t,
+                        reason_sha256: reason.clone(),
+                    }),
+                    ..record
+                }],
+                ..Effects::default()
+            }),
+        };
+        for (body, kind) in [
+            (&recorded, "training_recorded"),
+            (&withdrawn, "training_withdrawn"),
+        ] {
+            assert_eq!(body.kind(), kind);
+            assert_eq!(ensure_recordable(body), Ok(()), "{body:?}");
+            let text = encode(body).unwrap();
+            assert!(text.contains(&format!("\"kind\":\"{kind}\"")));
+            assert_eq!(decode(&text).unwrap(), *body);
+            assert_eq!(body.actor(), Some("cara"));
+            assert_eq!(body.now(), Some(t));
+            assert!(body.effects().is_some());
+        }
+        // Dates are `YYYY-MM-DD`; a default expiry is recorded as null on
+        // the event and resolved in the record.
+        let text = encode(&recorded).unwrap();
+        assert!(text.contains(r#""passed_on":"2026-01-15","expires_on":null"#));
+        assert!(text.contains(r#""expires_on":"2029-01-14""#));
+        assert!(decode(&text.replace("2026-01-15", "2026-1-15")).is_err());
+        // The commands they record.
+        let env = envelope_of(&recorded, 2).unwrap();
+        assert_eq!(env.actor, Some(ActorId::new("cara")));
+        assert_eq!(
+            env.command,
+            Command::RecordTraining {
+                actor: ActorId::new("gus"),
+                course: CourseId::new("gas-testing"),
+                passed_on: day(2026, 1, 15),
+                expires_on: None,
+                certificate_sha256: cert,
+                signature: Some(SignatureInput::from(&sig("record-training").unwrap())),
+            }
+        );
+        let env = envelope_of(&withdrawn, 2).unwrap();
+        assert_eq!(
+            env.command,
+            Command::WithdrawTraining {
+                record: TrainingRecordId::new("TR-1"),
+                reason_sha256: reason,
+                signature: Some(SignatureInput::from(&sig("withdraw-training").unwrap())),
+            }
+        );
+    }
+
+    #[test]
+    fn training_input_validated() {
+        let t = Utc.with_ymd_and_hms(2026, 11, 23, 9, 0, 0).unwrap();
+        let day = |y, m, d| chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let env = |command| CommandEnvelope {
+            actor: Some(ActorId::new("cara")),
+            now: t,
+            command,
+        };
+        let record = |actor: &str, course: &str, passed_on, expires_on, sha: String| {
+            env(Command::RecordTraining {
+                actor: ActorId::new(actor),
+                course: CourseId::new(course),
+                passed_on,
+                expires_on,
+                certificate_sha256: sha,
+                signature: None,
+            })
+        };
+        let withdraw = |id: &str, sha: String| {
+            env(Command::WithdrawTraining {
+                record: TrainingRecordId::new(id),
+                reason_sha256: sha,
+                signature: None,
+            })
+        };
+        let good = "0123456789abcdef".repeat(4);
+        let passed = day(2026, 1, 15);
+        for bad in [
+            record(" ", "gas-testing", passed, None, good.clone()),
+            record("gus", "", passed, None, good.clone()),
+            record("gus", "gas-testing", passed, None, good.to_uppercase()),
+            record("gus", "gas-testing", passed, None, good[..63].to_string()),
+            record("gus", "gas-testing", passed, None, format!("{good}0")),
+            record("gus", "gas-testing", passed, None, "g".repeat(64)),
+            record("gus", "gas-testing", day(1969, 12, 31), None, good.clone()),
+            record(
+                "gus",
+                "gas-testing",
+                passed,
+                Some(day(1969, 1, 1)),
+                good.clone(),
+            ),
+            withdraw("", good.clone()),
+            withdraw("TR-1", String::new()),
+        ] {
+            assert!(
+                matches!(
+                    validate_input(&bad),
+                    Err(CommandRejected::InvalidInput { .. })
+                ),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(
+            validate_input(&record(
+                "gus",
+                "gas-testing",
+                passed,
+                Some(day(2027, 1, 1)),
+                good.clone()
+            )),
+            Ok(())
+        );
+        assert_eq!(validate_input(&withdraw("TR-1", good)), Ok(()));
     }
 
     #[test]

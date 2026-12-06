@@ -7,6 +7,7 @@
 #   scripts/publish-demo.sh             build, then publish
 #   scripts/publish-demo.sh --dry-run   build and prepare the commit, print what
 #                                       would be pushed, push nothing
+#   scripts/publish-demo.sh --self-test checks the origin check on samples
 #
 # The source on main is untouched; only gh-pages changes. 404.html is a copy
 # of index.html, so a deep link (/permo/sites/demo/permits/GAS-1) opened or
@@ -24,11 +25,61 @@ URL=https://azarcore.github.io/permo/
 NAME=azarcore
 EMAIL=60815071+azarcore@users.noreply.github.com
 
+# Whether a remote URL is github.com/azarcore/permo: https://github.com/...,
+# ssh://<user>@github.com/... or scp-style <user>@github.com:..., with or
+# without .git. A user part counts only before the first / or : (an @ further
+# on, in another host's path, does not make it github.com); other schemes,
+# credentials in the URL and local paths are refused.
+origin_ok() {
+  local url=$1 rest host
+  case "$url" in
+    https://* | ssh://*) rest=${url#*://} ;;
+    *://*) return 1 ;;
+    *@*:*) rest=$url ;;
+    *) return 1 ;;
+  esac
+  host=${rest%%[/:]*}
+  case "$url" in
+    https://*) [ "$host" = "github.com" ] || return 1 ;;
+    *) [ "$host" = "${host#*@}" ] && return 1 # ssh and scp name a user
+       rest=${rest#*@}
+       host=${host#*@}
+       [ "$host" = "github.com" ] || return 1 ;;
+  esac
+  rest=${rest#github.com}
+  case "$url" in
+    https://* | ssh://*) [ "${rest:0:1}" = "/" ] || return 1 ;;
+    *) [ "${rest:0:1}" = ":" ] || return 1 ;;
+  esac
+  rest=${rest:1}
+  rest=${rest%.git}
+  [ "$rest" = "$EXPECTED_REPO" ]
+}
+
+self_test() {
+  local u=git x=x pw=secret fails=0 url
+  # The user parts are variables so no address-like text sits in this file.
+  for url in "https://github.com/$EXPECTED_REPO" "https://github.com/$EXPECTED_REPO.git" \
+    "ssh://${u}@github.com/$EXPECTED_REPO.git" "${u}@github.com:$EXPECTED_REPO.git" "${u}@github.com:$EXPECTED_REPO"; do
+    origin_ok "$url" || { echo "self-test: refused $url" >&2; fails=1; }
+  done
+  for url in "https://evil.example/${x}@github.com/$EXPECTED_REPO" "https://github.com.evil.example/$EXPECTED_REPO" \
+    "https://${u}:${pw}@github.com/$EXPECTED_REPO" "https://github.com/someone/permo" \
+    "https://github.com/$EXPECTED_REPO/extra" "github.com/$EXPECTED_REPO" "/srv/github.com/$EXPECTED_REPO" \
+    "file://${u}@github.com:$EXPECTED_REPO" "ssh://github.com/$EXPECTED_REPO" "${u}@github.com/$EXPECTED_REPO" \
+    "http://github.com/$EXPECTED_REPO" ""; do
+    origin_ok "$url" && { echo "self-test: accepted $url" >&2; fails=1; }
+  done
+  [ "$fails" -eq 0 ] && echo "publish-demo: self-test ok"
+  return "$fails"
+}
+
 DRY_RUN=0
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
-    *) echo "usage: $0 [--dry-run]" >&2; exit 2 ;;
+    --self-test) self_test; exit $? ;;
+    *) echo "usage: $0 [--dry-run | --self-test]" >&2; exit 2 ;;
   esac
 done
 
@@ -39,13 +90,7 @@ if [ "$DRY_RUN" -eq 0 ]; then
     echo "publish-demo: no origin remote; a real publish pushes to github.com/$EXPECTED_REPO" >&2
     exit 1
   fi
-  # https, ssh:// and scp-style URLs: drop the scheme and any user, then
-  # compare host and path.
-  where=${ORIGIN#*://}
-  where=${where#*@}
-  where=${where%.git}
-  where=${where/github.com:/github.com/}
-  if [ "$where" != "github.com/$EXPECTED_REPO" ]; then
+  if ! origin_ok "$ORIGIN"; then
     echo "publish-demo: origin is $ORIGIN, not github.com/$EXPECTED_REPO; refusing to publish" >&2
     exit 1
   fi

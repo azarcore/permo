@@ -69,12 +69,14 @@ The demo runs in your browser on data recorded from a sample building. Nothing y
 
 1. **[Open the demo](https://azarcore.github.io/permo/)** and sign in as **alice** with the password `demo`.
    Every sample person uses that password.
-2. On the **Map**, click the work type in "Can I do … right now?" and pick **Hot work**. Most of the building
-   turns red: gas-line work is under way in the level 2 plant room. Click a space to see why.
+2. On the **Map**, click the work type in "Can I do … right now?" and pick **Hot work**. Every space turns
+   red except the level 3 roof access, which is allowed with controls: gas-line work is under way in the level 2
+   plant room. Click a space to see why.
 3. Open **Permits** and then **GAS-1**: where it stands, the gas supply it keeps isolated and the history of its
    signed steps.
 4. On a phone (or a narrow window), open **Check here**, pick the **Level 1 plant room** and **Hot work**. The answer
-   is one word, **No.**, with the first reason: the air there failed a gas test.
+   is one word, **No.**, with the first reason, *Gas line work GAS-1 is under way here*: its hazards reach down
+   from the level 2 plant room. **Why** shows the rest, including the failed gas test of the air in that room.
 5. Sign out, sign in as **fiona** and open **Help**. Her fire-watch training has expired; the guide explains what
    that stops and what she can still do.
 
@@ -268,9 +270,16 @@ The demo runs in your browser on data recorded from a sample building. Nothing y
 
 - **Every change is an event** in an append-only log per site in PostgreSQL. Each event carries the hash of the
   one before it, so altering, removing or reordering an event breaks the chain.
-- **Opening a site replays its whole log.** Each recorded step is re-run and must produce the same event, byte
-  for byte. The decision, its reasons and the outcome are all re-proved, so a log that was tampered with and
-  re-hashed is still caught.
+- **Opening a site checks its log.** The hash chain is verified from the first event, then the log is replayed.
+  Events written by the running engine, or by an older engine it reproduces exactly, are re-run and must produce
+  the same event byte for byte, so their decisions and outcomes are re-proved: an edit without re-hashing breaks
+  the chain, and a changed decision that was re-hashed fails the re-run.
+- **What that does not cover:** events before the checkpoint a replay starts from are checked by the hash chain
+  only. Stretches written by an older engine that the running one cannot reproduce exactly (a breaking upgrade) are
+  applied as recorded, after consistency checks, not re-proved. And nothing anchors the chain outside the
+  database, so someone with full control of it could rewrite the log consistently from the start. See
+  [`docs/operations.md`](docs/operations.md#verifying-a-sites-log) and hazards H8 and H21 in
+  [`docs/safety/hazard-log.md`](docs/safety/hazard-log.md).
 - **Across engine versions:** an upgrade is itself recorded in the log, with the re-checks it made. Older events
   are re-run under the new engine wherever it can reproduce them exactly. `permo events verify --site <site>`
   checks a log without changing it, and `--recheck` lists any older decision the current engine would make

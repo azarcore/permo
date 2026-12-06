@@ -186,8 +186,11 @@ export const copy = {
     banner: "Demo with sample data — nothing you do is saved",
     bannerLink: "Source code",
     readOnly: "This is a demo — nothing is saved",
-    /** In place of copy.answer.answeredBy: the answer was recorded, not computed now. */
-    answeredAt: (when: string) => `Sample answer, recorded as if at ${when}`,
+    /**
+     * In place of copy.answer.answeredBy: the answer was recorded, not computed
+     * now; `when` is the recording time shifted to today ("Today 22:33").
+     */
+    answeredAt: (when: string) => `Sample answer from the recorded data · ${when}`,
     notRecorded:
       "This is not in the demo data. The demo shows only what was recorded from the sample site.",
     live: "Demo data",

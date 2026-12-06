@@ -196,7 +196,7 @@ describe("demo mode", () => {
     expect(screen.getByText(copy.check.recordedDemo)).toBeInTheDocument();
     expect(screen.queryByText(copy.check.recorded)).toBeNull();
     // A recorded answer, not one from the server.
-    expect(within(result).getByText(/^Sample answer, recorded as if at /)).toBeInTheDocument();
+    expect(within(result).getByText(/^Sample answer from the recorded data · /)).toBeInTheDocument();
     expect(within(result).queryByText(/Answered by the Permo server/)).toBeNull();
   });
 });

@@ -2,7 +2,6 @@
 // build so they show only the sample site and its fictional people. Run with
 // `scripts/e2e-demo.sh --screenshots`, which builds and serves web/dist-demo.
 
-import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { expect, test, type Browser, type BrowserContextOptions, type Page } from "@playwright/test";
@@ -35,12 +34,16 @@ async function pageAs(browser: Browser, who: string, options: BrowserContextOpti
   return page;
 }
 
-async function shot(page: Page, file: string, fullPage = false): Promise<string> {
+/**
+ * Saves a screenshot for the README and returns a sharp copy for the hero.
+ * Desktop shots are saved at CSS size (1280 px wide) to keep the files small;
+ * `full` keeps the device scale (the phone, shown narrow in the README).
+ */
+async function shot(page: Page, file: string, full = false): Promise<Buffer> {
   // Let the 3D view and fonts settle.
   await page.waitForTimeout(800);
-  const path = `${OUT}/${file}`;
-  await page.screenshot({ path, fullPage, animations: "disabled" });
-  return path;
+  await page.screenshot({ path: `${OUT}/${file}`, animations: "disabled", scale: full ? "device" : "css" });
+  return page.screenshot({ animations: "disabled" });
 }
 
 /** Picks a work type in the map's question bar. */
@@ -55,9 +58,10 @@ async function to3d(page: Page) {
 }
 
 /** The desktop map and the phone's Check here, side by side on one image. */
-async function hero(browser: Browser, desktopPng: string, phonePng: string) {
-  const data = (p: string) => `data:image/png;base64,${readFileSync(p).toString("base64")}`;
-  const context = await browser.newContext({ viewport: { width: 1720, height: 900 }, deviceScaleFactor: 2 });
+async function hero(browser: Browser, desktopPng: Buffer, phonePng: Buffer) {
+  const data = (png: Buffer) => `data:image/png;base64,${png.toString("base64")}`;
+  // 1720 px wide: twice the README's column, from sharp (device-scale) sources.
+  const context = await browser.newContext({ viewport: { width: 1720, height: 900 }, deviceScaleFactor: 1 });
   const page = await context.newPage();
   await page.setContent(`<!doctype html><html><body style="margin:0;background:transparent">
     <div id="hero" style="position:relative;width:1720px;height:900px">
@@ -123,13 +127,14 @@ test("demo_screenshots", async ({ browser }) => {
   await shot(fiona, "help.png");
   await fiona.close();
 
-  // Check here on a phone: hot work in the level 1 plant room (No: unsafe air).
+  // Check here on a phone: hot work in the level 1 plant room. No: GAS-1 is
+  // under way nearby (the first reason); the unsafe air is among the rest.
   const phone = await pageAs(browser, "fiona", PHONE);
   await phone.goto(`${BASE}/sites/${SITE}/check`);
   await phone.getByRole("button", { name: "Level 1 plant room" }).click();
   await phone.getByRole("button", { name: "Hot work" }).click();
   await expect(phone.locator(".phone-verdict__word")).toHaveText("No.");
-  const phonePng = await shot(phone, "check-here-phone.png");
+  const phonePng = await shot(phone, "check-here-phone.png", true);
   await phone.close();
 
   await hero(browser, mapPng, phonePng);

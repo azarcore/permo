@@ -51,6 +51,8 @@ describe("demo answer time", () => {
     );
     await userEvent.click(screen.getByText("Details"));
     expect(screen.getByText(copy.demo.answeredAt(whenShort(EVALUATED)))).toBeInTheDocument();
+    // Reads as a label and a time, so "Today 22:33" is not mid-sentence.
+    expect(copy.demo.answeredAt("Today 22:33")).toBe("Sample answer from the recorded data · Today 22:33");
     expect(screen.queryByText(/Answered by the Permo server/)).toBeNull();
   });
 });

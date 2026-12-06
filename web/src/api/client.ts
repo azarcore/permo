@@ -5,6 +5,8 @@
 // caller's to handle and never ends the session.
 
 import { copy } from "../copy";
+import { demoFetch } from "../demo/adapter";
+import { DEMO } from "../demo/mode";
 import type { components } from "./schema";
 
 export class ApiError extends Error {
@@ -116,6 +118,14 @@ function siteOf(path: string): string | null {
   }
 }
 
+async function demoResponse(method: string, path: string, body: unknown, token: string | null): Promise<Response> {
+  const answer = await demoFetch(method, path, body, token);
+  return new Response(answer.status === 204 ? null : JSON.stringify(answer.json), {
+    status: answer.status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
 async function request<T>(
   method: string,
   path: string,
@@ -140,17 +150,23 @@ async function request<T>(
     }
 
     let res: Response;
-    try {
-      res = await fetch(path, {
-        method,
-        headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: opts.signal,
-        credentials: "same-origin",
-      });
-    } catch (e) {
-      if (e instanceof DOMException && e.name === "AbortError") throw e;
-      throw new ApiError(0, copy.errors.network, "network");
+    // The demo build answers from recorded sample data, never the network.
+    // Outside the try: the bundler keeps all code inside one, and the
+    // normal build must drop the demo.
+    if (DEMO) res = await demoResponse(method, path, body, token);
+    else {
+      try {
+        res = await fetch(path, {
+          method,
+          headers,
+          body: body === undefined ? undefined : JSON.stringify(body),
+          signal: opts.signal,
+          credentials: "same-origin",
+        });
+      } catch (e) {
+        if (e instanceof DOMException && e.name === "AbortError") throw e;
+        throw new ApiError(0, copy.errors.network, "network");
+      }
     }
 
     if (!res.ok) {
@@ -188,6 +204,8 @@ async function request<T>(
 /** Plain words for a failed request, for screens that only report it. */
 export function userMessage(e: unknown): string {
   if (!(e instanceof ApiError)) return copy.errors.generic;
+  // The demo's own answers (not recorded, read-only) say what they mean.
+  if (DEMO && e.code?.startsWith("demo_") === true) return e.message;
   if (e.status === 0) return copy.errors.network;
   if (e.status === 403) return copy.errors.forbidden;
   if (e.status === 404) return copy.errors.notFound;

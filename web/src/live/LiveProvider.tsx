@@ -27,9 +27,11 @@ import { useAuth } from "../api/auth";
 import { ApiError, reportUnauthorized } from "../api/client";
 import { forSite, keys } from "../api/keys";
 import { paths } from "../app/paths";
+import { DEMO } from "../demo/mode";
 import { openSiteStream } from "./stream";
 
-export type LiveStatus = "live" | "connecting" | "stale" | "unavailable" | "revoked";
+/** "demo": the demo build's recorded sample data; no stream is ever opened. */
+export type LiveStatus = "live" | "connecting" | "stale" | "unavailable" | "revoked" | "demo";
 
 export interface Live {
   status: LiveStatus;
@@ -366,7 +368,8 @@ export function LiveProvider({
   useEffect(() => tracker.subscribe(() => undefined), [tracker]);
 
   useEffect(() => {
-    if (token === null) return;
+    // The demo has no server to stream from: its data is as recorded.
+    if (token === null || DEMO) return;
     const stop = new AbortController();
     let seq: number | null = null;
     const invalidate = invalidator(client, site);
@@ -531,12 +534,13 @@ export function LiveProvider({
     };
   }, [site, token, client, random, now]);
 
-  const status: LiveStatus = link === "live" && stale ? "stale" : link;
+  const status: LiveStatus = DEMO ? "demo" : link === "live" && stale ? "stale" : link;
   const value = useMemo<Live>(
     () => ({
       status,
       lastSeq,
-      current: status === "live" && fresh,
+      // The demo's recorded data is shown as recorded (verdicts in colour).
+      current: (status === "live" && fresh) || status === "demo",
       lastChangeSeq,
       logEpoch,
       openCount,

@@ -11,7 +11,10 @@ import { ApiError, userMessage } from "../api/client";
 import { Notice } from "../app/Notice";
 import { safeNext } from "../app/paths";
 import { BrandMark } from "../app/BrandMark";
-import { copy } from "../copy";
+import { copy, roleLabel } from "../copy";
+import { DEMO_PASSWORD } from "../demo/adapter";
+import { DEMO } from "../demo/mode";
+import { useDemoPeople } from "../demo/people";
 
 function signInError(e: unknown): string {
   if (e instanceof ApiError) {
@@ -19,6 +22,36 @@ function signInError(e: unknown): string {
     if (e.status === 429) return copy.signIn.tooManyAttempts(e.retryAfter);
   }
   return userMessage(e);
+}
+
+/** The demo's sample people; picking one fills the form. */
+function DemoPeople({ onPick }: { onPick: (name: string) => void }) {
+  const people = useDemoPeople();
+  if (people === undefined) return null;
+  if (people.length === 0) return <Notice tone="problem">{copy.demo.peopleUnavailable}</Notice>;
+  return (
+    <section className="grid gap-2.5" aria-labelledby="demo-people-title">
+      <div className="grid gap-1">
+        <h2 id="demo-people-title" className="text-sm font-bold">
+          {copy.demo.peopleTitle}
+        </h2>
+        <p className="text-xs text-muted-foreground">{copy.demo.peopleIntro}</p>
+      </div>
+      <ul className="grid gap-1.5" aria-label={copy.demo.peopleTitle}>
+        {people.map((p) => (
+          <li key={p.name} className="flex items-center justify-between gap-3 rounded-xl border border-hairline px-3 py-2">
+            <span className="grid min-w-0">
+              <span className="text-sm font-semibold">{p.name}</span>
+              <span className="truncate text-xs text-muted-foreground">{p.roles.map(roleLabel).join(", ")}</span>
+            </span>
+            <Button type="button" variant="outline" size="sm" onClick={() => onPick(p.name)}>
+              {copy.demo.signInAs(p.name)}
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
 }
 
 export function SignIn() {
@@ -108,6 +141,15 @@ export function SignIn() {
             {busy ? copy.signIn.submitting : copy.signIn.submit}
           </Button>
         </form>
+        {DEMO && (
+          <DemoPeople
+            onPick={(name) => {
+              setUsername(name);
+              setPassword(DEMO_PASSWORD);
+              setError(null);
+            }}
+          />
+        )}
       </Card>
     </main>
   );

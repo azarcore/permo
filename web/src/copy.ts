@@ -181,6 +181,21 @@ export const copy = {
     signedOut: "You have signed out.",
   },
 
+  // The demo build (sample data, read-only).
+  demo: {
+    banner: "Demo with sample data — nothing you do is saved",
+    bannerLink: "Source code",
+    readOnly: "This is a demo — nothing is saved",
+    notRecorded:
+      "This is not in the demo data. The demo shows only what was recorded from the sample site.",
+    live: "Demo data",
+    liveHint: "Sample data recorded from the demo site. Nothing updates live.",
+    peopleTitle: "Sample people",
+    peopleIntro: "Sign in as one of them. Every password is demo.",
+    signInAs: (name: string) => `Use ${name}`,
+    peopleUnavailable: "The demo data could not be loaded. Reload the page to try again.",
+  },
+
   sites: {
     title: "Your sites",
     loading: "Loading your sites…",

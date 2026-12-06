@@ -20,6 +20,7 @@ import { keys } from "../api/keys";
 import { useStatements, type StatementView } from "../api/queries";
 import { Notice } from "../app/Notice";
 import { copy } from "../copy";
+import { DEMO } from "../demo/mode";
 import type { ExplainContext } from "../outcome/explain";
 import { Outcome, isRefusal, outcomeOf } from "../outcome/Outcome";
 import { DIALOG_ACTIONS, DIALOG_CONTENT } from "../app/dialogStyles";
@@ -31,8 +32,16 @@ type Step =
   | { name: "sending" }
   /** `refusal`: a training refusal's details, which the event does not carry. */
   | { name: "outcome"; event: EventBody; refusal: TrainingRefusal | null }
-  /** The send failed in transport (no recorded outcome to show). */
-  | { name: "failed"; message: string };
+  /**
+   * The send failed in transport (no recorded outcome to show). `final`:
+   * trying again cannot help (the demo saves nothing).
+   */
+  | { name: "failed"; message: string; final?: boolean };
+
+/** The demo build's refusal of every write: the signing ends there. */
+function demoRefusal(e: unknown): boolean {
+  return DEMO && e instanceof ApiError && e.code === "demo_read_only";
+}
 
 /** Plain words for a failed signing-ticket request. */
 function ticketError(e: unknown): string {
@@ -137,7 +146,8 @@ export function SignDialog({
     } catch (err) {
       setPassword("");
       setBusy(false);
-      setStep({ name: "password", notice: ticketError(err) });
+      if (demoRefusal(err)) setStep({ name: "failed", message: userMessage(err), final: true });
+      else setStep({ name: "password", notice: ticketError(err) });
       return;
     }
     // Cancelled while the ticket was on its way: nothing is signed.
@@ -152,6 +162,8 @@ export function SignDialog({
     } catch (err) {
       if (err instanceof ApiError && err.code === "reauthentication_required") {
         setStep({ name: "password", notice: copy.sign.reauthenticate });
+      } else if (demoRefusal(err)) {
+        setStep({ name: "failed", message: userMessage(err), final: true });
       } else {
         setStep({ name: "failed", message: sendError(err) });
       }
@@ -272,11 +284,13 @@ export function SignDialog({
             <Notice tone="problem" role="alert">
               {step.message}
             </Notice>
-            <p className="text-xs text-muted-foreground">{copy.sign.retryNeedsPassword}</p>
+            {step.final !== true && <p className="text-xs text-muted-foreground">{copy.sign.retryNeedsPassword}</p>}
             <div className={DIALOG_ACTIONS}>
-              <Button type="button" onClick={() => setStep({ name: "password", notice: null })}>
-                {copy.sign.tryAgain}
-              </Button>
+              {step.final !== true && (
+                <Button type="button" onClick={() => setStep({ name: "password", notice: null })}>
+                  {copy.sign.tryAgain}
+                </Button>
+              )}
               <Button type="button" variant="outline" onClick={close}>
                 {copy.sign.close}
               </Button>

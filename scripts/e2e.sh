@@ -34,6 +34,11 @@ DB="$PG/$DB_NAME"
 echo "== building the web app and the server"
 pnpm -C web install --frozen-lockfile >/dev/null
 pnpm -C web build >/dev/null
+# The normal build carries no demo code and no sample data (pnpm build:demo does).
+if grep -rqE 'demo_read_only|demo_not_recorded' web/dist || [ -e web/dist/demo ]; then
+  echo "error: the normal web build contains demo code or data." >&2
+  exit 1
+fi
 cargo build -q -p permo-cli
 PERMO="$(pwd)/target/debug/permo"
 

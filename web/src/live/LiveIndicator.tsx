@@ -5,6 +5,7 @@ import { cn } from "@/lib/utils";
 
 import { Notice } from "../app/Notice";
 import { copy } from "../copy";
+import { DEMO } from "../demo/mode";
 import { useLive, type Live } from "./LiveProvider";
 
 function offLabel({ status }: Live): string {
@@ -21,6 +22,15 @@ const dot = "size-2 rounded-full";
 
 export function LiveIndicator() {
   const live = useLive();
+  if (DEMO && live.status === "demo") {
+    return (
+      <span className={cn("live live--demo", pill, "border-dashed text-foreground")} title={copy.demo.liveHint}>
+        <span className={cn(dot, "bg-primary")} aria-hidden="true" />
+        {copy.demo.live}
+        <span className="sr-only">. {copy.demo.liveHint}</span>
+      </span>
+    );
+  }
   if (live.current) {
     return (
       <span className={cn("live live--on", pill, "text-foreground")} title={copy.live.liveHint}>

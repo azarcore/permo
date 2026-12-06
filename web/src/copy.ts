@@ -156,7 +156,8 @@ export const copy = {
   appName: "Permo",
 
   errors: {
-    network: "Can't reach the Permo server. Check your connection and try again.",
+    network:
+      "Can't reach the Permo server. Check your connection and try again.",
     generic: "Something went wrong. Try again.",
     notFound: "Not found, or you are not a member of this site.",
     forbidden: "Your roles do not allow this.",
@@ -223,7 +224,8 @@ export const copy = {
     signedInAs: (name: string) => `Signed in as ${name}`,
     signOut: "Sign out",
     loadingSite: "Loading site…",
-    siteRefreshFailed: (why: string) => `Could not refresh this site's details. ${why}`,
+    siteRefreshFailed: (why: string) =>
+      `Could not refresh this site's details. ${why}`,
   },
 
   live: {
@@ -233,10 +235,13 @@ export const copy = {
     updating: "Updating…",
     notLive: "Not live",
     unavailable: "Site unavailable",
-    notLiveHint: "Live updates are not connected. What you see may not be current.",
-    bannerConnecting: "Connecting to live updates. What you see may not be current.",
+    notLiveHint:
+      "Live updates are not connected. What you see may not be current.",
+    bannerConnecting:
+      "Connecting to live updates. What you see may not be current.",
     bannerUpdating: "Getting the latest data. What you see may not be current.",
-    bannerStale: "Not live: no updates for a while. What you see may not be current. Reconnecting…",
+    bannerStale:
+      "Not live: no updates for a while. What you see may not be current. Reconnecting…",
     bannerUnavailable:
       "This site is unavailable right now. What you see may not be current. Permo keeps trying to reconnect.",
   },
@@ -278,8 +283,10 @@ export const copy = {
     spacesHint: "Use the arrow keys to move between spaces.",
     view3d: "3D view",
     view3dLoading: "Loading the 3D view…",
-    view3dUnavailable: "The 3D view can't run on this device. Use the list of spaces.",
-    view3dHint: "Drag to turn, scroll or pinch to zoom, tap a space to select it.",
+    view3dUnavailable:
+      "The 3D view can't run on this device. Use the list of spaces.",
+    view3dHint:
+      "Drag to turn, scroll or pinch to zoom, tap a space to select it.",
     showPermits: "Permit volumes",
     showAreas: "Closed areas",
     resetView: "Reset view",
@@ -298,7 +305,12 @@ export const copy = {
 
   plan: {
     sheetLabel: (level: string) => `${level} plan`,
-    roomLabel: (room: string, verdict: string, lockedOut = false, unsafeAir = false) =>
+    roomLabel: (
+      room: string,
+      verdict: string,
+      lockedOut = false,
+      unsafeAir = false,
+    ) =>
       `${room}, ${verdict}${lockedOut ? ", locked out" : ""}${unsafeAir ? ", unsafe air" : ""}`,
     /** The short forms printed inside a room on the plan. */
     verdictWord: {
@@ -354,7 +366,8 @@ export const copy = {
     cancel: "Cancel",
     close: "Close",
     password: "Your password",
-    passwordIntro: "Enter your password to sign. Your signature is recorded in the site log.",
+    passwordIntro:
+      "Enter your password to sign. Your signature is recorded in the site log.",
     submit: "Sign",
     checking: "Checking your password…",
     sending: "Recording your signed action…",
@@ -363,7 +376,8 @@ export const copy = {
       retryAfter === undefined
         ? "Too many failed attempts. Wait a while, then try again."
         : `Too many failed attempts. Wait ${duration(retryAfter)}, then try again.`,
-    reauthenticate: "Your password confirmation expired. Enter your password again to sign.",
+    reauthenticate:
+      "Your password confirmation expired. Enter your password again to sign.",
     missingStatement:
       "This site's rule packs define no statement for this action, so it can't be signed. Ask a site admin to check the packs.",
     readAgain: "Read the statement again",
@@ -375,23 +389,30 @@ export const copy = {
 
   outcome: {
     done: "Done",
-    doneState: (state: string) => `Done. The permit is now ${stateLabel(state)}.`,
+    doneState: (state: string) =>
+      `Done. The permit is now ${stateLabel(state)}.`,
     recorded: "This refusal is recorded in the site log.",
     unknownTitle: "The server refused this.",
     unknownCode: (code: string) => `Reason code: ${code}`,
-    neededRoles: (roles: readonly string[]) => `Needed role: ${roles.map(roleLabel).join(" or ")}.`,
+    neededRoles: (roles: readonly string[]) =>
+      `Needed role: ${roles.map(roleLabel).join(" or ")}.`,
     noRole: "No role may take this step.",
     askAdmin: "Ask a site admin which role this needs.",
-    fromState: (state: string) => `When you signed, the permit was ${stateLabel(state)}.`,
+    fromState: (state: string) =>
+      `When you signed, the permit was ${stateLabel(state)}.`,
     step: (transition: string) => `Requested step: ${actionLabel(transition)}.`,
-    requiredControls: (kinds: readonly string[]) => `Required controls: ${kinds.join(", ")}.`,
+    requiredControls: (kinds: readonly string[]) =>
+      `Required controls: ${kinds.join(", ")}.`,
     errors: {
       UnknownPermit: "This permit does not exist on this site.",
-      UnknownPermitType: "The site's rule packs do not define this permit type.",
+      UnknownPermitType:
+        "The site's rule packs do not define this permit type.",
       Forbidden: "Your roles do not allow this.",
-      InvalidTransition: "This step is not allowed in the permit's current state.",
+      InvalidTransition:
+        "This step is not allowed in the permit's current state.",
       Blocked: "Not allowed: the safety check blocks this.",
-      ControlsNotConfirmed: "Not allowed yet: the required controls are not all confirmed.",
+      ControlsNotConfirmed:
+        "Not allowed yet: the required controls are not all confirmed.",
       WindowTooLong: "The time window is longer than this permit type allows.",
       InvalidWindow: "The time window is not valid.",
       InvalidOverride: "This override is outside the site's override rules.",
@@ -401,7 +422,8 @@ export const copy = {
       Geometry: "The volume is not valid.",
       UnknownArea: "This closed area does not exist.",
       LastAdmin: "The site must keep at least one site admin.",
-      InvalidPack: "The rule packs could not be activated: they do not work together.",
+      InvalidPack:
+        "The rule packs could not be activated: they do not work together.",
       SignatureRequired:
         "The site's rule packs define no statement for this action, so it can't be signed.",
       StatementMismatch: "The statement changed. Please read it again.",
@@ -409,27 +431,34 @@ export const copy = {
         "Your password confirmation was too old when the action was recorded. Try again.",
       IsolationNotVerified:
         "Not allowed yet: a system the work needs isolated is not under a verified isolation this permit has joined.",
-      JoinedToLostIsolation: "Not allowed: this permit is joined to an isolation reported lost.",
-      IsolationRequired: "This permit type needs at least one system isolated before it can be requested.",
+      JoinedToLostIsolation:
+        "Not allowed: this permit is joined to an isolation reported lost.",
+      IsolationRequired:
+        "This permit type needs at least one system isolated before it can be requested.",
       SystemLockedOut:
         "Not allowed: a system this work needs live is locked out, and an emergency override never covers that.",
       IsolationStatementsMissing:
         "These rule packs can't be activated while isolations are in use: they must keep every isolation statement.",
       UnknownSystem: "This system does not exist on this site.",
       SystemRetired: "This system is retired.",
-      SystemHeld: "This system is locked out under an isolation, so it can't be changed or retired.",
+      SystemHeld:
+        "This system is locked out under an isolation, so it can't be changed or retired.",
       UnknownCertificate: "This isolation does not exist on this site.",
-      CertificateState: "This step is not allowed in the isolation's current state.",
+      CertificateState:
+        "This step is not allowed in the isolation's current state.",
       PermitsJoined: "Permits are still joined to this isolation.",
-      NotCovered: "This isolation does not cover a system the permit needs isolated.",
-      LeaveNotAllowed: "The permit can't leave this isolation while its work is under way.",
+      NotCovered:
+        "This isolation does not cover a system the permit needs isolated.",
+      LeaveNotAllowed:
+        "The permit can't leave this isolation while its work is under way.",
       JoinNotAllowed: "This permit has ended, so it can't join an isolation.",
       NotHolder: "Only the permit holder can do this.",
       NotJoined: "The permit is not joined to this isolation.",
       NoSiteRole: "You hold no role on this site.",
       UnknownPoint: "This isolation point does not exist.",
       UnknownSpace: "A space named here does not exist in the site model.",
-      InvalidSystem: "The system is not valid: it needs at least one point and one space it serves.",
+      InvalidSystem:
+        "The system is not valid: it needs at least one point and one space it serves.",
       InvalidId: "An id is not valid.",
       DuplicateSystem: "A system is named more than once.",
       DuplicateCertificate: "An isolation with this id already exists.",
@@ -438,18 +467,26 @@ export const copy = {
       BadReading: "A reading is not a valid number.",
       NoGases: "The site's rule packs define no gases.",
       NoGasNamed: "Name at least one gas.",
-      EvidenceLinked: "This control is confirmed by a passing gas test, not by a signature.",
-      GasEvidenceMissing: "Not allowed: a space of the work has no passing gas test.",
-      AtmosphereUnsafe: "Not allowed: the air in a space of the work is unsafe.",
-      GasPacksConflict: "These rule packs can't be activated together: more than one defines gases.",
-      GasStatementsRequired: "These rule packs can't be activated: they define gases but no gas test statements.",
-      TrainingNotCurrent: "Not allowed: your training for this role is not current.",
-      HolderTrainingNotCurrent: "Not allowed: the permit holder's training is not current.",
+      EvidenceLinked:
+        "This control is confirmed by a passing gas test, not by a signature.",
+      GasEvidenceMissing:
+        "Not allowed: a space of the work has no passing gas test.",
+      AtmosphereUnsafe:
+        "Not allowed: the air in a space of the work is unsafe.",
+      GasPacksConflict:
+        "These rule packs can't be activated together: more than one defines gases.",
+      GasStatementsRequired:
+        "These rule packs can't be activated: they define gases but no gas test statements.",
+      TrainingNotCurrent:
+        "Not allowed: your training for this role is not current.",
+      HolderTrainingNotCurrent:
+        "Not allowed: the permit holder's training is not current.",
       SelfRecording: "Nobody can record or withdraw their own training.",
       UnknownCourse: "The site's rule packs do not define this course.",
       BadTrainingDates:
         "The training dates are not valid: the pass day can't be in the future, and the expiry must come after it and not later than the course allows.",
-      UnknownTrainingRecord: "This training record does not exist on this site.",
+      UnknownTrainingRecord:
+        "This training record does not exist on this site.",
       AlreadyWithdrawn: "This training was already withdrawn.",
     } as Record<string, string>,
     hints: {
@@ -457,25 +494,37 @@ export const copy = {
         "An override needs the override authority role, a reason, a category from the site's list and a duration within the site's limit.",
       ReauthenticationStale: "Sign promptly after entering your password.",
       SignatureRequired: "Ask a site admin to check the packs.",
-      IsolationNotVerified: "Join a verified isolation for each system the work needs isolated, then try again.",
-      JoinedToLostIsolation: "Leave the lost isolation and join a fresh verified one, then try again.",
-      SystemLockedOut: "The isolation must be removed before live work on the system can go ahead.",
-      IsolationStatementsMissing: "Remove every isolation first, or choose packs that keep the isolation statements.",
+      IsolationNotVerified:
+        "Join a verified isolation for each system the work needs isolated, then try again.",
+      JoinedToLostIsolation:
+        "Leave the lost isolation and join a fresh verified one, then try again.",
+      SystemLockedOut:
+        "The isolation must be removed before live work on the system can go ahead.",
+      IsolationStatementsMissing:
+        "Remove every isolation first, or choose packs that keep the isolation statements.",
       PermitsJoined: "Every permit must leave it first.",
-      GasEvidenceMissing: "Record a passing gas test of every space of the work, then try again.",
-      AtmosphereUnsafe: "An emergency override never covers unsafe air. A passing gas test clears the space.",
+      GasEvidenceMissing:
+        "Record a passing gas test of every space of the work, then try again.",
+      AtmosphereUnsafe:
+        "An emergency override never covers unsafe air. A passing gas test clears the space.",
       TrainingNotCurrent: "A competency assessor can record renewed training.",
-      HolderTrainingNotCurrent: "A competency assessor can record the holder's renewed training, or the permit can be handed to someone trained.",
+      HolderTrainingNotCurrent:
+        "A competency assessor can record the holder's renewed training, or the permit can be handed to someone trained.",
       SelfRecording: "Ask another competency assessor or a site admin.",
     } as Record<string, string>,
     /** A training refusal, per course (a course's name, lower-cased mid-sentence). */
     training: {
-      yourExpired: (course: string, date: string) => `Your ${course} training expired on ${date}`,
-      yourWithdrawn: (course: string, date: string) => `Your ${course} training was withdrawn on ${date}`,
-      yourMissing: (course: string) => `You have no ${course} training on record`,
+      yourExpired: (course: string, date: string) =>
+        `Your ${course} training expired on ${date}`,
+      yourWithdrawn: (course: string, date: string) =>
+        `Your ${course} training was withdrawn on ${date}`,
+      yourMissing: (course: string) =>
+        `You have no ${course} training on record`,
       /** The people list could not be read (or is loading): the course names alone. */
-      yourNotCurrent: (course: string) => `Your ${course} training is not current`,
-      holderNotCurrent: (course: string) => `The permit holder has no current ${course} training`,
+      yourNotCurrent: (course: string) =>
+        `Your ${course} training is not current`,
+      holderNotCurrent: (course: string) =>
+        `The permit holder has no current ${course} training`,
       forRole: (role: string) => `Needed for the ${roleLabel(role)} role.`,
     },
   },
@@ -493,14 +542,25 @@ export const copy = {
     colId: "Permit",
     colState: "State",
     pickPermit: "Pick a permit",
-    pickPermitHint: "Choose a permit from the list to see its progress, details and actions.",
+    pickPermitHint:
+      "Choose a permit from the list to see its progress, details and actions.",
     newPermit: "New permit",
     hideNew: "Hide the form",
     back: "All permits",
     heldBy: (name: string) => `Held by ${name}`,
     progress: "Progress",
-    steps: { requested: "Requested", approved: "Approved", active: "Active", closed: "Closed" },
-    stepState: { done: "done", current: "now", todo: "not yet", skipped: "skipped" },
+    steps: {
+      requested: "Requested",
+      approved: "Approved",
+      active: "Active",
+      closed: "Closed",
+    },
+    stepState: {
+      done: "done",
+      current: "now",
+      todo: "not yet",
+      skipped: "skipped",
+    },
     skippedMark: "skipped (override)",
     notApprovedMark: "not approved",
     approvedLabel: "Approved",
@@ -541,7 +601,8 @@ export const copy = {
     overrideCategory: "Category",
     overrideReason: "Reason",
     overrideExpires: "Expires",
-    overrideFrom: (state: string) => `When it ends, the permit returns to ${stateLabel(state)}.`,
+    overrideFrom: (state: string) =>
+      `When it ends, the permit returns to ${stateLabel(state)}.`,
     handoverTitle: "Pending handover",
     handoverText: "Offered to",
     handoverBy: "by",
@@ -550,7 +611,8 @@ export const copy = {
     outOfDate:
       "This permit may be out of date: the last refresh failed. Actions are off until it loads again.",
     actionsOff: "Actions are off until the permit loads again.",
-    actionsHint: "The server decides each action when it is signed; the recorded outcome is shown.",
+    actionsHint:
+      "The server decides each action when it is signed; the recorded outcome is shown.",
     confirmControl: (kind: string) => `Confirm ${kind}`,
     suspendReason: "Reason for suspending",
     reasonRequired: "Give a reason.",
@@ -569,7 +631,8 @@ export const copy = {
     isolatedUnder: (ids: string) => `Isolated under ${ids}`,
     notJoined: (id: string) => `${id} is verified. Join it to work under it.`,
     noVerified: "No verified isolation covers it yet.",
-    joinedLost: (ids: string) => `Joined to ${ids}, reported lost. Leave it and join a fresh isolation.`,
+    joinedLost: (ids: string) =>
+      `Joined to ${ids}, reported lost. Leave it and join a fresh isolation.`,
     joinedNotVerified: (ids: string) => `Joined to ${ids}, not verified.`,
     liveOk: "Not locked out",
     lockedOutUnder: (ids: string) => `Locked out under ${ids}`,
@@ -580,40 +643,50 @@ export const copy = {
     gateRefuses: (step: string, systems: string) =>
       `${step} is refused until every system the work needs isolated is under a verified isolation this permit has joined. Missing: ${systems}.`,
     /** A space of the work covered by a passing gas test. */
-    evidenceCovered: (space: string, until: string, test: string) => `${space}: clear until ${until} (${test})`,
+    evidenceCovered: (space: string, until: string, test: string) =>
+      `${space}: clear until ${until} (${test})`,
     /** The spaces of the work no passing gas test covers. */
     evidenceMissing: (spaces: string) => `No passing gas test: ${spaces}`,
     /** Part of the work is outside the mapped rooms: no gas test can cover it. */
-    evidenceOutside: "Part of the work is outside the mapped rooms: no gas test can cover it.",
+    evidenceOutside:
+      "Part of the work is outside the mapped rooms: no gas test can cover it.",
     /** Shown under Issue or Resume while part of the work is outside the mapped rooms. */
     gasGateOutside: (step: string) =>
       `${step} is refused: part of the work is outside the mapped rooms, where no gas test can cover it. Cancel this permit and create it again, drawn inside the rooms.`,
     /** Shown under Issue or Resume while a space of the work has no passing gas test. */
     gasGateRefuses: (step: string, spaces: string) =>
       `${step} is refused until a passing gas test covers every space of the work. Not covered: ${spaces}.`,
+    /** Where a step's button would be, when the server refuses it for training (`blocked`). */
+    stepBlocked: (step: string, reason: string) =>
+      `${step} is refused: ${reason}.`,
     /** Where the override button would be, when the server refuses it (`override_blocked`). */
-    overrideBlocked: (reason: string) => `Emergency override is refused: ${reason}.`,
+    overrideBlocked: (reason: string) =>
+      `Emergency override is refused: ${reason}.`,
     history: "History",
     historyLoading: "Loading the history…",
     historyEmpty: "No events yet.",
-    historyEmptyRecent: "No events for this permit in the recent part of the site log.",
+    historyEmptyRecent:
+      "No events for this permit in the recent part of the site log.",
     historyRecentNote: "Showing the recent part of the site log.",
     showOlder: "Show older events",
     loadingOlder: "Loading older events…",
     historyBy: "by",
-    historyNote: "From the site log. For reading only: the permit above is the server's current view.",
+    historyNote:
+      "From the site log. For reading only: the permit above is the server's current view.",
   },
 
   history: {
     created: "Created",
-    transition: (name: string) => actionLabel(name).replace(/^./, (c) => c.toUpperCase()),
+    transition: (name: string) =>
+      actionLabel(name).replace(/^./, (c) => c.toUpperCase()),
     handoverTo: "to",
     reason: "Reason:",
     control: (kind: string) => `Confirmed control ${kind}`,
     overridden: (category: string, minutes: number) =>
       `Emergency override (${category}, ${minutes} min)`,
     ticked: "Changed by the site clock",
-    recheck: (kind: string) => `Re-checked by the safety engine after: ${kind.replace(/_/g, " ")}`,
+    recheck: (kind: string) =>
+      `Re-checked by the safety engine after: ${kind.replace(/_/g, " ")}`,
     joined: (id: string) => `Joined isolation ${id}`,
     left: (id: string) => `Left isolation ${id}`,
     leftOnClose: (ids: string) => `left isolation ${ids}`,
@@ -621,9 +694,14 @@ export const copy = {
     /** "Gas test GT-2 of Level 2 plant room: fail". */
     gasTest: (id: string | null, space: string, result: string | null) =>
       `Gas test${id === null ? "" : ` ${id}`} of ${space}${result === null ? "" : `: ${result}`}`,
-    gasResult: { pass: "pass", fail: "fail", incomplete: "incomplete" } as Record<string, string>,
+    gasResult: {
+      pass: "pass",
+      fail: "fail",
+      incomplete: "incomplete",
+    } as Record<string, string>,
     /** "Gas reported in Level 2 (GR-1)". */
-    gasReported: (id: string | null, space: string) => `Gas reported in ${space}${id === null ? "" : ` (${id})`}`,
+    gasReported: (id: string | null, space: string) =>
+      `Gas reported in ${space}${id === null ? "" : ` (${id})`}`,
   },
 
   create: {
@@ -641,21 +719,24 @@ export const copy = {
     start: "Start",
     end: "End",
     maxDuration: (hours: number) => `At most ${hours} hours after the start.`,
-    tooLong: (hours: number) => `The window may be at most ${hours} hours long for this permit type.`,
+    tooLong: (hours: number) =>
+      `The window may be at most ${hours} hours long for this permit type.`,
     endBeforeStart: "The end must be after the start.",
     missingTime: "Enter a start and an end.",
     missingId: "Enter a permit id.",
     missingHolder: "Choose a holder.",
     missingVolume: "Choose a space or enter a box.",
     sectionSystems: "Systems",
-    systemsIntro: "Name each system the work needs isolated (dead) or live. Systems serving the chosen space come first.",
+    systemsIntro:
+      "Name each system the work needs isolated (dead) or live. Systems serving the chosen space come first.",
     systemsLoading: "Loading systems…",
     noSystems: "No systems are defined on this site.",
     needNone: "Not involved",
     needIsolated: "Isolated (made dead for the work)",
     needLive: "Live (on during the work)",
     servesHere: "Serves the chosen space",
-    isolationRequired: "This permit type needs at least one system isolated: the site's rule packs require it.",
+    isolationRequired:
+      "This permit type needs at least one system isolated: the site's rule packs require it.",
     submit: "Create permit",
     submitting: "Creating…",
     openPermit: (id: string) => `Open ${id}`,
@@ -671,7 +752,8 @@ export const copy = {
     min: (axis: string) => `Min ${axis}`,
     max: (axis: string) => `Max ${axis}`,
     boxHint: "Metres, z up. Each max must be greater than its min.",
-    boxInvalid: "Enter a number in every box field, each max greater than its min.",
+    boxInvalid:
+      "Enter a number in every box field, each max greater than its min.",
     describeBox: (min: string, max: string) => `Box from ${min} to ${max}`,
     describeOther: (type: string) => `A ${type} shape`,
   },
@@ -681,34 +763,43 @@ export const copy = {
     title: "Emergency override",
     intro:
       "Use only in an emergency. The override lets this permit's work go ahead despite the safety check, for a limited time. It is signed and reported to site admins and area authorities.",
-    noRules: "The site's rule packs define no override rules, so this permit can't be overridden.",
+    noRules:
+      "The site's rule packs define no override rules, so this permit can't be overridden.",
     reason: "Reason",
-    reasonHint: (max: number) => `What is the emergency? No personal data. At most ${max} characters.`,
+    reasonHint: (max: number) =>
+      `What is the emergency? No personal data. At most ${max} characters.`,
     reasonCount: (used: number, max: number) => `${used} of ${max} characters`,
     reasonRequired: "Give a reason.",
-    reasonTooLong: (max: number) => `The reason may be at most ${max} characters.`,
+    reasonTooLong: (max: number) =>
+      `The reason may be at most ${max} characters.`,
     category: "Category",
     chooseCategory: "Choose a category",
     categoryRequired: "Choose a category.",
     duration: "Duration (minutes)",
-    durationHint: (max: number) => `From 1 to ${max} minutes. It ends on its own after that.`,
-    durationInvalid: (max: number) => `Enter a whole number of minutes from 1 to ${max}.`,
+    durationHint: (max: number) =>
+      `From 1 to ${max} minutes. It ends on its own after that.`,
+    durationInvalid: (max: number) =>
+      `Enter a whole number of minutes from 1 to ${max}.`,
     continueToSign: "Continue to sign",
     cancel: "Cancel",
     lastOutcome: "Last override",
     endsIn: (left: string) => `Ends in ${left}`,
-    hoursMinutes: (h: number, m: number) => `${h} h ${String(m).padStart(2, "0")} min`,
-    minutesSeconds: (m: number, s: number) => `${m} min ${String(s).padStart(2, "0")} s`,
+    hoursMinutes: (h: number, m: number) =>
+      `${h} h ${String(m).padStart(2, "0")} min`,
+    minutesSeconds: (m: number, s: number) =>
+      `${m} min ${String(s).padStart(2, "0")} s`,
     timeUp: "Time is up. The override ends at the site's next clock check.",
     outOfDate:
       "This permit may be out of date: the last refresh failed. The override stays available; the server decides and records the outcome.",
     fixErrors: "Fix the fields marked below.",
-    notCurrent: "Live updates are not connected: the override may already have ended.",
+    notCurrent:
+      "Live updates are not connected: the override may already have ended.",
   },
 
   overrides: {
     title: "Overrides",
-    intro: "Every emergency override on this site, newest first, as the server records them.",
+    intro:
+      "Every emergency override on this site, newest first, as the server records them.",
     loading: "Loading overrides…",
     forbidden: "Not available for your role.",
     none: "No overrides recorded.",
@@ -735,13 +826,14 @@ export const copy = {
     windowOpen: (start: string) => `Closed from ${start}, until reopened`,
     reopen: (label: string) => `Reopen ${label}`,
     reopenShort: "Reopen",
-    reopenConfirm: (label: string) => `Reopen ${label}? Its spaces become available for work again.`,
+    reopenConfirm: (label: string) =>
+      `Reopen ${label}? Its spaces become available for work again.`,
     keepClosed: "Keep closed",
     closeTitle: "Close an area",
     areaId: "Area id",
     areaIdHint: "A short id for the site log, for example EVAC-1.",
     label: "Label",
-    labelHint: "What people see, for example \"Plant room evacuated\".",
+    labelHint: 'What people see, for example "Plant room evacuated".',
     start: "From",
     startHint: "Now unless you change it.",
     end: "Until (optional)",
@@ -758,7 +850,8 @@ export const copy = {
 
   isolations: {
     title: "Isolations",
-    intro: "Systems that can be locked out, and the isolations that lock them. Every step is signed.",
+    intro:
+      "Systems that can be locked out, and the isolations that lock them. Every step is signed.",
     loading: "Loading isolations…",
     systems: "Systems",
     noSystems: "No systems are defined yet.",
@@ -772,11 +865,13 @@ export const copy = {
     notHeld: "Not locked out",
     heldBy: (ids: string) => `Locked out under ${ids}`,
     /** A holder reported lost, in a list of holders: "C1 (reported lost)". */
-    holderLost: (id: string) => `${id} (${certificateStateName("lost").toLowerCase()})`,
+    holderLost: (id: string) =>
+      `${id} (${certificateStateName("lost").toLowerCase()})`,
     loadFailed: "Isolations could not be loaded.",
     retire: (name: string) => `Retire ${name}`,
     defineTitle: "Define a system",
-    defineIntro: "A system and the points that isolate it. Signed by an isolation authority.",
+    defineIntro:
+      "A system and the points that isolate it. Signed by an isolation authority.",
     systemId: "System id",
     systemIdHint: "A short id for the site log, for example lv-board-2.",
     systemName: "Name",
@@ -799,7 +894,8 @@ export const copy = {
     missingPoint: "Fill in every point: id, name, where and how.",
     defineSubmit: "Continue to sign",
     planTitle: "Plan an isolation",
-    planIntro: "Choose the systems to lock out. Each point is then locked and signed for on its own.",
+    planIntro:
+      "Choose the systems to lock out. Each point is then locked and signed for on its own.",
     certificateId: "Isolation id",
     certificateIdHint: "A short id for the site log, for example C-4.",
     planSystems: "Systems to lock out",
@@ -819,21 +915,24 @@ export const copy = {
     lostReason: "Reason",
     verify: (id: string) => `Verify isolation ${id}`,
     remove: (id: string) => `Remove isolation ${id}`,
-    removeHint: "Removing returns the systems to service. Every permit must leave first.",
+    removeHint:
+      "Removing returns the systems to service. Every permit must leave first.",
     lastOutcome: "Last isolation action",
   },
 
   /** Gas tests and reports of gas: the air of each space. */
   gas: {
     title: "Gas tests",
-    intro: "The air in each space: gas tests and reports of gas. Every test and report is signed.",
+    intro:
+      "The air in each space: gas tests and reports of gas. Every test and report is signed.",
     loading: "Loading gas tests…",
     loadFailed: "Gas tests could not be loaded.",
     spaces: "Spaces",
     noSpaces: "The site model has no spaces to test.",
     unsafeAir: "Unsafe air",
     /** Unsafe, with the gases that made it so: "Unsafe air: Flammable gas". */
-    unsafeGases: (gases: string) => (gases === "" ? "Unsafe air" : `Unsafe air: ${gases}`),
+    unsafeGases: (gases: string) =>
+      gases === "" ? "Unsafe air" : `Unsafe air: ${gases}`,
     unsafeSince: (when: string) => `Since ${when}`,
     unsafeHazards: (hazards: string) => `Unsafe for: ${hazards}.`,
     unsafeFrom: (ids: string) => `From ${ids}`,
@@ -844,7 +943,8 @@ export const copy = {
     untilUnknown: "an unknown time",
     latestTest: (id: string) => `Latest test ${id}`,
     gases: "Gases and safe limits",
-    noGases: "The site's rule packs define no gases, so gas tests can't be recorded.",
+    noGases:
+      "The site's rule packs define no gases, so gas tests can't be recorded.",
     /** A gas's safe range: "at least 19.5 and at most 23.5 % vol", "below 10 % LEL". */
     limitAtLeast: (v: string) => `at least ${v}`,
     limitAbove: (v: string) => `above ${v}`,
@@ -856,24 +956,32 @@ export const copy = {
     testHeading: (id: string, space: string) => `${id} · ${space}`,
     testedBy: "Tested by",
     instrumentUsed: "Instrument",
-    result: { pass: "Pass", fail: "Fail", incomplete: "Incomplete" } as Record<string, string>,
+    result: { pass: "Pass", fail: "Fail", incomplete: "Incomplete" } as Record<
+      string,
+      string
+    >,
     failedGases: (gases: string) => `Out of limit: ${gases}`,
     missingGases: (gases: string) => `Not read: ${gases}`,
     reports: "Reports of gas",
     noReports: "No gas reported.",
     reportedBy: "Reported by",
     record: "Record gas test",
-    recordIntro: "Test the air of one space. A pass clears it for a while; a fail makes it unsafe.",
+    recordIntro:
+      "Test the air of one space. A pass clears it for a while; a fail makes it unsafe.",
     space: "Space",
     chooseSpace: "Choose a space",
     instrument: "Instrument",
-    instrumentHint: "The detector used, for example its make and serial number.",
+    instrumentHint:
+      "The detector used, for example its make and serial number.",
     readings: "Readings",
-    readingsHint: "Leave a gas empty if it was not read: the test is then incomplete.",
+    readingsHint:
+      "Leave a gas empty if it was not read: the test is then incomplete.",
     readingLabel: (gas: string, unit: string) => `${gas} (${unit})`,
     safeRange: (range: string) => `Safe: ${range}`,
-    outOfLimit: (range: string) => `Out of limit: the safe range is ${range}. The test will be recorded as a fail.`,
-    badReading: (gas: string) => `${gas}: enter a number such as 19.5, with at most three decimals.`,
+    outOfLimit: (range: string) =>
+      `Out of limit: the safe range is ${range}. The test will be recorded as a fail.`,
+    badReading: (gas: string) =>
+      `${gas}: enter a number such as 19.5, with at most three decimals.`,
     missingSpace: "Choose the space you tested.",
     missingInstrument: "Enter the instrument used.",
     noReadings: "Enter at least one reading.",
@@ -881,11 +989,13 @@ export const copy = {
     cancel: "Cancel",
     lastOutcome: "Last gas action",
     report: "Report gas",
-    reportIntro: "Smelled, seen or measured gas? Report it: the space is unsafe until a passing test.",
+    reportIntro:
+      "Smelled, seen or measured gas? Report it: the space is unsafe until a passing test.",
     reportSpace: "Where?",
     reportGases: "Which gas?",
     reportNote: "What did you notice?",
-    reportNoteHint: "For example: a smell of gas by the boiler. No personal data.",
+    reportNoteHint:
+      "For example: a smell of gas by the boiler. No personal data.",
     missingGasesPicked: "Choose at least one gas.",
     missingReportSpace: "Choose where you found it.",
     here: "Air here",
@@ -902,7 +1012,8 @@ export const copy = {
   /** People: everyone's roles and training, recording and withdrawing it. */
   people: {
     title: "People",
-    intro: "Everyone with a role on this site: their roles and their training. A role can't be used while a course it needs is not current.",
+    intro:
+      "Everyone with a role on this site: their roles and their training. A role can't be used while a course it needs is not current.",
     loading: "Loading people…",
     loadFailed: "People could not be loaded.",
     none: "Nobody holds a role on this site yet.",
@@ -916,9 +1027,15 @@ export const copy = {
     roleNotUsable: (role: string) => `${roleLabel(role)} (can't be used)`,
     roleRechecking: (role: string) => `${roleLabel(role)} (being rechecked)`,
     /** A course ran out since the server answered: which roles it stops is being re-read. */
-    rechecking: "A course ran out since this was read. Which roles it stops is being rechecked.",
+    rechecking:
+      "A course ran out since this was read. Which roles it stops is being rechecked.",
     currentUntil: (date: string) => `Current until ${date}`,
-    expiresIn: (days: number) => (days === 0 ? "Expires today" : days === 1 ? "Expires in 1 day" : `Expires in ${days} days`),
+    expiresIn: (days: number) =>
+      days === 0
+        ? "Expires today"
+        : days === 1
+          ? "Expires in 1 day"
+          : `Expires in ${days} days`,
     expiredOn: (date: string) => `Expired on ${date}`,
     withdrawnOn: (date: string) => `Withdrawn on ${date}`,
     withdrawnReason: (reason: string) => `Why: ${reason}`,
@@ -927,36 +1044,46 @@ export const copy = {
     recordedBy: "Recorded by",
     withdrawnBy: "Withdrawn by",
     record: "Record training",
-    recordIntro: "Record a course someone has passed. Nobody can record their own training.",
+    recordIntro:
+      "Record a course someone has passed. Nobody can record their own training.",
     person: "Person",
     choosePerson: "Choose a person",
     course: "Course",
     chooseCourse: "Choose a course",
     passed: "Date passed",
     expires: "Last day it counts",
-    expiresHint: (date: string) => `The course allows up to ${date}. An earlier day is allowed; a later one is refused.`,
-    expiresHintNone: "This course has no set validity: enter the last day it counts.",
+    expiresHint: (date: string) =>
+      `The course allows up to ${date}. An earlier day is allowed; a later one is refused.`,
+    expiresHintNone:
+      "This course has no set validity: enter the last day it counts.",
     certificateLabel: "Certificate reference",
-    certificateHint: "The certificate's number or reference. Only the person, competency assessors and site admins see it.",
+    certificateHint:
+      "The certificate's number or reference. Only the person, competency assessors and site admins see it.",
     missingPersonPicked: "Choose the person who passed the course.",
     missingCoursePicked: "Choose the course.",
     missingPassed: "Enter the date the course was passed.",
     passedInFuture: "The date passed can't be in the future.",
     missingExpires: "Enter the last day the training counts.",
     expiresBeforePassed: "The last day must come after the date passed.",
-    expiresTooLate: (date: string) => `The last day can't be later than ${date}.`,
+    expiresTooLate: (date: string) =>
+      `The last day can't be later than ${date}.`,
     missingCertificate: "Enter the certificate reference.",
-    certificateTooLong: "The certificate reference can be at most 200 characters.",
-    noCourses: "The site's rule packs define no courses, so training can't be recorded.",
+    certificateTooLong:
+      "The certificate reference can be at most 200 characters.",
+    noCourses:
+      "The site's rule packs define no courses, so training can't be recorded.",
     noOneElse: "There is nobody else to record training for.",
     continueToSign: "Continue to sign",
     cancel: "Cancel",
     lastOutcome: "Last training action",
     withdraw: "Withdraw training",
-    withdrawFor: (id: string, course: string, person: string) => `Withdraw ${id}: ${course}, ${person}`,
-    withdrawIntro: "Withdrawn training no longer counts. Work already signed stays valid.",
+    withdrawFor: (id: string, course: string, person: string) =>
+      `Withdraw ${id}: ${course}, ${person}`,
+    withdrawIntro:
+      "Withdrawn training no longer counts. Work already signed stays valid.",
     reason: "Why is it withdrawn?",
-    reasonHint: "For example: after an incident. Only the person, competency assessors and site admins see it.",
+    reasonHint:
+      "For example: after an incident. Only the person, competency assessors and site admins see it.",
     missingReason: "Enter why the training is withdrawn.",
     reasonTooLong: "The reason can be at most 1000 characters.",
   },
@@ -975,7 +1102,8 @@ export const copy = {
 
   check: {
     title: "Check here",
-    intro: "Before you start work: pick the space, pick the work. The server answers and records the check.",
+    intro:
+      "Before you start work: pick the space, pick the work. The server answers and records the check.",
     loading: "Loading the site…",
     search: "Find a space",
     pickSpace: "Where are you?",
@@ -989,12 +1117,14 @@ export const copy = {
     forWork: (work: string) => `For: ${work}`,
     recorded: "This check is recorded in the site log.",
     changed: "Things have changed since this check. Check again.",
-    catchingUp: "Getting the updates missed while disconnected. Wait, or check again.",
+    catchingUp:
+      "Getting the updates missed while disconnected. Wait, or check again.",
     unexpected: "The server's answer could not be read. Check again.",
     again: "Check again",
     otherWork: "Different work or place",
     lockedOutHere: "Locked out here",
-    lockedOutIntro: "These systems are locked out for work in this space. If an isolation can't be relied on, report it.",
+    lockedOutIntro:
+      "These systems are locked out for work in this space. If an isolation can't be relied on, report it.",
     lockedOutUnder: (ids: string) => `Locked out under ${ids}`,
     lockedOutLostIntro:
       "An isolation here was reported lost. Do not rely on it: stop work on these systems until a fresh isolation is verified.",
@@ -1010,7 +1140,8 @@ export const copy = {
       unknown: "Not current",
     },
     allowed: (work: string) => `${work} is allowed here right now.`,
-    allowedWithControls: (work: string) => `${work} is allowed here right now, with controls.`,
+    allowedWithControls: (work: string) =>
+      `${work} is allowed here right now, with controls.`,
     notAllowed: (work: string) => `${work} is not allowed here right now.`,
     notCurrent: "Not current. Check again.",
     why: "Why",
@@ -1022,11 +1153,15 @@ export const copy = {
 
   overview: {
     title: "Overview",
-    subtitle: "What is open on this site and what waits on you, as the server holds it now.",
+    subtitle:
+      "What is open on this site and what waits on you, as the server holds it now.",
     openMap: "Open the map",
     stats: "Site in numbers",
     openPermits: "Open permits",
-    openPermitsHint: (total: number) => (total === 1 ? "of 1 permit on this site" : `of ${total} permits on this site`),
+    openPermitsHint: (total: number) =>
+      total === 1
+        ? "of 1 permit on this site"
+        : `of ${total} permits on this site`,
     waitingOnYou: "Waiting on you",
     waitingHint: "permits with a step you can take",
     activeOverrides: "Active overrides",
@@ -1045,7 +1180,9 @@ export const copy = {
     nothingWaits: "Nothing is waiting on you.",
     /** "One permit is waiting on you.", "12 permits are waiting on you." (controls to confirm count too). */
     permitsWaiting: (count: string, n: number) =>
-      n === 1 ? `${count} permit is waiting on you.` : `${count} permits are waiting on you.`,
+      n === 1
+        ? `${count} permit is waiting on you.`
+        : `${count} permits are waiting on you.`,
     mapNotCurrent: "The map is not current.",
     /** "Right now, hot work is allowed in 1 of 5 spaces." */
     mapAllowed: (work: string, k: number, n: number) =>
@@ -1069,11 +1206,13 @@ export const copy = {
     /** An event this client has no words for. */
     other: "Something changed on this site.",
     siteCreated: "The site was set up.",
-    engineUpgraded: "The safety engine was updated and every active permit was re-checked.",
+    engineUpgraded:
+      "The safety engine was updated and every active permit was re-checked.",
     /** "Ana Reyes approved P-1". */
     did: (who: string, verb: string, what: string) => `${who} ${verb} ${what}`,
     /** "Ana Reyes tried to approve P-1 — refused". */
-    tried: (who: string, verb: string, what: string) => `${who} tried to ${verb} ${what} — refused`,
+    tried: (who: string, verb: string, what: string) =>
+      `${who} tried to ${verb} ${what} — refused`,
     /** What someone did to a permit: [done, tried to …]. */
     permitVerbs: {
       create: ["created", "create"],
@@ -1088,12 +1227,16 @@ export const copy = {
       cancel: ["cancelled", "cancel"],
       handover: ["handed over", "hand over"],
       accept_handover: ["accepted the handover of", "accept the handover of"],
-      withdraw_handover: ["withdrew the handover of", "withdraw the handover of"],
+      withdraw_handover: [
+        "withdrew the handover of",
+        "withdraw the handover of",
+      ],
       override: ["overrode", "override"],
     } as Record<string, readonly [string, string]>,
     /** A transition this client does not know. */
     changedPermit: ["changed", "change"] as const,
-    confirmed: (control: string) => [`confirmed the ${control} on`, `confirm the ${control} on`] as const,
+    confirmed: (control: string) =>
+      [`confirmed the ${control} on`, `confirm the ${control} on`] as const,
     closedArea: ["closed area", "close area"] as const,
     reopenedArea: ["reopened area", "reopen area"] as const,
     activatedPacks: ["activated", "activate"] as const,
@@ -1101,18 +1244,24 @@ export const copy = {
     definedSystem: ["defined system", "define system"] as const,
     retiredSystem: ["retired system", "retire system"] as const,
     plannedIsolation: ["planned", "plan"] as const,
-    lockedPoint: (point: string) => [`locked point ${point} of`, `lock point ${point} of`] as const,
+    lockedPoint: (point: string) =>
+      [`locked point ${point} of`, `lock point ${point} of`] as const,
     verifiedIsolation: ["verified", "verify"] as const,
-    joinedIsolation: (permit: string) => [`joined ${permit} to`, `join ${permit} to`] as const,
-    leftIsolation: (permit: string) => [`took ${permit} off`, `take ${permit} off`] as const,
+    joinedIsolation: (permit: string) =>
+      [`joined ${permit} to`, `join ${permit} to`] as const,
+    leftIsolation: (permit: string) =>
+      [`took ${permit} off`, `take ${permit} off`] as const,
     removedIsolation: ["removed", "remove"] as const,
     reportedLost: ["reported lost", "report lost"] as const,
     /** An isolation certificate mid-sentence: "isolation C1". */
     isolation: (id: string) => `isolation ${id}`,
-    roleGranted: (who: string, role: string, to: string) => `${who} gave ${to} the ${role} role`,
-    roleRevoked: (who: string, role: string, from: string) => `${who} took the ${role} role from ${from}`,
+    roleGranted: (who: string, role: string, to: string) =>
+      `${who} gave ${to} the ${role} role`,
+    roleRevoked: (who: string, role: string, from: string) =>
+      `${who} took the ${role} role from ${from}`,
     /** A refused role change, like other refused actions: "… — refused". */
-    roleGrantRefused: (who: string, role: string, to: string) => `${who} tried to give ${to} the ${role} role — refused`,
+    roleGrantRefused: (who: string, role: string, to: string) =>
+      `${who} tried to give ${to} the ${role} role — refused`,
     roleRevokeRefused: (who: string, role: string, from: string) =>
       `${who} tried to remove the ${role} role from ${from} — refused`,
     /** The site clock changed some permits: "The site clock updated GAS-1". */
@@ -1139,7 +1288,8 @@ export const copy = {
   },
 
   reasons: {
-    underWay: (work: string, id: string) => `${work} ${id} is under way here.`.replace("  ", " "),
+    underWay: (work: string, id: string) =>
+      `${work} ${id} is under way here.`.replace("  ", " "),
     underWayId: (id: string) => `${id} is under way here.`,
     hazards: (tags: string) => `Hazards: ${tags}.`,
     hazardOnly: (tags: string) => `Hazards here: ${tags}.`,

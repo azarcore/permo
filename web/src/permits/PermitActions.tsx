@@ -16,7 +16,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { api, apiPath } from "../api/client";
 import type { EventBody, Recorded, Transition } from "../api/events";
 import { keys } from "../api/keys";
-import { useModel, type CatalogView, type MemberView, type PermitView } from "../api/queries";
+import {
+  useModel,
+  type CatalogView,
+  type MemberView,
+  type PermitView,
+} from "../api/queries";
 import { copy, transitionButton } from "../copy";
 import type { ExplainContext } from "../outcome/explain";
 import { Outcome } from "../outcome/Outcome";
@@ -72,7 +77,9 @@ export function PermitActions({
     setTo("");
   }
 
-  const permitType = catalog?.permit_types.find((t) => t.id === permit.permit_type);
+  const permitType = catalog?.permit_types.find(
+    (t) => t.id === permit.permit_type,
+  );
   // The isolation gate the server applies to Issue, Resume and an emergency
   // override, said before signing: the systems still missing a verified,
   // joined isolation. (The server does not offer an override it would
@@ -80,7 +87,9 @@ export function PermitActions({
   const missing = missingIsolation(permit);
   const names = useSystemNames(site, { enabled: missing.length > 0 });
   const gated = [
-    ...permit.allowed_transitions.filter((t) => t === "issue" || t === "resume").map(transitionButton),
+    ...permit.allowed_transitions
+      .filter((t) => t === "issue" || t === "resume")
+      .map(transitionButton),
     ...(permit.can_override ? [copy.override.button] : []),
   ];
   // The gas evidence Issue and Resume need, said before signing: the spaces
@@ -90,11 +99,20 @@ export function PermitActions({
   const gasMissing = evidenceMissing(permit, now);
   const gasOutside = evidenceOutside(permit);
   const model = useModel(site);
-  const spaceName = (id: string) => model.data?.spaces.find((s) => s.id === id)?.name ?? id;
-  const gasGated = permit.allowed_transitions.filter((t) => t === "issue" || t === "resume").map(transitionButton);
-  const handoverTargets = (members ?? []).filter((m) => m.actor !== permit.holder);
+  const spaceName = (id: string) =>
+    model.data?.spaces.find((s) => s.id === id)?.name ?? id;
+  const gasGated = permit.allowed_transitions
+    .filter((t) => t === "issue" || t === "resume")
+    .map(transitionButton);
+  const handoverTargets = (members ?? []).filter(
+    (m) => m.actor !== permit.holder,
+  );
 
-  async function sign(action: string, send: (sig: Signature) => Promise<Recorded>, context: ExplainContext) {
+  async function sign(
+    action: string,
+    send: (sig: Signature) => Promise<Recorded>,
+    context: ExplainContext,
+  ) {
     setLast(null);
     const result = await run(action, send, { context });
     if (result.event !== undefined) setLast({ event: result.event, context });
@@ -111,10 +129,13 @@ export function PermitActions({
     return sign(
       body.name,
       (sig) =>
-        api.post<Recorded>(apiPath`/api/sites/${site}/permits/${permit.id}/transitions`, {
-          transition: body,
-          ...sig,
-        }),
+        api.post<Recorded>(
+          apiPath`/api/sites/${site}/permits/${permit.id}/transitions`,
+          {
+            transition: body,
+            ...sig,
+          },
+        ),
       context,
     );
   }
@@ -124,11 +145,17 @@ export function PermitActions({
     return sign(
       "confirm_control",
       (sig) =>
-        api.post<Recorded>(apiPath`/api/sites/${site}/permits/${permit.id}/controls`, {
-          control: kind,
-          ...sig,
-        }),
-      { neededRoles: role === undefined ? undefined : [role], fromState: permit.state },
+        api.post<Recorded>(
+          apiPath`/api/sites/${site}/permits/${permit.id}/controls`,
+          {
+            control: kind,
+            ...sig,
+          },
+        ),
+      {
+        neededRoles: role === undefined ? undefined : [role],
+        fromState: permit.state,
+      },
     );
   }
 
@@ -173,14 +200,24 @@ export function PermitActions({
   const headingId = `${formId}-title`;
   const errorId = `${formId}-error`;
   const fieldId = `${formId}-field`;
-  const none = permit.allowed_transitions.length === 0 && permit.can_confirm.length === 0;
+  const none =
+    permit.allowed_transitions.length === 0 && permit.can_confirm.length === 0;
 
   // Nothing open and nothing to show: the "Waiting on" panel says so. The
   // dialog stays at the same place in the tree either way, so a permit
   // update that removes the last action does not reset an open signing.
   const gateLines = missing.length > 0 ? gated : [];
   const gasLines = gasMissing.length > 0 || gasOutside ? gasGated : [];
-  const empty = none && asking === null && last === null && gateLines.length === 0 && gasLines.length === 0;
+  // Where Issue, Resume or Accept handover would be: why the server refuses
+  // the caller for training (its own role's courses or the holder's).
+  const blockedLines = permit.blocked ?? [];
+  const empty =
+    none &&
+    asking === null &&
+    last === null &&
+    gateLines.length === 0 &&
+    gasLines.length === 0 &&
+    blockedLines.length === 0;
 
   const H = usePermitHeading(2);
   const H2 = usePermitHeading(3);
@@ -203,7 +240,11 @@ export function PermitActions({
                     variant={variant(i)}
                     size="lg"
                     className="h-11 w-full font-bold md:h-10"
-                    aria-expanded={name === "suspend" || name === "handover" ? asking?.kind === name : undefined}
+                    aria-expanded={
+                      name === "suspend" || name === "handover"
+                        ? asking?.kind === name
+                        : undefined
+                    }
                     disabled={stale}
                     onClick={() => start(name)}
                   >
@@ -225,24 +266,56 @@ export function PermitActions({
                 ))}
               </div>
               {/* Stale: the "Waiting on" line carries the not-current note. */}
-              {!stale && <p className="text-xs text-muted-foreground">{copy.permits.actionsHint}</p>}
+              {!stale && (
+                <p className="text-xs text-muted-foreground">
+                  {copy.permits.actionsHint}
+                </p>
+              )}
             </>
           )}
           {gateLines.map((t) => (
-            <p key={`gate-${t}`} className="border-l-4 border-foreground pl-2 text-sm font-semibold">
-              {copy.permits.gateRefuses(t, missing.map((m) => names.get(m.system) ?? m.system).join(", "))}
+            <p
+              key={`gate-${t}`}
+              className="border-l-4 border-foreground pl-2 text-sm font-semibold"
+            >
+              {copy.permits.gateRefuses(
+                t,
+                missing.map((m) => names.get(m.system) ?? m.system).join(", "),
+              )}
+            </p>
+          ))}
+          {blockedLines.map((b) => (
+            // permit__blocked is a test hook. Ink, not a safety colour.
+            <p
+              key={`blocked-${b.transition}`}
+              className="permit__blocked border-l-4 border-foreground pl-2 text-sm font-semibold"
+            >
+              {copy.permits.stepBlocked(
+                transitionButton(b.transition),
+                b.reason,
+              )}
             </p>
           ))}
           {gasLines.map((t) => (
-            <p key={`gas-${t}`} className="border-l-4 border-foreground pl-2 text-sm font-semibold">
+            <p
+              key={`gas-${t}`}
+              className="border-l-4 border-foreground pl-2 text-sm font-semibold"
+            >
               {gasOutside
                 ? copy.permits.gasGateOutside(t)
-                : copy.permits.gasGateRefuses(t, gasMissing.map(spaceName).join(", "))}
+                : copy.permits.gasGateRefuses(
+                    t,
+                    gasMissing.map(spaceName).join(", "),
+                  )}
             </p>
           ))}
 
           {asking !== null && (
-            <form className="grid gap-3 rounded-2xl bg-tile p-4" onSubmit={submitAsked} noValidate>
+            <form
+              className="grid gap-3 rounded-2xl bg-tile p-4"
+              onSubmit={submitAsked}
+              noValidate
+            >
               {asking.kind === "suspend" ? (
                 <div className="grid gap-2">
                   <Label htmlFor={fieldId}>{copy.permits.suspendReason}</Label>
@@ -282,12 +355,18 @@ export function PermitActions({
               )}
               {error !== null && (
                 // An input problem: weight and a bar, not a safety colour.
-                <p id={errorId} className="border-l-4 border-foreground pl-2 text-sm font-semibold" role="alert">
+                <p
+                  id={errorId}
+                  className="border-l-4 border-foreground pl-2 text-sm font-semibold"
+                  role="alert"
+                >
                   {error}
                 </p>
               )}
               <div className="flex flex-wrap gap-2">
-                {!(asking.kind === "handover" && handoverTargets.length === 0) && (
+                {!(
+                  asking.kind === "handover" && handoverTargets.length === 0
+                ) && (
                   <Button type="submit" className="font-bold" disabled={stale}>
                     {copy.permits.continueToSign}
                   </Button>

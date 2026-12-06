@@ -72,6 +72,7 @@ export function permitView(extra: Record<string, unknown> = {}) {
     pending_handover: null,
     allowed_transitions: [],
     can_override: false,
+    blocked: [],
     can_confirm: [],
     ...extra,
   };

@@ -24,6 +24,7 @@ const permit = {
   allowed_transitions: [],
   can_confirm: [],
   can_override: false,
+  blocked: [],
 };
 
 const decision = (verdict: string) => ({ verdict, reasons: [], controls: [] });

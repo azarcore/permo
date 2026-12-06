@@ -24,6 +24,7 @@ import {
   useCatalog,
   useMembers,
   useModel,
+  usePeople,
   usePermit,
   useVerdictMap,
   type PermitView,
@@ -42,6 +43,7 @@ import { roomsOverlapping } from "../map/plan";
 import { Countdown } from "../override/Countdown";
 import { OverrideAction } from "../override/OverrideDialog";
 import { ActorName, actorLabel } from "../people/ActorName";
+import { useRecheckAtLapse } from "../people/model";
 import { Verdict, shownVerdict } from "../verdict/Verdict";
 import { DayBar } from "./DayBar";
 import { whenShort } from "./format";
@@ -71,7 +73,15 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-export function PermitDetail({ site, id, phone }: { site: string; id: string; phone: boolean }) {
+export function PermitDetail({
+  site,
+  id,
+  phone,
+}: {
+  site: string;
+  id: string;
+  phone: boolean;
+}) {
   return (
     <PermitTitleLevel level={phone ? 1 : 2}>
       <Permit site={site} id={id} phone={phone} />
@@ -79,7 +89,15 @@ export function PermitDetail({ site, id, phone }: { site: string; id: string; ph
   );
 }
 
-function Permit({ site, id, phone }: { site: string; id: string; phone: boolean }) {
+function Permit({
+  site,
+  id,
+  phone,
+}: {
+  site: string;
+  id: string;
+  phone: boolean;
+}) {
   const { search } = useLocation();
   const permit = usePermit(site, id);
   const permitCurrent = useShownCurrent(keys.permit(site, id));
@@ -87,26 +105,42 @@ function Permit({ site, id, phone }: { site: string; id: string; phone: boolean 
   const members = useMembers(site);
   const model = useModel(site);
   const siteQuery = useSite(site);
+  // A course running out changes which steps the server offers or refuses
+  // (`allowed_transitions`, `blocked`): the permit is re-read at that moment.
+  const people = usePeople(site);
+  useRecheckAtLapse(site, people.data);
   const Title = usePermitHeading(0);
   const p = permit.data;
   // The step bar's Active step: done on the Closed step only when the permit
   // is known to have run (its recorded outcomes, the same read as History).
   const { history } = usePermitHistory(site, id);
   const events = history.data?.rows.map((r) => r.event) ?? [];
-  const ran = p !== undefined && reachedActive(p.state, p.approved, events, p.id);
+  const ran =
+    p !== undefined && reachedActive(p.state, p.approved, events, p.id);
   const spaces = model.data?.spaces ?? [];
   const rooms = p === undefined ? [] : roomsOverlapping(p.volume, spaces);
   const workTypeName =
-    p === undefined ? undefined : (catalog.data?.work_types.find((w) => w.id === p.work_type)?.name ?? localName(p.work_type));
+    p === undefined
+      ? undefined
+      : (catalog.data?.work_types.find((w) => w.id === p.work_type)?.name ??
+        localName(p.work_type));
   const title =
     p === undefined || workTypeName === undefined
       ? `${copy.permits.colId} ${id}`
       : permitTitle(workTypeName, rooms, p.id);
 
   return (
-    <section className="@container grid min-w-0 gap-4" aria-labelledby="permit-title">
+    <section
+      className="@container grid min-w-0 gap-4"
+      aria-labelledby="permit-title"
+    >
       {phone && (
-        <Button asChild variant="ghost" size="sm" className="-ml-2 w-fit text-muted-foreground">
+        <Button
+          asChild
+          variant="ghost"
+          size="sm"
+          className="-ml-2 w-fit text-muted-foreground"
+        >
           <Link to={{ pathname: paths.permits(site), search }}>
             <ChevronLeftIcon aria-hidden="true" />
             {copy.permits.back}
@@ -115,24 +149,45 @@ function Permit({ site, id, phone }: { site: string; id: string; phone: boolean 
       )}
       {/* Narrow: tag, context, the rest. Wide: the context is its own column. */}
       <div className="grid items-start gap-4 @3xl:grid-cols-[minmax(0,1fr)_19rem] @3xl:grid-rows-[auto_1fr]">
-        <Card className={cn(SOFT_CARD, "min-w-0 gap-4 p-5 md:p-6 @3xl:col-start-1 @3xl:row-start-1")}>
+        <Card
+          className={cn(
+            SOFT_CARD,
+            "min-w-0 gap-4 p-5 md:p-6 @3xl:col-start-1 @3xl:row-start-1",
+          )}
+        >
           <header className="grid justify-items-start gap-2">
             <IdPill id={id} />
-            <Title id="permit-title" className="text-2xl leading-tight font-extrabold tracking-[-0.02em] text-balance">
+            <Title
+              id="permit-title"
+              className="text-2xl leading-tight font-extrabold tracking-[-0.02em] text-balance"
+            >
               {title}
             </Title>
             {p !== undefined && !members.isPending && (
-              <p className="text-sm text-muted-foreground">{copy.permits.heldBy(actorLabel(members.data, p.holder))}</p>
+              <p className="text-sm text-muted-foreground">
+                {copy.permits.heldBy(actorLabel(members.data, p.holder))}
+              </p>
             )}
           </header>
-          {permit.isPending && <p className="text-sm text-muted-foreground">{copy.permits.loadingPermit}</p>}
+          {permit.isPending && (
+            <p className="text-sm text-muted-foreground">
+              {copy.permits.loadingPermit}
+            </p>
+          )}
           {permit.isError && (
-            <ErrorNotice message={userMessage(permit.error)} onRetry={() => void permit.refetch()} />
+            <ErrorNotice
+              message={userMessage(permit.error)}
+              onRetry={() => void permit.refetch()}
+            />
           )}
           {permit.isError && p !== undefined && (
-            <p className="rounded-xl bg-tile px-3.5 py-2.5 text-sm font-semibold">{copy.permits.outOfDate}</p>
+            <p className="rounded-xl bg-tile px-3.5 py-2.5 text-sm font-semibold">
+              {copy.permits.outOfDate}
+            </p>
           )}
-          {p !== undefined && <StepBar state={p.state} approved={p.approved} ran={ran} />}
+          {p !== undefined && (
+            <StepBar state={p.state} approved={p.approved} ran={ran} />
+          )}
         </Card>
 
         {p !== undefined && (
@@ -153,8 +208,14 @@ function Permit({ site, id, phone }: { site: string; id: string; phone: boolean 
                 stale={permit.status !== "success"}
               />
             </SectionCard>
-            <PermitIsolation site={site} permit={p} stale={permit.status !== "success"} />
-            {rooms[0] !== undefined && <RightNow site={site} p={p} room={rooms[0]} />}
+            <PermitIsolation
+              site={site}
+              permit={p}
+              stale={permit.status !== "success"}
+            />
+            {rooms[0] !== undefined && (
+              <RightNow site={site} p={p} room={rooms[0]} />
+            )}
             <SideBlocks p={p} current={permitCurrent} />
           </div>
         )}
@@ -182,7 +243,8 @@ const STEP_DOT: Record<StepStatus, string> = {
   done: "border-primary bg-primary text-primary-foreground",
   current: "border-primary bg-background text-primary ring-4 ring-primary/15",
   todo: "border-border bg-background text-muted-foreground",
-  skipped: "border-dashed border-muted-foreground/60 bg-muted text-muted-foreground",
+  skipped:
+    "border-dashed border-muted-foreground/60 bg-muted text-muted-foreground",
 };
 
 /** The line from a step to the next: solid once passed. */
@@ -193,7 +255,15 @@ const STEP_LINE: Record<StepStatus, string> = {
   skipped: "bg-border",
 };
 
-function StepBar({ state, approved, ran }: { state: string; approved: boolean; ran: boolean }) {
+function StepBar({
+  state,
+  approved,
+  ran,
+}: {
+  state: string;
+  approved: boolean;
+  ran: boolean;
+}) {
   const { step, mark } = lifecycle(state);
   const statuses = stepStatuses(state, approved, ran);
   return (
@@ -221,7 +291,10 @@ function StepBar({ state, approved, ran }: { state: string; approved: boolean; r
               {!last && (
                 <span
                   aria-hidden="true"
-                  className={cn("absolute top-3 left-8 h-0.5 w-[calc(100%-2rem)] rounded-full", STEP_LINE[status])}
+                  className={cn(
+                    "absolute top-3 left-8 h-0.5 w-[calc(100%-2rem)] rounded-full",
+                    STEP_LINE[status],
+                  )}
                 />
               )}
               <span
@@ -242,7 +315,9 @@ function StepBar({ state, approved, ran }: { state: string; approved: boolean; r
               <span
                 className={cn(
                   "text-xs leading-snug font-semibold break-words sm:text-sm",
-                  status === "current" ? "text-foreground" : "text-muted-foreground",
+                  status === "current"
+                    ? "text-foreground"
+                    : "text-muted-foreground",
                   status === "current" && "font-extrabold",
                   skipped && "line-through decoration-1",
                   // A side state is a plain mark on its step, not a verdict colour.
@@ -251,27 +326,43 @@ function StepBar({ state, approved, ran }: { state: string; approved: boolean; r
               >
                 {text}
               </span>
-              <span className="sr-only"> ({copy.permits.stepState[status]})</span>
+              <span className="sr-only">
+                {" "}
+                ({copy.permits.stepState[status]})
+              </span>
             </li>
           );
         })}
       </ol>
       {step === null && (
         <p className="text-sm text-muted-foreground">
-          {copy.permits.unknownState}: <span className="font-mono">{state}</span>
+          {copy.permits.unknownState}:{" "}
+          <span className="font-mono">{state}</span>
         </p>
       )}
     </>
   );
 }
 
-function PermitFacts({ p, rooms, spaces }: { p: PermitView; rooms: readonly SpaceView[]; spaces: readonly SpaceView[] }) {
+function PermitFacts({
+  p,
+  rooms,
+  spaces,
+}: {
+  p: PermitView;
+  rooms: readonly SpaceView[];
+  spaces: readonly SpaceView[];
+}) {
   const end = p.window.end;
   const hasEnd = end !== undefined && end !== null;
   return (
     <SectionCard title={copy.permits.details} id="permit-details">
       <dl className="grid gap-4">
-        {!p.approved && <Fact label={copy.permits.approvedLabel}>{copy.permits.approvedNo}</Fact>}
+        {!p.approved && (
+          <Fact label={copy.permits.approvedLabel}>
+            {copy.permits.approvedNo}
+          </Fact>
+        )}
         <Fact label={copy.permits.where}>
           <p>
             {rooms.length === 0
@@ -282,13 +373,18 @@ function PermitFacts({ p, rooms, spaces }: { p: PermitView; rooms: readonly Spac
             <summary className="w-fit cursor-pointer text-sm font-medium text-primary underline-offset-4 hover:underline">
               {copy.permits.exactVolume}
             </summary>
-            <p className="mt-1 text-xs text-muted-foreground">{describeVolume(p.volume, spaces)}</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {describeVolume(p.volume, spaces)}
+            </p>
           </details>
         </Fact>
         <Fact label={copy.permits.whenLabel}>
           <p>
             {hasEnd
-              ? copy.permits.windowText(whenShort(p.window.start), whenShort(end))
+              ? copy.permits.windowText(
+                  whenShort(p.window.start),
+                  whenShort(end),
+                )
               : copy.permits.windowFrom(whenShort(p.window.start))}
           </p>
           {hasEnd && <DayBar start={p.window.start} end={end} />}
@@ -317,7 +413,12 @@ function WaitingLine({
         : ({ kind: "nothing" } as const)
       : waitingOn(p, callerRoles, catalog);
   return (
-    <p className={cn("text-sm", w.kind === "you" && !stale ? "font-semibold" : "text-muted-foreground")}>
+    <p
+      className={cn(
+        "text-sm",
+        w.kind === "you" && !stale ? "font-semibold" : "text-muted-foreground",
+      )}
+    >
       {w.kind === "you"
         ? stale
           ? copy.permits.actionsOff
@@ -328,13 +429,26 @@ function WaitingLine({
 }
 
 /** The verdict for the permit's first overlapped room now, grey unless current. */
-function RightNow({ site, p, room }: { site: string; p: PermitView; room: SpaceView }) {
+function RightNow({
+  site,
+  p,
+  room,
+}: {
+  site: string;
+  p: PermitView;
+  room: SpaceView;
+}) {
   const map = useVerdictMap(site, p.work_type, NOW);
-  const mapCurrent = useShownCurrent(keys.verdictMap(site, { workType: p.work_type, start: NOW }));
+  const mapCurrent = useShownCurrent(
+    keys.verdictMap(site, { workType: p.work_type, start: NOW }),
+  );
   // A failed refetch keeps old data: only a successful last fetch is shown.
   const data = map.status === "success" ? map.data : undefined;
   const decision = data?.find((v) => v.space === room.id)?.decision;
-  const shown = shownVerdict(decision?.verdict, mapCurrent && data !== undefined);
+  const shown = shownVerdict(
+    decision?.verdict,
+    mapCurrent && data !== undefined,
+  );
   const a = copy.answer.verdict;
   return (
     <SectionCard title={copy.permits.rightNow} id="permit-room">
@@ -390,26 +504,33 @@ function SideBlocks({ p, current }: { p: PermitView; current: boolean }) {
             </Fact>
           </dl>
           <Countdown expiresAt={ov.expires_at} current={current} />
-          <p className="text-xs text-muted-foreground">{copy.permits.overrideFrom(ov.from)}</p>
+          <p className="text-xs text-muted-foreground">
+            {copy.permits.overrideFrom(ov.from)}
+          </p>
         </SectionCard>
       )}
       <OverrideAction permit={p} />
-      {!p.can_override && p.override_blocked != null && p.override_blocked !== "" && (
-        // Where the override button would be: why the server refuses it
-        // (gas, unsafe air, lockout, isolation). Ink, not a safety colour.
-        <Card className={cn(SOFT_CARD, "p-5")}>
-          <p className="border-l-4 border-foreground pl-2 text-sm font-semibold">
-            {copy.permits.overrideBlocked(p.override_blocked)}
-          </p>
-        </Card>
-      )}
+      {!p.can_override &&
+        p.override_blocked != null &&
+        p.override_blocked !== "" && (
+          // Where the override button would be: why the server refuses it
+          // (gas, unsafe air, lockout, isolation). Ink, not a safety colour.
+          <Card className={cn(SOFT_CARD, "p-5")}>
+            <p className="border-l-4 border-foreground pl-2 text-sm font-semibold">
+              {copy.permits.overrideBlocked(p.override_blocked)}
+            </p>
+          </Card>
+        )}
 
       {handover !== null && (
         <SectionCard title={copy.permits.handoverTitle} id="permit-handover">
           <p className="text-sm">
-            {copy.permits.handoverText} <ActorName id={handover.to} /> {copy.permits.handoverBy}{" "}
-            <ActorName id={handover.offered_by} /> {copy.permits.handoverAt}{" "}
-            <time dateTime={handover.offered_at}>{whenShort(handover.offered_at)}</time>
+            {copy.permits.handoverText} <ActorName id={handover.to} />{" "}
+            {copy.permits.handoverBy} <ActorName id={handover.offered_by} />{" "}
+            {copy.permits.handoverAt}{" "}
+            <time dateTime={handover.offered_at}>
+              {whenShort(handover.offered_at)}
+            </time>
           </p>
         </SectionCard>
       )}
@@ -417,7 +538,13 @@ function SideBlocks({ p, current }: { p: PermitView; current: boolean }) {
   );
 }
 
-function Controls({ p, spaces }: { p: PermitView; spaces: readonly SpaceView[] }) {
+function Controls({
+  p,
+  spaces,
+}: {
+  p: PermitView;
+  spaces: readonly SpaceView[];
+}) {
   const spaceName = (id: string) => spaces.find((s) => s.id === id)?.name ?? id;
   // The server judged the evidence when it answered; a pass that has run
   // out since is shown as not covering (no event refreshes the view).
@@ -425,47 +552,74 @@ function Controls({ p, spaces }: { p: PermitView; spaces: readonly SpaceView[] }
   return (
     <SectionCard title={copy.permits.controls} id="permit-controls">
       {p.controls.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{copy.permits.noControls}</p>
+        <p className="text-sm text-muted-foreground">
+          {copy.permits.noControls}
+        </p>
       ) : (
         <ul className="grid gap-2.5">
           {p.controls.map((c) => {
-            const confirmed = c.confirmed_by !== undefined && c.confirmed_by !== null;
+            const confirmed =
+              c.confirmed_by !== undefined && c.confirmed_by !== null;
             const evidence = c.evidence ?? null;
             if (evidence !== null) {
               // Confirmed by gas tests: each space of the work, covered until
               // when by which test, or not covered (an ink bar, not a colour).
-              const covered = evidence.covered.filter((s) => !passExpired(s.until, now));
+              const covered = evidence.covered.filter(
+                (s) => !passExpired(s.until, now),
+              );
               const missing = [
                 ...evidence.missing,
-                ...evidence.covered.filter((s) => passExpired(s.until, now)).map((s) => s.space),
+                ...evidence.covered
+                  .filter((s) => passExpired(s.until, now))
+                  .map((s) => s.space),
               ].sort();
               return (
                 <li key={c.kind} className="grid gap-1 text-sm">
-                  <span className="w-fit rounded-lg bg-tile px-2 py-0.5 font-mono text-xs font-bold">{c.kind}</span>
+                  <span className="w-fit rounded-lg bg-tile px-2 py-0.5 font-mono text-xs font-bold">
+                    {c.kind}
+                  </span>
                   <ul className="grid gap-1">
                     {covered.map((s) => (
-                      <li key={s.space}>{copy.permits.evidenceCovered(spaceName(s.space), whenShort(s.until), s.test)}</li>
+                      <li key={s.space}>
+                        {copy.permits.evidenceCovered(
+                          spaceName(s.space),
+                          whenShort(s.until),
+                          s.test,
+                        )}
+                      </li>
                     ))}
                     {missing.length > 0 && (
                       <li className="border-l-4 border-foreground pl-2 font-semibold">
-                        {copy.permits.evidenceMissing(missing.map(spaceName).join(", "))}
+                        {copy.permits.evidenceMissing(
+                          missing.map(spaceName).join(", "),
+                        )}
                       </li>
                     )}
                     {evidence.outside && (
-                      <li className="border-l-4 border-foreground pl-2 font-semibold">{copy.permits.evidenceOutside}</li>
+                      <li className="border-l-4 border-foreground pl-2 font-semibold">
+                        {copy.permits.evidenceOutside}
+                      </li>
                     )}
                   </ul>
                 </li>
               );
             }
             return (
-              <li key={c.kind} className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm">
-                <span className="rounded-lg bg-tile px-2 py-0.5 font-mono text-xs font-bold">{c.kind}</span>
+              <li
+                key={c.kind}
+                className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm"
+              >
+                <span className="rounded-lg bg-tile px-2 py-0.5 font-mono text-xs font-bold">
+                  {c.kind}
+                </span>
                 {!confirmed ? (
-                  <span className="text-muted-foreground">{copy.permits.notConfirmed}</span>
+                  <span className="text-muted-foreground">
+                    {copy.permits.notConfirmed}
+                  </span>
                 ) : (
                   <span>
-                    {copy.permits.confirmedBy} <ActorName id={c.confirmed_by as string} />
+                    {copy.permits.confirmedBy}{" "}
+                    <ActorName id={c.confirmed_by as string} />
                     {c.valid_until !== undefined && c.valid_until !== null && (
                       <>, {copy.permits.validUntil(whenShort(c.valid_until))}</>
                     )}
@@ -485,22 +639,29 @@ function LastDecision({ p, current }: { p: PermitView; current: boolean }) {
   return (
     <SectionCard title={copy.permits.lastDecision} id="permit-decision">
       {decision === null ? (
-        <p className="text-sm text-muted-foreground">{copy.permits.noDecision}</p>
+        <p className="text-sm text-muted-foreground">
+          {copy.permits.noDecision}
+        </p>
       ) : (
         <>
           <p aria-live="polite" aria-atomic="true">
             <Verdict value={decision.verdict} current={current} size="large" />
           </p>
-          {!current && <p className="text-sm font-semibold">{copy.decision.notCurrent}</p>}
+          {!current && (
+            <p className="text-sm font-semibold">{copy.decision.notCurrent}</p>
+          )}
           {decision.reasons.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{copy.decision.noReasons}</p>
+            <p className="text-sm text-muted-foreground">
+              {copy.decision.noReasons}
+            </p>
           ) : (
             <ul className="grid gap-2">
               {decision.reasons.map((r, i) => (
                 <li key={`${r.code}-${i}`} className="grid gap-0.5">
                   <p className="text-sm font-medium">{r.message}</p>
                   <p className="text-xs text-muted-foreground">
-                    {copy.decision.source}: <span className="font-mono">{r.source}</span>
+                    {copy.decision.source}:{" "}
+                    <span className="font-mono">{r.source}</span>
                   </p>
                 </li>
               ))}
@@ -517,7 +678,9 @@ function LastDecision({ p, current }: { p: PermitView; current: boolean }) {
               ))}
             </p>
           )}
-          <p className="text-xs text-muted-foreground">{copy.decision.evaluatedAt(whenShort(decision.evaluated_at))}</p>
+          <p className="text-xs text-muted-foreground">
+            {copy.decision.evaluatedAt(whenShort(decision.evaluated_at))}
+          </p>
         </>
       )}
     </SectionCard>

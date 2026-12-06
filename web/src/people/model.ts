@@ -201,8 +201,9 @@ export function nextLapse(view: PeopleView | undefined, now: number): number | n
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
 /**
- * Re-reads the people view the moment a loaded record runs out, so the
- * server's answer on which roles are usable arrives when it changes (no
+ * Re-reads the people view and the permits the moment a loaded record runs
+ * out, so the server's answer on which roles are usable, and which permit
+ * steps the caller is offered or refused, arrives when it changes (no
  * event says so, and a tick that changes nothing is not published).
  */
 export function useRecheckAtLapse(site: string, view: PeopleView | undefined): void {
@@ -213,6 +214,7 @@ export function useRecheckAtLapse(site: string, view: PeopleView | undefined): v
     const delay = Math.min(Math.max(0, at - Date.now()), MAX_TIMEOUT_MS);
     const timer = setTimeout(() => {
       void queryClient.invalidateQueries({ queryKey: keys.people(site) });
+      void queryClient.invalidateQueries({ queryKey: keys.permits(site) });
     }, delay);
     return () => clearTimeout(timer);
   }, [site, view, queryClient]);

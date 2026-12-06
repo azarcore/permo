@@ -932,6 +932,12 @@ export interface components {
          * @enum {string}
          */
         AtmosphereState: "never_tested" | "clear" | "expired" | "unsafe";
+        /** @description A step the caller may not take now, and why (see `PermitView.blocked`). */
+        BlockedView: {
+            reason: string;
+            /** @description A transition name, as in a transition request's `name`. */
+            transition: string;
+        };
         /** @description `GET /catalog`: what the site's active packs define, for building forms. */
         CatalogView: {
             controls: components["schemas"]["ControlDefView"][];
@@ -1447,6 +1453,17 @@ export interface components {
              *     can be resumed.
              */
             approved: boolean;
+            /**
+             * @description The steps that start or hand on work (`issue`, `resume`,
+             *     `accept_handover`) the caller holds a role for but may not take now
+             *     only because of training, its own role's courses or the holder's
+             *     (the new holder's for `accept_handover`), each with a plain-language
+             *     reason ("Your training for the Issuer role is not current: Permit
+             *     issuer authorisation", "The holder's training is not current: Hot
+             *     work"), in lifecycle order. Such a step is never in
+             *     `allowed_transitions`.
+             */
+            blocked: components["schemas"]["BlockedView"][];
             /**
              * @description The control kinds the last decision requires that the caller may
              *     confirm and that are not confirmed and valid now, in kind order.

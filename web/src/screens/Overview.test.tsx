@@ -28,6 +28,7 @@ function permit(id: string, state: string, extra: Record<string, unknown> = {}) 
     allowed_transitions: [],
     can_confirm: [],
     can_override: false,
+    blocked: [],
     ...extra,
   };
 }

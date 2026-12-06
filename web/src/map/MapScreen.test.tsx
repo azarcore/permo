@@ -77,6 +77,7 @@ const permit = {
   allowed_transitions: [],
   can_confirm: [],
   can_override: false,
+  blocked: [],
 };
 
 function decision(verdict: string, extra: Record<string, unknown> = {}) {

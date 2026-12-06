@@ -24,8 +24,8 @@ use crate::views::{
     SpaceView, StatementView, SystemView, TransitionRequest, VerifyView, WorkTypeView,
 };
 use crate::views::{
-    ActivationPreviewRequest, ActivationPreviewView, CourseView, LostRoleView, PeopleView,
-    PersonRoleView, PersonView, RecordTrainingRequest, RefusalView, TrainingStateView,
+    ActivationPreviewRequest, ActivationPreviewView, BlockedView, CourseView, LostRoleView,
+    PeopleView, PersonRoleView, PersonView, RecordTrainingRequest, RefusalView, TrainingStateView,
     TrainingView, WithdrawTrainingRequest, WithdrawalView,
 };
 
@@ -391,7 +391,7 @@ impl Modify for BearerAuth {
         GasTestView, GasReportView, PackRefView, ControlEvidenceView, CoveredSpaceView,
         RecordGasTestRequest, ReportGasRequest,
         PeopleView, CourseView, PersonView, PersonRoleView, TrainingView, TrainingStateView, WithdrawalView,
-        RecordTrainingRequest, WithdrawTrainingRequest, RefusalView,
+        RecordTrainingRequest, WithdrawTrainingRequest, RefusalView, BlockedView,
         ActivationPreviewRequest, ActivationPreviewView, LostRoleView,
     )),
     modifiers(&BearerAuth),

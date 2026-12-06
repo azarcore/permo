@@ -154,20 +154,10 @@ impl ReplayError {
 fn reduces_risk(command: &Command, effects: Option<&Effects>) -> bool {
     match command {
         Command::Tick | Command::CloseArea { .. } | Command::RevokeRole { .. } => true,
-        Command::Transition { transition, .. } => match transition {
-            Transition::Reject
-            | Transition::Suspend { .. }
-            | Transition::Complete
-            | Transition::Close
-            | Transition::Cancel => true,
-            Transition::Request
-            | Transition::Approve
-            | Transition::Issue
-            | Transition::Resume
-            | Transition::Handover { .. }
-            | Transition::AcceptHandover
-            | Transition::WithdrawHandover => false,
-        },
+        // The transitions' list is the permits module's (one source).
+        Command::Transition { transition, .. } => {
+            permo_mod_permits::reduces_risk(transition.name())
+        }
         // Recording a lost isolation suspends the work relying on it.
         Command::ReportIsolationLost { .. } => true,
         // Reporting gas, or a failed or incomplete test, makes spaces

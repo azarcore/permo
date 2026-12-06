@@ -716,6 +716,24 @@ pub struct PermitView {
     /// unsafe", "LV board 2 is locked out"); null when the caller can
     /// override, lacks the role or is refused for another reason.
     pub override_blocked: Option<String>,
+    /// The steps that start or hand on work (`issue`, `resume`,
+    /// `accept_handover`) the caller holds a role for but may not take now
+    /// only because of training, its own role's courses or the holder's
+    /// (the new holder's for `accept_handover`), each with a plain-language
+    /// reason ("Your training for the Issuer role is not current: Permit
+    /// issuer authorisation", "The holder's training is not current: Hot
+    /// work"), in lifecycle order. Such a step is never in
+    /// `allowed_transitions`.
+    pub blocked: Vec<BlockedView>,
+}
+
+/// A step the caller may not take now, and why (see `PermitView.blocked`).
+#[derive(Debug, Serialize, ToSchema)]
+pub struct BlockedView {
+    /// A transition name, as in a transition request's `name`.
+    #[schema(value_type = String)]
+    pub transition: TransitionName,
+    pub reason: String,
 }
 
 /// One system a permit names, with its isolation status.
@@ -920,6 +938,8 @@ pub struct PermitAbilities {
     pub can_join: Vec<CertificateId>,
     pub can_leave: Vec<CertificateId>,
     pub override_blocked: Option<String>,
+    /// The steps refused only for training, with their reasons.
+    pub blocked: Vec<(TransitionName, String)>,
     /// The control kinds the packs confirm by gas-test evidence.
     pub evidence_kinds: BTreeSet<ControlKindId>,
     /// The gas-test evidence of the permit's volume now; `None` when the
@@ -956,6 +976,7 @@ impl PermitView {
             can_join,
             can_leave,
             override_blocked,
+            blocked,
             evidence_kinds,
             evidence,
         } = can;
@@ -995,6 +1016,10 @@ impl PermitView {
             can_join,
             can_leave,
             override_blocked,
+            blocked: blocked
+                .into_iter()
+                .map(|(transition, reason)| BlockedView { transition, reason })
+                .collect(),
         }
     }
 }

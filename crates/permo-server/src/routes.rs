@@ -1502,6 +1502,7 @@ fn permit_view(
             can_join: runtime.joinable_certificates(caller, &p.id),
             can_leave: runtime.leavable_certificates(caller, &p.id),
             override_blocked: runtime.override_blocked(caller, &p.id, now),
+            blocked: runtime.blocked_transitions(caller, &p.id, now),
             evidence_kinds: p
                 .controls
                 .iter()

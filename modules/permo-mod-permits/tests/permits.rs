@@ -2050,3 +2050,33 @@ fn evidence_control_set_by_evidence_never_by_signature() {
         Err(PermitError::UnknownPermit)
     );
 }
+
+/// The one list of transitions that make the site safer (used by the role
+/// check, recorded apply and the effects guard): exactly the stopping and
+/// ending transitions.
+#[test]
+fn reduces_risk_is_the_stopping_transitions() {
+    use TransitionName as T;
+    let all = [
+        T::Request,
+        T::Approve,
+        T::Reject,
+        T::Issue,
+        T::Suspend,
+        T::Resume,
+        T::Complete,
+        T::Close,
+        T::Cancel,
+        T::Handover,
+        T::AcceptHandover,
+        T::WithdrawHandover,
+    ];
+    let reducing: Vec<T> = all
+        .into_iter()
+        .filter(|t| permo_mod_permits::reduces_risk(*t))
+        .collect();
+    assert_eq!(
+        reducing,
+        vec![T::Reject, T::Suspend, T::Complete, T::Close, T::Cancel]
+    );
+}

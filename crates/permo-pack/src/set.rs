@@ -6,7 +6,7 @@ use permo_core::{ControlKindId, CourseId, HazardTag, PackRef, RoleId, WorkTypeId
 
 use crate::schema::{
     ControlDef, CourseDef, HazardDef, MatrixRule, MatrixVerdict, OverrideRules, Pack,
-    PermitTypeDef, SignableAction, StatementDef, Vocabulary, WorkTypeDef,
+    PermitTypeDef, RoleDef, SignableAction, StatementDef, Vocabulary, WorkTypeDef,
 };
 use crate::validate::{PackIssue, check_conditional_not_empty, pair_key, validate};
 
@@ -392,6 +392,15 @@ impl PackSet {
             .iter()
             .flat_map(|p| p.roles.iter().map(|r| r.id.clone()))
             .collect()
+    }
+
+    /// The definition of role `id` in the first active pack that defines
+    /// it.
+    pub fn role(&self, id: &RoleId) -> Option<&RoleDef> {
+        self.packs
+            .iter()
+            .flat_map(|p| p.roles.iter())
+            .find(|r| &r.id == id)
     }
 
     /// Every course the role requires, unioned across the active packs.

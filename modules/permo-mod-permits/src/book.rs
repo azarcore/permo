@@ -49,14 +49,24 @@ fn holder_gate(
     }
 }
 
-/// Transitions that make the site safer: their role check reads the roles
-/// held, training current or not (competency design §5.3).
-fn reduces_risk(name: TransitionName) -> bool {
+/// Whether transition `name` makes the site safer (it stops or ends work):
+/// its role check reads the roles held, training current or not
+/// (competency design §5.3), recorded apply accepts its signer with the
+/// role only held, and the effects guard never refuses it. The one source
+/// of this list. Exhaustive on purpose: a new transition must be
+/// classified here.
+pub fn reduces_risk(name: TransitionName) -> bool {
     use TransitionName as T;
-    matches!(
-        name,
-        T::Suspend | T::Cancel | T::Reject | T::Complete | T::Close
-    )
+    match name {
+        T::Suspend | T::Cancel | T::Reject | T::Complete | T::Close => true,
+        T::Request
+        | T::Approve
+        | T::Issue
+        | T::Resume
+        | T::Handover
+        | T::AcceptHandover
+        | T::WithdrawHandover => false,
+    }
 }
 
 /// All permits of one site, keyed by id.
@@ -402,6 +412,48 @@ impl PermitBook {
         TransitionName::ALL
             .into_iter()
             .filter(|n| admissible(site.packs(), permit, actor, *n, None, now, training).is_ok())
+            .collect()
+    }
+
+    /// The training refusals of the steps that start or hand on work
+    /// (Issue, Resume, AcceptHandover) that `actor` holds a role for but
+    /// may not take now only because of training: its own role's courses
+    /// (`TrainingNotCurrent`, when the step would otherwise pass or fail
+    /// only the holder gate) or the holder's (`HolderTrainingNotCurrent`,
+    /// the new holder's for AcceptHandover). In lifecycle order; empty
+    /// for an unknown permit.
+    pub fn blocked_transitions(
+        &self,
+        site: &Site,
+        actor: &ActorContext,
+        id: &PermitId,
+        now: Timestamp,
+        training: MissingTraining<'_>,
+    ) -> Vec<(TransitionName, PermitError)> {
+        use TransitionName as T;
+        let Some(permit) = self.permits.get(id) else {
+            return Vec::new();
+        };
+        // The actor with every held role usable: what it could do were its
+        // training current.
+        let trained = ActorContext {
+            roles: actor.roles.union(&actor.held).cloned().collect(),
+            lapsed: BTreeMap::new(),
+            ..actor.clone()
+        };
+        let check =
+            |a: &ActorContext, n| admissible(site.packs(), permit, a, n, None, now, training);
+        [T::Issue, T::Resume, T::AcceptHandover]
+            .into_iter()
+            .filter_map(|n| match check(actor, n) {
+                Err(e @ PermitError::HolderTrainingNotCurrent { .. }) => Some((n, e)),
+                Err(e @ PermitError::TrainingNotCurrent { .. }) => matches!(
+                    check(&trained, n),
+                    Ok(_) | Err(PermitError::HolderTrainingNotCurrent { .. })
+                )
+                .then_some((n, e)),
+                _ => None,
+            })
             .collect()
     }
 

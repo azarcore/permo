@@ -150,6 +150,14 @@ pub fn isolation_statements_kept(book: &IsolationBook, packs: &PackSet) -> bool 
 /// The pack role that records gas tests (besides [`SITE_ADMIN`]).
 pub const GAS_TESTER: &str = "gas-tester";
 
+/// The pack roles whose jobs the site admin could always do (their checks
+/// had a [`SITE_ADMIN`] alternative before competency): recording gas
+/// tests, the isolation-authority commands, and closing and reopening
+/// areas. While such a role requires courses, the admin needs them current
+/// (competency design §5.3); every other pack role needs a grant (owner
+/// decision 2026-12-06).
+pub const ADMIN_STANDS_IN_FOR: [&str; 3] = [GAS_TESTER, ISOLATION_AUTHORITY, AREA_AUTHORITY];
+
 /// The gas actions, each signed with a pack statement.
 pub const GAS_ACTIONS: [SignableAction; 2] =
     [SignableAction::RecordGasTest, SignableAction::ReportGas];
@@ -236,12 +244,14 @@ impl SiteRuntime {
     /// The context of `id` acting at `now` with the `granted` roles
     /// (competency design §5.3): a granted role is usable when every course
     /// it requires in the active packs is current; the site admin is always
-    /// usable, and also acts in every pack role whose requirements are
-    /// non-empty and all current. `held` is every granted role and, for the
-    /// admin, every pack role with requirements, current or not: the admin
-    /// does a role's job like anyone else, so can always stop work done in
-    /// it. `lapsed` names the missing courses of each held role that is not
-    /// usable.
+    /// usable. The admin stands in only for the pack roles it always could
+    /// ([`ADMIN_STANDS_IN_FOR`], owner decision 2026-12-06): it acts in each
+    /// of those with requirements once they are all current. Its training
+    /// gives it no other pack role: those need a grant. `held` is every
+    /// granted role and, for the admin, each of those stand-in roles with
+    /// requirements, current or not: the admin does that job like anyone
+    /// else, so can always stop work done in it. `lapsed` names the missing
+    /// courses of each held role that is not usable.
     pub fn actor_context(
         &self,
         id: &ActorId,
@@ -250,12 +260,12 @@ impl SiteRuntime {
     ) -> ActorContext {
         let packs = self.site.packs();
         let admin = granted.iter().any(|r| r.as_str() == SITE_ADMIN);
-        // Each granted role, then (for the admin) each pack role with
+        // Each granted role, then (for the admin) each stand-in role with
         // requirements as an acting role.
-        let acting: Vec<RoleId> = packs
-            .role_ids()
-            .into_iter()
-            .filter(|r| admin && !granted.contains(r) && r.as_str() != SITE_ADMIN)
+        let acting: Vec<RoleId> = ADMIN_STANDS_IN_FOR
+            .iter()
+            .map(|r| RoleId::new(*r))
+            .filter(|r| admin && !granted.contains(r))
             .filter(|r| !packs.role_requires(r).is_empty())
             .collect();
         let mut held = granted;
@@ -283,9 +293,10 @@ impl SiteRuntime {
         }
     }
 
-    /// The roles that may do pack role `role`'s job: `role`, and the site
-    /// admin while `role` requires no course (with requirements, the admin
-    /// acts in it only with its training, competency design §5.3).
+    /// The roles that may do the job of `role`, one of
+    /// [`ADMIN_STANDS_IN_FOR`]: `role`, and the site admin while `role`
+    /// requires no course (with requirements, the admin acts in it only with
+    /// its training, competency design §5.3).
     pub fn pack_role_job(&self, role: &'static str) -> Vec<&'static str> {
         if self
             .site
@@ -683,6 +694,52 @@ impl SiteRuntime {
             )),
             Err(_) => None,
         }
+    }
+
+    /// Why `actor` sees no Issue, Resume or AcceptHandover on permit `id`
+    /// at `now` although it holds a role for the step: training, in plain
+    /// words ("Your training for the Issuer role is not current: Permit
+    /// issuer authorisation", "The holder's training is not current: Hot
+    /// work", or for the new holder accepting a handover "You need current
+    /// training to hold this permit: Hot work"). One entry per such step,
+    /// in lifecycle order (see [`PermitBook::blocked_transitions`]).
+    pub fn blocked_transitions(
+        &self,
+        actor: &ActorContext,
+        id: &PermitId,
+        now: Timestamp,
+    ) -> Vec<(TransitionName, String)> {
+        let training = |a: &ActorId, c: &BTreeSet<CourseId>| self.competency.missing(a, c, now);
+        self.permits
+            .blocked_transitions(&self.site, actor, id, now, &training)
+            .into_iter()
+            .filter_map(|(name, e)| {
+                let reason = match e {
+                    PermitError::TrainingNotCurrent { role, courses } => format!(
+                        "Your training for the {} role is not current: {}",
+                        self.site
+                            .packs()
+                            .role(&role)
+                            .map_or_else(|| role.to_string(), |d| d.name.clone()),
+                        self.course_names(&courses)
+                    ),
+                    PermitError::HolderTrainingNotCurrent { courses }
+                        if name == TransitionName::AcceptHandover =>
+                    {
+                        format!(
+                            "You need current training to hold this permit: {}",
+                            self.course_names(&courses)
+                        )
+                    }
+                    PermitError::HolderTrainingNotCurrent { courses } => format!(
+                        "The holder's training is not current: {}",
+                        self.course_names(&courses)
+                    ),
+                    _ => return None,
+                };
+                Some((name, reason))
+            })
+            .collect()
     }
 
     /// The names of `courses` in the active packs (the id for a course

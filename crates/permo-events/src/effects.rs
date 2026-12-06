@@ -1417,11 +1417,13 @@ fn syncs_evidence(body: &EventBody) -> bool {
         )
 }
 
-/// The role `by` did pack role `role`'s job with, in an action that needs
-/// the role usable: the site admin while `role` requires no course (as
-/// before competency, so logs of packs without courses record the same
-/// signer), otherwise `role` itself, which the admin then acts in with its
-/// training (competency design §5.3).
+/// The role `by` did the job of `role`, one of the pack roles the admin
+/// stands in for (`permo_runtime::ADMIN_STANDS_IN_FOR`), with, in an action
+/// that needs the role usable: the site admin while `role` requires no
+/// course (as before competency, so logs of packs without courses record
+/// the same signer), otherwise `role` itself, which the admin then acts in
+/// with its training (competency design §5.3). Every other pack role is
+/// recorded as itself and needs a grant, the admin's included.
 fn job_signer(roles: &RoleBook, after: &SiteState, by: &str, role: &'static str) -> String {
     let admin = roles.has(&ActorId::new(by), SITE_ADMIN);
     if admin && after.runtime.pack_role_job(role).contains(&SITE_ADMIN) {
@@ -1448,12 +1450,10 @@ fn held_signer(roles: &RoleBook, by: &str, role: &str) -> String {
 /// incomplete gas test and withdrawing training. Every other signer needed
 /// its role usable at the event's time.
 fn signer_reduces_risk(body: &EventBody, effects: &Effects) -> bool {
-    use TransitionName as T;
     match body {
-        EventBody::PermitTransitioned { transition, .. } => matches!(
-            Transition::from(transition).name(),
-            T::Suspend | T::Cancel | T::Reject | T::Complete | T::Close
-        ),
+        EventBody::PermitTransitioned { transition, .. } => {
+            permo_mod_permits::reduces_risk(Transition::from(transition).name())
+        }
         EventBody::AreaClosed { .. }
         | EventBody::IsolationLeft { .. }
         | EventBody::TrainingWithdrawn { .. } => true,
@@ -3206,8 +3206,9 @@ pub(crate) fn apply(
         }
         // Re-derived from the recorded state at the event's time
         // (competency design §5.3): the role held (for the admin, also a
-        // pack role with requirements it acts in), and usable, its courses
-        // current, unless the action makes the site safer.
+        // stand-in pack role with requirements, never another pack role),
+        // and usable, its courses current, unless the action makes the
+        // site safer.
         let Some(at) = body.now() else {
             return Err(fail(format!("signer role {role} without a command time")));
         };

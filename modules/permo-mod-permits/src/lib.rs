@@ -22,7 +22,7 @@ use semver::{Comparator, Op, Prerelease, VersionReq};
 
 pub use book::{
     MissingTraining, PermitBook, atmosphere_spaces, check_request, evidence_linked,
-    locked_out_systems, transition_allowed, unconfirmed_evidence,
+    locked_out_systems, reduces_risk, transition_allowed, unconfirmed_evidence,
 };
 pub use model::{
     ActorContext, AttachedControl, Override, OverrideOrigin, PendingHandover, Permit, PermitError,

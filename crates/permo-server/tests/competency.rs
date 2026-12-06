@@ -670,6 +670,40 @@ async fn erasure_blanks_certificate_keeps_record(_pool: PgPoolOptions, opts: PgC
     server.stop().await;
 }
 
+/// Withdrawing a record whose subject is already erased keeps no reason
+/// text and no salt: only the event's hash, which can no longer be checked
+/// against a guess.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn withdrawal_for_an_erased_person_keeps_no_text(
+    _pool: PgPoolOptions,
+    opts: PgConnectOptions,
+) {
+    let w = World::new(&opts, NAMES).await;
+    let server = w.start().await;
+    w.demo_site(&server, &grants()).await;
+    let tr = record(
+        &w,
+        &server,
+        "alice",
+        "hot-work",
+        "2026-10-01",
+        Value::Null,
+        "HW-78",
+    )
+    .await;
+    w.store
+        .erase_actor(&w.actors["alice"], at(7, 30))
+        .await
+        .unwrap();
+    let reason = "Alice Smith left the company";
+    let resp = withdraw(&w, &server, "cara", &tr, reason).await;
+    assert_eq!(resp["event"]["outcome"], json!({"result": "ok"}), "{resp}");
+    assert_eq!(resp["event"]["reason_sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(text_row(&opts, &tr).await, Some([None, None, None, None]));
+    assert!(!raw_log(&opts).await.contains(reason));
+    server.stop().await;
+}
+
 /// Nobody records or withdraws their own training, the assessor and the
 /// site admin included. As every runtime refusal, it is recorded (`201`)
 /// with the error outcome `SelfRecording`, and no text is kept.
@@ -823,5 +857,99 @@ async fn activation_preview_lists_lost_roles(_pool: PgPoolOptions, opts: PgConne
         .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(w.store.head(&SiteId::new("demo")).await.unwrap().0, head);
+    server.stop().await;
+}
+
+/// Competency design §7: where a step's button would be, the permit view
+/// says why the caller may not take it when the only reason is training,
+/// its own (a role held with a course missing) or the holder's; someone
+/// without the role sees nothing, and the step comes back once trained.
+#[sqlx::test(migrations = "../permo-store/migrations")]
+async fn permit_view_says_why_a_step_is_missing(_pool: PgPoolOptions, opts: PgConnectOptions) {
+    let w = World::new(&opts, &["root", "alice", "bob", "ivan", "cara"]).await;
+    let server = w.start().await;
+    w.demo_site(
+        &server,
+        &[
+            ("alice", "requester"),
+            ("bob", "area-authority"),
+            ("ivan", "issuer"),
+            ("cara", "competency-assessor"),
+        ],
+    )
+    .await;
+    let hot = record(
+        &w,
+        &server,
+        "alice",
+        "hot-work",
+        "2026-10-01",
+        Value::Null,
+        "HW-1",
+    )
+    .await;
+    create_hot_work(&w, &server, "HOT").await;
+    let resp = request(&w, &server, "HOT").await;
+    assert_eq!(resp["event"]["outcome"]["state"], "requested", "{resp}");
+    let resp = signed(
+        &w,
+        &server,
+        "bob",
+        &format!("{SITE}/permits/HOT/transitions"),
+        json!({"transition": {"name": "approve"}}),
+    )
+    .await;
+    assert_eq!(resp["event"]["outcome"]["state"], "approved", "{resp}");
+    let view = |who: &'static str| {
+        let (w, server) = (&w, &server);
+        async move { get(w, server, who, &format!("{SITE}/permits/HOT")).await }
+    };
+
+    // ivan holds issuer without its course: no Issue, and the reason.
+    let ivan = view("ivan").await;
+    assert_eq!(ivan["allowed_transitions"], json!([]), "{ivan}");
+    assert_eq!(
+        ivan["blocked"],
+        json!([{
+            "transition": "issue",
+            "reason": "Your training for the Issuer role is not current: Permit issuer authorisation",
+        }])
+    );
+    // bob has no issuer role: nothing to explain.
+    assert_eq!(view("bob").await["blocked"], json!([]));
+
+    // ivan trained, alice's hot work withdrawn: the holder is the reason.
+    record(
+        &w,
+        &server,
+        "ivan",
+        "permit-issuer",
+        "2026-10-01",
+        Value::Null,
+        "PI-1",
+    )
+    .await;
+    withdraw(&w, &server, "cara", &hot, "Lapsed card").await;
+    let ivan = view("ivan").await;
+    assert_eq!(ivan["allowed_transitions"], json!([]), "{ivan}");
+    assert_eq!(
+        ivan["blocked"],
+        json!([{"transition": "issue", "reason": "The holder's training is not current: Hot work"}])
+    );
+
+    // alice renewed: Issue is offered and nothing is blocked.
+    record(
+        &w,
+        &server,
+        "alice",
+        "hot-work",
+        "2026-11-01",
+        Value::Null,
+        "HW-2",
+    )
+    .await;
+    let ivan = view("ivan").await;
+    assert_eq!(ivan["allowed_transitions"], json!(["issue"]), "{ivan}");
+    assert_eq!(ivan["blocked"], json!([]));
     server.stop().await;
 }

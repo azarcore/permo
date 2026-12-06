@@ -442,10 +442,14 @@ fn sr_cmp_004_admin_needs_role_training() {
     // An admin who also holds gas-tester, with no gas-testing course.
     let ada = who(&rt, "ada", &["site-admin", "gas-tester"], at(9, 0));
     assert!(ada.roles.contains(&role("site-admin")));
-    // The admin holds every pack role with requirements, current or not.
+    // The admin holds the pack roles it stands in for that have
+    // requirements, current or not, and no other pack role.
     let plain = who(&rt, "ada", &["site-admin"], at(9, 0));
-    assert!(plain.held.contains(&role("issuer")));
-    assert!(!plain.roles.contains(&role("issuer")));
+    assert!(plain.held.contains(&role("gas-tester")));
+    assert!(plain.held.contains(&role("isolation-authority")));
+    assert!(!plain.roles.contains(&role("gas-tester")));
+    assert!(!plain.held.contains(&role("issuer")));
+    assert!(!plain.held.contains(&role("fire-watch")));
     assert!(!plain.held.contains(&role("requester")));
     let before = rt.gas.clone();
     let r = rt.record_gas_test(&ada, &sp(PLANT), clean(), "PID-7".into(), at(9, 0));
@@ -757,41 +761,97 @@ fn signed_actions_stand_after_lapse() {
 #[test]
 fn acting_admin_can_always_stop_the_work() {
     let mut rt = runtime();
-    // ada (admin, no issuer grant) holds permit-issuer through 2026-11-23.
+    // ada (admin, no gas-tester grant) holds gas-testing through 2026-11-23.
     train(
         &mut rt,
         "ada",
-        "permit-issuer",
+        "gas-testing",
         day(2025, 1, 10),
         Some(day(2026, 11, 23)),
     );
-    let office = space(&rt, OFFICE);
-    let night = TimeWindow::new(at(20, 0), Some(next_day(7, 0))).unwrap();
-    create(&mut rt, "gm", GENERAL, "alice", office, night);
-    let alice = who(&rt, "alice", &["requester"], at(19, 0));
-    let bob = who(&rt, "bob", &["area-authority"], at(19, 30));
-    go(&mut rt, &alice, "gm", Transition::Request, at(19, 0)).unwrap();
-    go(&mut rt, &bob, "gm", Transition::Approve, at(19, 30)).unwrap();
-
     let ada = |rt: &SiteRuntime, now| who(rt, "ada", &["site-admin"], now);
-    let suspend = || Transition::Suspend {
-        reason: "check".into(),
-    };
-    let a = ada(&rt, at(20, 0));
-    go(&mut rt, &a, "gm", Transition::Issue, at(20, 0)).unwrap();
-    let a = ada(&rt, at(20, 30));
-    go(&mut rt, &a, "gm", suspend(), at(20, 30)).unwrap();
-    go(&mut rt, &a, "gm", Transition::Resume, at(20, 40)).unwrap();
+    let a = ada(&rt, at(23, 0));
+    assert!(a.roles.contains(&role("gas-tester")));
+    rt.record_gas_test(&a, &sp(OFFICE), clean(), "PID-7".into(), at(23, 0))
+        .unwrap();
 
-    // After the training lapses, the admin still stops the work but cannot
-    // resume it.
+    // After the training lapses, the admin still holds the role: it records
+    // a failing test (making the space unsafe) but cannot pass one.
     let a = ada(&rt, next_day(0, 40));
-    go(&mut rt, &a, "gm", suspend(), next_day(0, 40)).unwrap();
-    let r = go(&mut rt, &a, "gm", Transition::Resume, next_day(0, 50));
+    assert!(a.held.contains(&role("gas-tester")));
+    assert!(!a.roles.contains(&role("gas-tester")));
+    rt.record_gas_test(
+        &a,
+        &sp(OFFICE),
+        flammable(),
+        "PID-7".into(),
+        next_day(0, 40),
+    )
+    .unwrap();
+    let r = rt.record_gas_test(&a, &sp(OFFICE), clean(), "PID-7".into(), next_day(0, 50));
     assert_eq!(
         refused(r),
-        training_not_current("issuer", &["permit-issuer"])
+        training_not_current("gas-tester", &["gas-testing"])
     );
+}
+
+/// Owner decision 2026-12-06: the admin stands in only for the roles it
+/// always could (gas tester, isolation authority, area authority). Its
+/// training gives it no other pack role: with `permit-issuer` and
+/// `fire-watch` current but neither role granted, it may not issue a
+/// permit nor confirm a fire watch, and holds neither role.
+#[test]
+fn sr_cmp_004_trained_admin_does_not_stand_in_for_issuer_or_fire_watch() {
+    let mut rt = runtime();
+    current(&mut rt, "ada", "permit-issuer");
+    current(&mut rt, "ada", "fire-watch");
+    current(&mut rt, "alice", "hot-work");
+    let ada = who(&rt, "ada", &["site-admin"], at(7, 30));
+    for r in ["issuer", "fire-watch", "override-authority", "requester"] {
+        assert!(!ada.roles.contains(&role(r)), "{r}");
+        assert!(!ada.held.contains(&role(r)), "{r}");
+        assert!(!ada.lapsed.contains_key(&role(r)), "{r}");
+    }
+    assert!(ada.held.contains(&role("gas-tester")));
+    assert!(ada.held.contains(&role("isolation-authority")));
+
+    let alice = who(&rt, "alice", &["requester"], at(7, 0));
+    let bob = who(&rt, "bob", &["area-authority"], at(7, 10));
+    create(&mut rt, "h1", HOT, "alice", near_plant_room(), win(8, 12));
+    go(&mut rt, &alice, "h1", Transition::Request, at(7, 0)).unwrap();
+    go(&mut rt, &bob, "h1", Transition::Approve, at(7, 10)).unwrap();
+    // A second hot work beside the first is approved with a fire watch.
+    create(&mut rt, "h2", HOT, "alice", near_plant_room(), win(8, 12));
+    go(&mut rt, &alice, "h2", Transition::Request, at(7, 20)).unwrap();
+    go(&mut rt, &bob, "h2", Transition::Approve, at(7, 21)).unwrap();
+
+    let ada = who(&rt, "ada", &["site-admin"], at(8, 0));
+    let r = go(&mut rt, &ada, "h1", Transition::Issue, at(8, 0));
+    assert_eq!(
+        refused(r),
+        PermitError::Forbidden {
+            needed: BTreeSet::from([role("issuer")])
+        }
+    );
+    let fire_watch = permo_core::ControlKindId::new("fire-watch");
+    let r = rt.confirm_control(&ada, &pid("h2"), &fire_watch, at(8, 0));
+    assert_eq!(
+        refused(r),
+        PermitError::Forbidden {
+            needed: BTreeSet::from([role("fire-watch")])
+        }
+    );
+
+    // With the grants, the same training lets the admin do both.
+    let granted = who(
+        &rt,
+        "ada",
+        &["site-admin", "issuer", "fire-watch"],
+        at(8, 5),
+    );
+    rt.confirm_control(&granted, &pid("h2"), &fire_watch, at(8, 5))
+        .unwrap();
+    go(&mut rt, &granted, "h2", Transition::Issue, at(8, 5)).unwrap();
 }
 
 /// The live pack (with `course_packs`' issuer cancel) where the two pack

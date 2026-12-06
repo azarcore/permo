@@ -4836,6 +4836,82 @@ fn admin_signs_as_the_pack_role_that_requires_courses() {
     assert!(rebuilt.same_state(&log.state));
 }
 
+/// `command` by `actor` executed on `state` at `now` (signed when it is a
+/// signable action).
+fn executed(state: &mut SiteState, actor: &str, command: Command, now: Timestamp) -> EventBody {
+    let command = signed(state, command, now);
+    let env = CommandEnvelope {
+        actor: Some(ActorId::new(actor)),
+        now,
+        command,
+    };
+    state
+        .execute(env, &MemoryResolver(BTreeMap::new()))
+        .unwrap()
+}
+
+/// Owner decision 2026-12-06 (SR-CMP-004): the admin stands in only for
+/// the gas tester, isolation authority and area authority. A log in which
+/// the admin, with `permit-issuer` current but no issuer grant, issues the
+/// confined-space permit (the issue taken from a copy of the site where it
+/// was granted the role) is refused on recorded apply: the admin does not
+/// hold the issuer role.
+#[test]
+fn sr_cmp_004_recorded_admin_issue_without_grant_rejected() {
+    let day = zero_six_day();
+    // ivan's issue of CSE at 08:00.
+    let issue = index_of(&day, |b| {
+        matches!(b, EventBody::PermitTransitioned { .. }) && b.now() == Some(at(8, 0))
+    });
+    let now = day.bodies[issue].now().unwrap();
+    // cara records the admin's issuer training just before the issue.
+    let mut site = replay(&day.bodies[..issue], &day.resolver).unwrap();
+    let training = executed(
+        &mut site,
+        "cara",
+        Command::RecordTraining {
+            actor: ActorId::new("root"),
+            course: permo_core::CourseId::new("permit-issuer"),
+            passed_on: date("2026-01-15"),
+            expires_on: None,
+            certificate_sha256: text_hash("permit-issuer certificate of root"),
+            signature: None,
+        },
+        now,
+    );
+    assert_eq!(outcome_any(&training), OutcomeDto::Ok);
+    let issue_cmd = Command::Transition {
+        permit: PermitId::new("CSE"),
+        transition: Transition::Issue,
+        signature: None,
+    };
+    // Live, the trained admin is refused the issue without the grant.
+    let refused = executed(&mut site.clone(), "root", issue_cmd.clone(), now);
+    assert_eq!(outcome_any(&refused), err("Forbidden"));
+    // With the grant (in a copy), the admin issues.
+    let mut granted = site.clone();
+    let grant = executed(
+        &mut granted,
+        "root",
+        Command::GrantRole {
+            actor: ActorId::new("root"),
+            role: RoleId::new("issuer"),
+        },
+        now,
+    );
+    assert_eq!(outcome_any(&grant), OutcomeDto::Ok);
+    let forged = executed(&mut granted, "root", issue_cmd, now);
+    assert_eq!(outcome(&forged), state("active"));
+    assert_eq!(
+        forged.effects().unwrap().signer_role.as_deref(),
+        Some("issuer")
+    );
+    let mut bodies = day.bodies[..issue].to_vec();
+    bodies.push(training);
+    bodies.push(forged);
+    assert_tamper_rejected_on_apply(&day, issue + 1, bodies, "does not hold role issuer");
+}
+
 /// A tampered log refused on recorded apply (`Inconsistent` at event `i`,
 /// the reason containing `why`). Its decisions may still replay (a
 /// recorded signer role is not an input), so replay is not checked.
@@ -4892,6 +4968,41 @@ fn sr_cmp_009_recorded_action_by_untrained_signer_rejected() {
     // A risk-reducing action stands without training: ivan's suspend
     // after his record was withdrawn is in the genuine log, which applies.
     assert!(recorded(&day.bodies, &day.resolver).is_ok());
+}
+
+/// SR-CMP-009 for training that ran out by date (not withdrawn): a log in
+/// which gus's gas-testing record (TR-2) is genuinely recorded as expiring
+/// on 2026-11-22, the day before his pass, is refused at the pass. Recorded
+/// apply finds his training not current at the pass's time; replay finds
+/// the pass now refused.
+#[test]
+fn sr_cmp_009_recorded_action_after_expiry_rejected() {
+    let day = zero_six_day();
+    let tr2 = index_of(&day, training_event("TR-2"));
+    let pass = index_of(&day, test_event("GT-1"));
+    assert!(tr2 < pass);
+    let mut state = replay(&day.bodies[..tr2], &day.resolver).unwrap();
+    let now = day.bodies[tr2].now().unwrap();
+    let command = Command::RecordTraining {
+        actor: ActorId::new("gus"),
+        course: permo_core::CourseId::new("gas-testing"),
+        passed_on: date("2025-06-01"),
+        expires_on: Some(date("2026-11-22")),
+        certificate_sha256: text_hash("gas-testing certificate of gus"),
+        signature: None,
+    };
+    let env = CommandEnvelope {
+        actor: Some(ActorId::new("cara")),
+        now,
+        command: signed(&state, command, now),
+    };
+    let expiring = state.execute(env, &day.resolver).unwrap();
+    assert_eq!(outcome_any(&expiring), OutcomeDto::Ok);
+    let mut bodies = day.bodies.clone();
+    bodies[tr2] = expiring;
+    // Everything up to the pass still applies.
+    assert!(recorded(&bodies[..pass], &day.resolver).is_ok());
+    assert_tamper_rejected(&day, pass, bodies, "without its training current");
 }
 
 #[test]

@@ -234,11 +234,11 @@ pub struct ActorContext {
     /// check these.
     pub roles: BTreeSet<RoleId>,
     /// Every granted role, training current or not (and, for the site
-    /// admin, every pack role with requirements). Actions that make the
+    /// admin, each pack role it stands in for that has requirements: gas
+    /// tester, isolation authority, area authority). Actions that make the
     /// site safer check these.
     pub held: BTreeSet<RoleId>,
-    /// For each role held (or, for the admin, each pack role with
-    /// requirements) that is not usable: the courses not current.
+    /// For each role held that is not usable: the courses not current.
     pub lapsed: BTreeMap<RoleId, BTreeSet<CourseId>>,
 }
 

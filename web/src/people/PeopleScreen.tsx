@@ -26,7 +26,15 @@ import { useNow } from "../app/useNow";
 import { copy, roleLabel } from "../copy";
 import { SECTION_TITLE } from "../permits/section";
 import { ActorName, actorLabel } from "./ActorName";
-import { courseName, dateLong, stateAt, stateWords } from "./model";
+import {
+  courseName,
+  dateLong,
+  personLapsedSinceFetch,
+  roleUsableNow,
+  stateAt,
+  stateWords,
+  useRecheckAtLapse,
+} from "./model";
 import { TrainingForm } from "./TrainingForm";
 import { WithdrawTraining, type WithdrawTarget } from "./WithdrawTraining";
 
@@ -42,6 +50,7 @@ export function PeopleScreen() {
   const now = useNow();
 
   const view = people.data;
+  useRecheckAtLapse(site, view);
   const personName = useMemo(() => {
     const byActor = new Map((view?.people ?? []).map((x) => [x.actor, x.name]));
     return (actor: string) => {
@@ -132,6 +141,9 @@ function PersonCard({
   const p = copy.people;
   const headingId = `person-${person.actor}`;
   const unusable = person.roles.filter((r) => !r.usable);
+  // A record ran out since the server answered: no role of theirs is shown
+  // usable until it answers again (the recheck is scheduled for that moment).
+  const lapsed = personLapsedSinceFetch(person, now);
   // Newest first (the server lists them in record order).
   const records = [...person.training].reverse();
   return (
@@ -146,15 +158,19 @@ function PersonCard({
           <p className="text-sm text-muted-foreground">{p.noRoles}</p>
         ) : (
           <ul className="flex flex-wrap gap-2">
-            {person.roles.map((r) => (
-              <li key={r.role}>
-                <Badge variant={r.usable ? "secondary" : "outline"} className={cn(!r.usable && "font-bold")}>
-                  {r.usable ? roleLabel(r.role) : p.roleNotUsable(r.role)}
-                </Badge>
-              </li>
-            ))}
+            {person.roles.map((r) => {
+              const usable = roleUsableNow(person, r, now);
+              return (
+                <li key={r.role}>
+                  <Badge variant={usable ? "secondary" : "outline"} className={cn(!usable && "font-bold")}>
+                    {usable ? roleLabel(r.role) : r.usable ? p.roleRechecking(r.role) : p.roleNotUsable(r.role)}
+                  </Badge>
+                </li>
+              );
+            })}
           </ul>
         )}
+        {lapsed && <p className="border-l-4 border-foreground pl-2 text-sm font-semibold">{p.rechecking}</p>}
         {unusable.map((r) => (
           // A role that can't be used: ink bar and weight, never a verdict colour.
           <p key={r.role} className="border-l-4 border-foreground pl-2 text-sm font-semibold">

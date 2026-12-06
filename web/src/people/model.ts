@@ -6,7 +6,7 @@
 // trained, and what is allowed, is the server's.
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import type { EventBody, TrainingRefusal } from "../api/events";
 import { keys } from "../api/keys";
@@ -154,6 +154,68 @@ export function coursesOf(person: PersonView, courses: readonly CourseView[]): s
   const order = courses.map((c) => c.id);
   const rank = (id: string) => (order.includes(id) ? order.indexOf(id) : order.length);
   return [...ids].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+}
+
+/**
+ * Whether a record counted when the server answered but has run out since
+ * by the client clock: the server's `usable` and `missing` for the
+ * person's roles predate it, so no role of theirs may be shown as usable
+ * until the server answers again.
+ */
+export function lapsedSinceFetch(record: TrainingView, now: number): boolean {
+  return isCurrent(record.state) && !isCurrent(stateAt(record, now));
+}
+
+/** Whether any record of `person` has run out since the server answered. */
+export function personLapsedSinceFetch(person: PersonView, now: number): boolean {
+  return person.training.some((r) => lapsedSinceFetch(r, now));
+}
+
+/**
+ * Whether a role may be shown as usable at `now`: the server said so and
+ * none of the person's records has run out since (the site admin role is
+ * always usable).
+ */
+export function roleUsableNow(person: PersonView, role: PersonView["roles"][number], now: number): boolean {
+  if (role.role === "site-admin") return role.usable;
+  return role.usable && !personLapsedSinceFetch(person, now);
+}
+
+/**
+ * The next moment (ms) after `now` at which a loaded record that counts
+ * runs out (00:00 UTC the day after its last day); null when none will.
+ */
+export function nextLapse(view: PeopleView | undefined, now: number): number | null {
+  let next: number | null = null;
+  for (const person of view?.people ?? []) {
+    for (const r of person.training) {
+      if (r.withdrawn != null || r.state === "withdrawn") continue;
+      const end = dayStart(r.expires_on) + DAY_MS;
+      if (!Number.isNaN(end) && end > now && (next === null || end < next)) next = end;
+    }
+  }
+  return next;
+}
+
+/** The longest delay `setTimeout` honours. */
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
+
+/**
+ * Re-reads the people view the moment a loaded record runs out, so the
+ * server's answer on which roles are usable arrives when it changes (no
+ * event says so, and a tick that changes nothing is not published).
+ */
+export function useRecheckAtLapse(site: string, view: PeopleView | undefined): void {
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    const at = nextLapse(view, Date.now());
+    if (at === null) return;
+    const delay = Math.min(Math.max(0, at - Date.now()), MAX_TIMEOUT_MS);
+    const timer = setTimeout(() => {
+      void queryClient.invalidateQueries({ queryKey: keys.people(site) });
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [site, view, queryClient]);
 }
 
 /** The roles of `person` a course is missing for. */

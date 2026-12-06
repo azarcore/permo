@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
 
 import type { PersonView, TrainingView } from "../api/queries";
-import { courseMid, courseStanding, dateLong, defaultExpiry, refusalLines, stateAt } from "./model";
+import {
+  courseMid,
+  courseStanding,
+  dateLong,
+  defaultExpiry,
+  nextLapse,
+  refusalLines,
+  roleUsableNow,
+  stateAt,
+} from "./model";
 
 function record(extra: Partial<TrainingView> = {}): TrainingView {
   return {
@@ -94,6 +103,41 @@ describe("people model", () => {
     expect(refusalLines({ error: "HolderTrainingNotCurrent", courses: ["fire-watch"] }, view, "u-gary", now)).toEqual([
       "The permit holder has no current fire watch training",
     ]);
+  });
+
+  it("roles_not_usable_once_a_record_lapses_after_the_fetch", () => {
+    const gasTester = { role: "gas-tester", usable: true, missing: [] };
+    const admin = { role: "site-admin", usable: true, missing: [] };
+    const person: PersonView = { actor: "u-gary", name: "Gary", roles: [gasTester, admin], training: [record()] };
+    expect(roleUsableNow(person, gasTester, at("2026-12-06T23:59:59Z"))).toBe(true);
+    expect(roleUsableNow(person, gasTester, at("2026-12-07T00:00:00Z"))).toBe(false);
+    // The site admin role is always usable.
+    expect(roleUsableNow(person, admin, at("2026-12-07T00:00:00Z"))).toBe(true);
+    // A role the server already called unusable stays so.
+    expect(roleUsableNow(person, { ...gasTester, usable: false }, at("2026-01-01T00:00:00Z"))).toBe(false);
+  });
+
+  it("next_lapse_is_the_earliest_end_of_a_counting_record", () => {
+    const view = {
+      courses: [],
+      people: [
+        {
+          actor: "u-gary",
+          name: "Gary",
+          roles: [],
+          training: [
+            record({ id: "TR-1", expires_on: "2027-01-01" }),
+            record({ id: "TR-2", expires_on: "2026-12-06" }),
+            record({ id: "TR-3", expires_on: "2026-12-01", state: "withdrawn", withdrawn: { by: "u-cara", at: "2026-11-01T00:00:00Z" } }),
+            record({ id: "TR-4", expires_on: "2025-01-01", state: "expired" }),
+          ],
+        },
+      ],
+    };
+    expect(nextLapse(view, at("2026-11-01T00:00:00Z"))).toBe(at("2026-12-07T00:00:00Z"));
+    expect(nextLapse(view, at("2026-12-07T00:00:00Z"))).toBe(at("2027-01-02T00:00:00Z"));
+    expect(nextLapse(view, at("2027-02-01T00:00:00Z"))).toBeNull();
+    expect(nextLapse(undefined, 0)).toBeNull();
   });
 
   it("dates_and_names_in_words", () => {

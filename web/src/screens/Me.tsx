@@ -20,7 +20,15 @@ import { SOFT_CARD } from "../app/soft";
 import { useNow } from "../app/useNow";
 import { actorLabel } from "../people/ActorName";
 import { copy, roleLabel } from "../copy";
-import { courseName, courseStanding, coursesOf, rolesMissing, stateWords } from "../people/model";
+import {
+  courseName,
+  courseStanding,
+  coursesOf,
+  lapsedSinceFetch,
+  rolesMissing,
+  stateWords,
+  useRecheckAtLapse,
+} from "../people/model";
 
 export function Me() {
   const { site = "" } = useParams();
@@ -32,6 +40,7 @@ export function Me() {
   const shownName = actor === null || members.isPending ? "" : actorLabel(members.data, actor);
   const roles = siteQuery.data?.roles_of_caller ?? [];
   const people = usePeople(site, { enabled: hasSiteRole(roles) });
+  useRecheckAtLapse(site, people.data);
 
   // At least 48 px tall: every phone control is a 44 px target or more.
   const action = "h-12 w-full font-bold";
@@ -168,6 +177,10 @@ function MyTraining({ view, me }: { view: PeopleView; me: string | null }) {
             </p>
             {standing.state !== "missing" && missingFor.length > 0 && (
               <p className="text-xs font-semibold">{missingFor.map((r) => copy.people.missingFor(r)).join(" · ")}</p>
+            )}
+            {/* Ran out since the server answered: its roles are not yet in "missing for". */}
+            {standing.state !== "missing" && lapsedSinceFetch(standing.record, now) && (
+              <p className="text-xs font-semibold">{copy.people.rechecking}</p>
             )}
           </li>
         );

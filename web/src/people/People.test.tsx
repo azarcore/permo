@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TOKEN_KEY } from "../api/auth";
 import { json, mockFetch, on, renderApp, type Route, type SeenRequest } from "../test/harness";
@@ -139,6 +139,10 @@ async function signDialog(user: ReturnType<typeof userEvent.setup>) {
   return dialog;
 }
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 beforeEach(() => {
   sessionStorage.setItem(TOKEN_KEY, "tok");
   roles = ["competency-assessor"];
@@ -196,6 +200,57 @@ describe("people and training", () => {
     const card = await screen.findByRole("region", { name: "Gary" });
     expect(within(card).getByText(/^Expired on/)).toBeInTheDocument();
     expect(within(card).queryByText(/^Current until/)).toBeNull();
+  });
+
+  it("role_not_shown_usable_after_its_course_lapses_on_the_client_clock", async () => {
+    // The server said gas tester was usable when it answered; the gas
+    // testing record has run out since. The badge must not read usable.
+    peopleView = {
+      courses,
+      people: [
+        alice(),
+        {
+          actor: "u-gary",
+          name: "Gary",
+          roles: [{ role: "gas-tester", usable: true, missing: [] }],
+          training: [record("TR-1", "gas-testing", { expires_on: dayFromToday(-1), state: "current" })],
+        },
+      ],
+    };
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/people");
+    const card = await screen.findByRole("region", { name: "Gary" });
+    expect(within(card).getByText(/^Expired on/)).toBeInTheDocument();
+    expect(within(card).queryByText("gas tester")).toBeNull();
+    expect(within(card).getByText("gas tester (being rechecked)")).toBeInTheDocument();
+    expect(within(card).getByText(/^A course ran out since this was read/)).toBeInTheDocument();
+  });
+
+  it("people_reread_when_a_record_runs_out", async () => {
+    // Two seconds before a record's last day ends (UTC): the view is re-read
+    // at that moment, not only on the minute refetch.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(Date.UTC(2026, 11, 6, 23, 59, 58));
+    const gasTester = (usable: boolean, state: string) => ({
+      actor: "u-gary",
+      name: "Gary",
+      roles: [{ role: "gas-tester", usable, missing: usable ? [] : ["gas-testing"] }],
+      training: [record("TR-1", "gas-testing", { expires_on: "2026-12-06", state })],
+    });
+    peopleView = { courses, people: [alice(), gasTester(true, "expiring")] };
+    const { seen } = mockFetch(...siteRoutes());
+    renderApp("/sites/s1/people");
+    const card = await screen.findByRole("region", { name: "Gary" });
+    expect(within(card).getByText("gas tester")).toBeInTheDocument();
+    const reads = () => seen.filter((r) => r.url === "/api/sites/s1/people").length;
+    const before = reads();
+    peopleView = { courses, people: [alice(), gasTester(false, "expired")] };
+    await act(async () => {
+      vi.advanceTimersByTime(3_000);
+    });
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    expect(await within(card).findByText("gas tester (can't be used)")).toBeInTheDocument();
+    expect(within(card).getByText("Missing for gas tester: Gas testing")).toBeInTheDocument();
   });
 
   it("training_actions_hidden_from_other_roles", async () => {
@@ -397,6 +452,24 @@ describe("people and training", () => {
       expect(link).toHaveAttribute("href", "/sites/s1/people");
     }
     expect(screen.getAllByRole("link", { name: "People" }).length).toBeGreaterThan(1);
+  });
+
+  it("me_rechecks_roles_after_a_lapse_on_the_client_clock", async () => {
+    roles = ["fire-watch"];
+    peopleView = {
+      courses,
+      people: [
+        alice(
+          [record("TR-1", "fire-watch", { expires_on: dayFromToday(-1), state: "current" })],
+          [{ role: "fire-watch", usable: true, missing: [] }],
+        ),
+      ],
+    };
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/me");
+    const training = await screen.findByRole("region", { name: "Your training" });
+    expect(await within(training).findByText(/^Expired on/)).toBeInTheDocument();
+    expect(within(training).getByText(/^A course ran out since this was read/)).toBeInTheDocument();
   });
 
   it("me_shows_a_course_missing_for_a_role", async () => {

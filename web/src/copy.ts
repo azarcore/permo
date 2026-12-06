@@ -914,6 +914,9 @@ export const copy = {
     /** A role whose courses are not all current: "Missing for gas tester". */
     missingFor: (role: string) => `Missing for ${roleLabel(role)}`,
     roleNotUsable: (role: string) => `${roleLabel(role)} (can't be used)`,
+    roleRechecking: (role: string) => `${roleLabel(role)} (being rechecked)`,
+    /** A course ran out since the server answered: which roles it stops is being re-read. */
+    rechecking: "A course ran out since this was read. Which roles it stops is being rechecked.",
     currentUntil: (date: string) => `Current until ${date}`,
     expiresIn: (days: number) => (days === 0 ? "Expires today" : days === 1 ? "Expires in 1 day" : `Expires in ${days} days`),
     expiredOn: (date: string) => `Expired on ${date}`,

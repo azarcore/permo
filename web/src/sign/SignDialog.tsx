@@ -15,7 +15,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
 import { ApiError, api, userMessage, type SigningTicketResponse } from "../api/client";
-import type { EventBody } from "../api/events";
+import type { EventBody, TrainingRefusal } from "../api/events";
 import { keys } from "../api/keys";
 import { useStatements, type StatementView } from "../api/queries";
 import { Notice } from "../app/Notice";
@@ -29,7 +29,8 @@ type Step =
   | { name: "statement" }
   | { name: "password"; notice: string | null }
   | { name: "sending" }
-  | { name: "outcome"; event: EventBody }
+  /** `refusal`: a training refusal's details, which the event does not carry. */
+  | { name: "outcome"; event: EventBody; refusal: TrainingRefusal | null }
   /** The send failed in transport (no recorded outcome to show). */
   | { name: "failed"; message: string };
 
@@ -83,6 +84,7 @@ export function SignDialog({
   const [busy, setBusy] = useState(false);
   const [step, setStep] = useState<Step>({ name: "statement" });
   const lastEvent = useRef<EventBody | null>(null);
+  const lastRefusal = useRef<TrainingRefusal | null>(null);
   const open = useRef(true);
   // Focus goes back where it was when the dialog opened (there is no
   // Radix trigger to return to).
@@ -106,7 +108,11 @@ export function SignDialog({
   function close() {
     open.current = false;
     const event = lastEvent.current;
-    onDone(event === null ? { kind: "cancelled" } : { kind: isRefusal(event) ? "refused" : "ok", event });
+    onDone(
+      event === null
+        ? { kind: "cancelled" }
+        : { kind: isRefusal(event) ? "refused" : "ok", event, refusal: lastRefusal.current },
+    );
   }
 
   function readAgain() {
@@ -141,7 +147,8 @@ export function SignDialog({
     try {
       const recorded = await send({ signing_ticket: ticket, statement_hash: statement.hash });
       lastEvent.current = recorded.event;
-      setStep({ name: "outcome", event: recorded.event });
+      lastRefusal.current = recorded.refusal ?? null;
+      setStep({ name: "outcome", event: recorded.event, refusal: recorded.refusal ?? null });
     } catch (err) {
       if (err instanceof ApiError && err.code === "reauthentication_required") {
         setStep({ name: "password", notice: copy.sign.reauthenticate });
@@ -241,7 +248,7 @@ export function SignDialog({
 
         {step.name === "outcome" && (
           <>
-            <Outcome event={step.event} context={context} autoFocus />
+            <Outcome event={step.event} context={context} refusal={step.refusal} autoFocus />
             <div className={DIALOG_ACTIONS}>
               {errorName(step.event) === "StatementMismatch" && (
                 <Button type="button" onClick={readAgain}>

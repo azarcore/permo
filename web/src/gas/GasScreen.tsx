@@ -1,5 +1,6 @@
-// Gas tests: the air of every leaf space (never tested, clear until a time,
-// test expired, or unsafe with the gases that made it so), the gas tests and
+// Gas tests: the air of every room (never tested, clear until a time,
+// test expired, or unsafe with the gases that made it so) and of each
+// floor (a level or the site) the server lists, as its floor marking, the gas tests and
 // the reports of gas, newest first, and the gases with their safe limits.
 // Everyone with a role at the site sees it and may report gas; recording a
 // test is shown to gas testers (and site admins). Who may do what is the
@@ -22,7 +23,7 @@ import { ActorName } from "../people/ActorName";
 import { whenShort } from "../permits/format";
 import { SECTION_TITLE } from "../permits/section";
 import { GasTestForm } from "./GasTestForm";
-import { gasName, gasNames, safeRange } from "./model";
+import { floorIds, gasName, gasNames, safeRange } from "./model";
 import { ReportGas } from "./ReportGas";
 import { AtmosphereStatus } from "./SpaceAtmosphere";
 
@@ -42,6 +43,7 @@ export function GasScreen() {
     return (id: string) => byId.get(id) ?? id;
   }, [spaces]);
   const view = gas.data;
+  const floors = useMemo(() => floorIds(spaces), [spaces]);
 
   return (
     <section className="grid gap-6" aria-labelledby="gas-title">
@@ -65,8 +67,18 @@ export function GasScreen() {
                   <ul className="divide-y divide-hairline">
                     {view.spaces.map((a) => (
                       <li key={a.space} className="grid gap-1 px-5 py-3.5 text-sm">
-                        <p className="font-bold">{spaceName(a.space)}</p>
+                        <p className="font-bold">
+                          {spaceName(a.space)}
+                          {floors.has(a.space) && (
+                            <span className="ml-2 rounded-lg bg-tile px-2 py-0.5 text-xs font-bold">
+                              {copy.gas.floorMarking}
+                            </span>
+                          )}
+                        </p>
                         <AtmosphereStatus atmosphere={a} view={view} detail />
+                        {floors.has(a.space) && (
+                          <p className="text-xs text-muted-foreground">{copy.gas.floorTestNote}</p>
+                        )}
                         {a.latest_test != null && (
                           <p className="text-xs text-muted-foreground">{copy.gas.latestTest(a.latest_test)}</p>
                         )}

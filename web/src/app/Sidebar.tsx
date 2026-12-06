@@ -3,7 +3,8 @@
 // its levels and spaces. On a phone the same content sits in a sheet (see
 // Shell). Manager items (Overrides, Areas) are shown to safety managers
 // only, and Isolations and Gas tests to anyone with a role at the site, a
-// convenience: the server re-checks every request.
+// convenience: the server re-checks every request. People (everyone's
+// roles and training) is shown to anyone with a role at the site too.
 
 import {
   FenceIcon,
@@ -13,6 +14,7 @@ import {
   MapIcon,
   MapPinIcon,
   SirenIcon,
+  UsersIcon,
   WindIcon,
   type LucideIcon,
 } from "lucide-react";
@@ -78,7 +80,7 @@ export function SidebarContent({
   openPermits: number | null;
   /** The caller is a safety manager here (Overrides and Areas shown). */
   manager: boolean;
-  /** The caller holds a role at the site (Isolations and Gas tests shown). */
+  /** The caller holds a role at the site (Isolations, Gas tests and People shown). */
   member?: boolean;
   manySites: boolean;
   /** Called after a link is followed (the phone sheet closes). */
@@ -119,6 +121,11 @@ export function SidebarContent({
           {member && (
             <Item to={paths.gas(site)} icon={WindIcon} onNavigate={onNavigate}>
               {copy.shell.gas}
+            </Item>
+          )}
+          {member && (
+            <Item to={paths.people(site)} icon={UsersIcon} onNavigate={onNavigate}>
+              {copy.shell.people}
             </Item>
           )}
           {manager && (

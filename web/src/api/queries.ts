@@ -32,12 +32,24 @@ export type CertificateView = Schemas["CertificateView"];
 export type PermitSystemView = Schemas["PermitSystemView"];
 export type SystemNeed = Schemas["SystemNeed"];
 export type SystemDefinition = Schemas["SystemDefinition"];
-export type GasView = Schemas["GasView"];
+/**
+ * `mark_floor`: whether the active gas pack marks floors (levels and the
+ * site may be tested, competency design §5.4). The server does not send it
+ * yet; absent reads as false, so floors are offered only once it does (or
+ * when a floor already carries a marking in `spaces`).
+ */
+export type GasView = Schemas["GasView"] & { mark_floor?: boolean };
 export type GasDefView = Schemas["GasDefView"];
 export type GasTestView = Schemas["GasTestView"];
 export type GasReportView = Schemas["GasReportView"];
 export type SpaceAtmosphereView = Schemas["SpaceAtmosphereView"];
 export type ControlEvidenceView = Schemas["ControlEvidenceView"];
+export type PeopleView = Schemas["PeopleView"];
+export type PersonView = Schemas["PersonView"];
+export type CourseView = Schemas["CourseView"];
+export type TrainingView = Schemas["TrainingView"];
+export type TrainingState = Schemas["TrainingStateView"];
+export type RefusalView = Schemas["RefusalView"];
 
 /** The time selector's "now": resolved to the clock when the map is fetched. */
 export const NOW = "now";
@@ -143,6 +155,20 @@ export function useGas(s: string) {
   return useQuery({
     queryKey: keys.gas(s),
     queryFn: ({ signal }) => get<GasView>(`${site(s)}/gas`, { signal }),
+  });
+}
+
+/**
+ * The courses, and everyone's roles (usable or not) and training records.
+ * Re-read every minute as well as on training events: a role stops being
+ * usable when a course runs out, which no event says.
+ */
+export function usePeople(s: string, { enabled = true }: { enabled?: boolean } = {}) {
+  return useQuery({
+    queryKey: keys.people(s),
+    queryFn: ({ signal }) => get<PeopleView>(`${site(s)}/people`, { signal }),
+    enabled,
+    refetchInterval: 60_000,
   });
 }
 

@@ -196,6 +196,27 @@ export interface EventBodies {
   };
   /** `report` is the id assigned (`GR-<n>`), null when the command failed. */
   gas_reported: GasEvent & { space: string; gases: string[]; note: string; report: string | null };
+  /** `record` is the id assigned (`TR-<n>`), null when the command failed. */
+  training_recorded: {
+    by: string;
+    actor: string;
+    course: string;
+    passed_on: string;
+    expires_on: string | null;
+    certificate_sha256: string;
+    record: string | null;
+    now: Timestamp;
+    outcome: Outcome;
+    signature: Signature | null;
+  };
+  training_withdrawn: {
+    by: string;
+    record: string;
+    reason_sha256: string;
+    now: Timestamp;
+    outcome: Outcome;
+    signature: Signature | null;
+  };
 }
 
 /** The fields every gas event carries. */
@@ -233,10 +254,22 @@ export interface IsolationEvent {
 
 export type EventKind = keyof EventBodies;
 
-/** A command's 201 answer: the recorded event and its seq. */
+/**
+ * The details of a training refusal (`TrainingNotCurrent`: the signer's
+ * role; `HolderTrainingNotCurrent`: the permit holder): the courses not
+ * current, by id. The event's outcome names only the error.
+ */
+export interface TrainingRefusal {
+  error: string;
+  role?: string | null;
+  courses: string[];
+}
+
+/** A command's 201 answer: the recorded event and its seq, and a training refusal's details. */
 export interface Recorded {
   seq: number;
   event: EventBody;
+  refusal?: TrainingRefusal | null;
 }
 
 /** An event body as serialized: the kind tag plus that kind's fields. */
@@ -267,6 +300,8 @@ export const EVENT_KINDS: readonly EventKind[] = [
   "isolation_lost",
   "gas_test_recorded",
   "gas_reported",
+  "training_recorded",
+  "training_withdrawn",
 ];
 
 /**

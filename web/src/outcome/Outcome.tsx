@@ -3,11 +3,16 @@
 // blocked it). Nothing here is decided by the UI.
 
 import { useEffect, useId, useRef } from "react";
+import { useParams } from "react-router";
 
 import { cn } from "@/lib/utils";
 
-import type { EventBody, Outcome as OutcomeValue } from "../api/events";
+import { useAuth } from "../api/auth";
+import type { EventBody, Outcome as OutcomeValue, TrainingRefusal } from "../api/events";
+import { usePeople } from "../api/queries";
+import { useNow } from "../app/useNow";
 import { copy } from "../copy";
+import { refusalLines } from "../people/model";
 import { Verdict } from "../verdict/Verdict";
 import { explain, type ExplainContext } from "./explain";
 
@@ -20,14 +25,19 @@ export function isRefusal(event: EventBody): boolean {
   return outcomeOf(event).result !== "ok" && outcomeOf(event).result !== "state";
 }
 
+const TRAINING_ERRORS = new Set(["TrainingNotCurrent", "HolderTrainingNotCurrent"]);
+
 export function Outcome({
   event,
   context,
+  refusal,
   autoFocus = false,
 }: {
   event: EventBody;
   /** Facts the event does not carry (needed roles, the permit's state). */
   context?: ExplainContext;
+  /** A training refusal's details (the 201 body's `refusal`): the courses not current. */
+  refusal?: TrainingRefusal | null;
   /** Move focus to the title when shown (e.g. a dialog's last step). */
   autoFocus?: boolean;
 }) {
@@ -82,6 +92,9 @@ export function Outcome({
           <Verdict value={decision.verdict} current />
         </div>
       )}
+      {refusal != null && outcome.result === "error" && TRAINING_ERRORS.has(outcome.error) && (
+        <TrainingLines refusal={refusal} />
+      )}
       {details.length > 0 && (
         <ul className="grid list-disc gap-1 pl-5 text-sm">
           {details.map((d, i) => (
@@ -91,5 +104,25 @@ export function Outcome({
       )}
       {refused && <p className="text-xs text-muted-foreground">{copy.outcome.recorded}</p>}
     </section>
+  );
+}
+
+/**
+ * Each course of a training refusal in plain words ("Your gas testing
+ * training expired on 3 March 2026"), read from the people view; the
+ * course names alone while it loads or when it could not be read.
+ */
+function TrainingLines({ refusal }: { refusal: TrainingRefusal }) {
+  const { site = "" } = useParams();
+  const { actor } = useAuth();
+  const people = usePeople(site, { enabled: site !== "" });
+  const now = useNow();
+  const lines = refusalLines(refusal, people.data, actor, now);
+  return (
+    <ul className="grid gap-1 pl-1 text-sm font-semibold">
+      {lines.map((line) => (
+        <li key={line}>{line}</li>
+      ))}
+    </ul>
   );
 }

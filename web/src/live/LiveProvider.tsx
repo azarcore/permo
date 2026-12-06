@@ -170,11 +170,14 @@ const ISOLATION_KINDS = new Set([
 
 const GAS_KINDS = new Set(["gas_test_recorded", "gas_reported"]);
 
+const TRAINING_KINDS = new Set(["training_recorded", "training_withdrawn"]);
+
 /** The query keys an event of `kind` can change; "all" = every site query. */
 function affectedBy(site: string, kind: string): (readonly unknown[])[] | "all" {
   if (kind === "check_recorded" || kind === "site_created") return [];
   if (kind === "ticked") {
-    // The clock also ends passing gas tests (a clear space becomes expired).
+    // The clock also ends passing gas tests (a clear space becomes expired)
+    // and training (a record becomes expired, a role unusable).
     return [
       keys.permits(site),
       keys.verdictMap(site),
@@ -182,6 +185,7 @@ function affectedBy(site: string, kind: string): (readonly unknown[])[] | "all" 
       keys.siteEvents(site),
       keys.isolations(site),
       keys.gas(site),
+      keys.people(site),
     ];
   }
   if (kind.startsWith("permit_") || kind === "control_confirmed") {
@@ -193,6 +197,12 @@ function affectedBy(site: string, kind: string): (readonly unknown[])[] | "all" 
   // (overridden ones too, which changes the overrides report).
   if (GAS_KINDS.has(kind)) {
     return [keys.gas(site), keys.permits(site), keys.verdictMap(site), keys.overrides(site), keys.siteEvents(site)];
+  }
+  // Training events change people's records and which roles they may use,
+  // and the permits' explanations of a holder's training. They never
+  // suspend running work (a lapse is checked at the gates).
+  if (TRAINING_KINDS.has(kind)) {
+    return [keys.people(site), keys.permits(site), keys.siteEvents(site)];
   }
   // Isolation events change systems and certificates, re-check live-need
   // permits and (a lost isolation) suspend joined ones, overridden included.

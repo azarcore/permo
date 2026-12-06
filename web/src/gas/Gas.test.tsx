@@ -329,6 +329,128 @@ describe("gas tests", () => {
     expect(seen.filter((r) => r.url === "/api/auth/signing-ticket")).toHaveLength(0);
   });
 
+  it("gas_test_form_offers_floors_when_pack_marks_floors", async () => {
+    roles = ["gas-tester"];
+    // No floor marking: rooms only.
+    const { seen } = mockFetch(
+      on("POST", "/api/sites/s1/gas-tests", () =>
+        json(201, recorded({ kind: "gas_test_recorded", by: "u-gary", space: "L2", test: "GT-3" })),
+      ),
+      ...siteRoutes(),
+    );
+    const user = userEvent.setup();
+    const before = renderApp("/sites/s1/gas");
+    let form = await screen.findByRole("form", { name: "Record gas test" });
+    let space = within(form).getByLabelText("Space");
+    expect(within(space).getByRole("option", { name: "Level 2 office" })).toBeInTheDocument();
+    expect(within(space).queryByRole("option", { name: "Level 2" })).toBeNull();
+    before.unmount();
+
+    // The pack marks floors: the level is offered with the floors, and its test is described.
+    gasAnswer = () => json(200, { ...gasView, mark_floor: true });
+    renderApp("/sites/s1/gas");
+    form = await screen.findByRole("form", { name: "Record gas test" });
+    space = within(form).getByLabelText("Space");
+    const floors = within(space).getByRole("group", { name: "Floors (levels and the site)" });
+    expect(within(floors).getByRole("option", { name: "Level 2" })).toBeInTheDocument();
+    const rooms = within(space).getByRole("group", { name: "Rooms" });
+    expect(within(rooms).getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Level 2 office",
+      "Level 2 plant room",
+      "Level 2 store",
+    ]);
+    expect(within(form).queryByText(/clears the floor marking only/)).toBeNull();
+    await user.selectOptions(space, "L2");
+    expect(within(form).getByText(/clears the floor marking only/)).toBeInTheDocument();
+    await user.type(within(form).getByLabelText("Instrument"), "Detector 7");
+    await user.type(within(form).getByLabelText(/^Flammable gas/), "0");
+    await user.click(within(form).getByRole("button", { name: "Continue to sign" }));
+    await signDialog(user);
+    await waitFor(() => expect(posts(seen, "/api/sites/s1/gas-tests")).toHaveLength(1));
+    expect(posts(seen, "/api/sites/s1/gas-tests")[0]?.body).toMatchObject({ space: "L2", readings: { lel: "0" } });
+  });
+
+  it("gas_screen_shows_a_floor_marking", async () => {
+    // A floor-wide report marked the level itself: listed as its floor marking,
+    // and testable even without the pack's flag (so it can always be cleared).
+    gasAnswer = () =>
+      json(200, {
+        ...gasView,
+        spaces: [
+          {
+            space: "L2",
+            state: "unsafe",
+            until: null,
+            since: "2026-11-23T09:30:00Z",
+            sources: ["GR-1"],
+            tags: ["toxic-atmosphere"],
+            latest_test: null,
+          },
+          ...gasView.spaces,
+        ],
+        reports: [
+          {
+            id: "GR-1",
+            space: "L2",
+            gases: ["h2s"],
+            note: "Smell of rotten eggs",
+            reported_by: "u-alice",
+            reported_at: "2026-11-23T09:30:00Z",
+            leaves: ["L2-office", "L2-plant", "L2-store"],
+            raised: ["toxic-atmosphere"],
+          },
+        ],
+      });
+    roles = ["gas-tester"];
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/gas");
+    const list = await screen.findByRole("region", { name: "Spaces" });
+    const level = within(list).getByText("Floor marking").closest("li") as HTMLElement;
+    expect(within(level).getByText("Level 2", { exact: false })).toBeInTheDocument();
+    expect(within(level).getByText("Unsafe air: Hydrogen sulphide")).toBeInTheDocument();
+    expect(within(level).getByText(/clears the floor marking only/)).toBeInTheDocument();
+    const form = screen.getByRole("form", { name: "Record gas test" });
+    const floors = within(within(form).getByLabelText("Space")).getByRole("group", { name: "Floors (levels and the site)" });
+    expect(within(floors).getByRole("option", { name: "Level 2" })).toBeInTheDocument();
+  });
+
+  it("check_here_shows_the_floor_marking_above_a_room", async () => {
+    gasAnswer = () =>
+      json(200, {
+        ...gasView,
+        spaces: [
+          {
+            space: "L2",
+            state: "unsafe",
+            until: null,
+            since: "2026-11-23T09:30:00Z",
+            sources: ["GR-1"],
+            tags: ["toxic-atmosphere"],
+            latest_test: null,
+          },
+          ...gasView.spaces,
+        ],
+        reports: [
+          {
+            id: "GR-1",
+            space: "L2",
+            gases: ["h2s"],
+            note: "",
+            reported_by: "u-alice",
+            reported_at: "2026-11-23T09:30:00Z",
+            leaves: ["L2-office", "L2-plant", "L2-store"],
+            raised: ["toxic-atmosphere"],
+          },
+        ],
+      });
+    mockFetch(...siteRoutes());
+    renderApp("/sites/s1/check?space=L2-office");
+    const here = await screen.findByRole("region", { name: "Air here" });
+    expect(await within(here).findByText("Level 2 · Floor marking")).toBeInTheDocument();
+    expect(within(here).getByText("Unsafe air: Hydrogen sulphide")).toBeInTheDocument();
+    expect(within(here).getByText(`Clear until ${whenShort(UNTIL)}`)).toBeInTheDocument();
+  });
+
   it("record_gas_test_shown_to_gas_testers_only_report_to_everyone", async () => {
     mockFetch(...siteRoutes());
     renderApp("/sites/s1/gas");

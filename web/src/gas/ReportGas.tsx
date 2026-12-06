@@ -43,7 +43,7 @@ export function ReportGas({
   className?: string;
 }) {
   const id = useId();
-  const { sign, dialog, last } = useGasSign(site);
+  const { sign, dialog, last, refusal } = useGasSign(site);
   const [open, setOpen] = useState(!twoStep);
   const [where, setWhere] = useState("");
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
@@ -181,7 +181,7 @@ export function ReportGas({
       {last !== null && (
         <div aria-live="polite">
           <h3 className="sr-only">{copy.gas.lastOutcome}</h3>
-          <Outcome event={last} />
+          <Outcome event={last} refusal={refusal} />
         </div>
       )}
       {dialog}

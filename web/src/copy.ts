@@ -42,6 +42,8 @@ const ACTION_LABELS: Record<string, string> = {
   report_isolation_lost: "report lost isolation",
   record_gas_test: "record gas test",
   report_gas: "report gas",
+  record_training: "record training",
+  withdraw_training: "withdraw training",
 };
 
 /** "approve" → "approve permit"; an action this client does not know, spaced out. */
@@ -214,6 +216,7 @@ export const copy = {
     overrides: "Overrides",
     isolations: "Isolations",
     gas: "Gas tests",
+    people: "People",
     me: "Me",
     tabs: "Main sections",
     account: "Account",
@@ -440,6 +443,14 @@ export const copy = {
       AtmosphereUnsafe: "Not allowed: the air in a space of the work is unsafe.",
       GasPacksConflict: "These rule packs can't be activated together: more than one defines gases.",
       GasStatementsRequired: "These rule packs can't be activated: they define gases but no gas test statements.",
+      TrainingNotCurrent: "Not allowed: your training for this role is not current.",
+      HolderTrainingNotCurrent: "Not allowed: the permit holder's training is not current.",
+      SelfRecording: "Nobody can record or withdraw their own training.",
+      UnknownCourse: "The site's rule packs do not define this course.",
+      BadTrainingDates:
+        "The training dates are not valid: the pass day can't be in the future, and the expiry must come after it and not later than the course allows.",
+      UnknownTrainingRecord: "This training record does not exist on this site.",
+      AlreadyWithdrawn: "This training was already withdrawn.",
     } as Record<string, string>,
     hints: {
       InvalidOverride:
@@ -453,7 +464,20 @@ export const copy = {
       PermitsJoined: "Every permit must leave it first.",
       GasEvidenceMissing: "Record a passing gas test of every space of the work, then try again.",
       AtmosphereUnsafe: "An emergency override never covers unsafe air. A passing gas test clears the space.",
+      TrainingNotCurrent: "A competency assessor can record renewed training.",
+      HolderTrainingNotCurrent: "A competency assessor can record the holder's renewed training, or the permit can be handed to someone trained.",
+      SelfRecording: "Ask another competency assessor or a site admin.",
     } as Record<string, string>,
+    /** A training refusal, per course (a course's name, lower-cased mid-sentence). */
+    training: {
+      yourExpired: (course: string, date: string) => `Your ${course} training expired on ${date}`,
+      yourWithdrawn: (course: string, date: string) => `Your ${course} training was withdrawn on ${date}`,
+      yourMissing: (course: string) => `You have no ${course} training on record`,
+      /** The people list could not be read (or is loading): the course names alone. */
+      yourNotCurrent: (course: string) => `Your ${course} training is not current`,
+      holderNotCurrent: (course: string) => `The permit holder has no current ${course} training`,
+      forRole: (role: string) => `Needed for the ${roleLabel(role)} role.`,
+    },
   },
 
   permits: {
@@ -866,6 +890,72 @@ export const copy = {
     missingReportSpace: "Choose where you found it.",
     here: "Air here",
     hereLoading: "Loading gas tests…",
+    /** The space picker's groups when floors may be tested. */
+    rooms: "Rooms",
+    floors: "Floors (levels and the site)",
+    /** A level's or the site's own marking (a floor-wide report). */
+    floorMarking: "Floor marking",
+    floorTestNote:
+      "A test of a whole floor clears the floor marking only: each room on it still needs its own passing test, and it is never evidence for a permit.",
+  },
+
+  /** People: everyone's roles and training, recording and withdrawing it. */
+  people: {
+    title: "People",
+    intro: "Everyone with a role on this site: their roles and their training. A role can't be used while a course it needs is not current.",
+    loading: "Loading people…",
+    loadFailed: "People could not be loaded.",
+    none: "Nobody holds a role on this site yet.",
+    training: "Training",
+    noTraining: "No training on record.",
+    roles: "Roles",
+    noRoles: "No roles",
+    you: "(you)",
+    /** A role whose courses are not all current: "Missing for gas tester". */
+    missingFor: (role: string) => `Missing for ${roleLabel(role)}`,
+    roleNotUsable: (role: string) => `${roleLabel(role)} (can't be used)`,
+    currentUntil: (date: string) => `Current until ${date}`,
+    expiresIn: (days: number) => (days === 0 ? "Expires today" : days === 1 ? "Expires in 1 day" : `Expires in ${days} days`),
+    expiredOn: (date: string) => `Expired on ${date}`,
+    withdrawnOn: (date: string) => `Withdrawn on ${date}`,
+    withdrawnReason: (reason: string) => `Why: ${reason}`,
+    passedOn: (date: string) => `Passed ${date}`,
+    certificate: (ref: string) => `Certificate ${ref}`,
+    recordedBy: "Recorded by",
+    withdrawnBy: "Withdrawn by",
+    record: "Record training",
+    recordIntro: "Record a course someone has passed. Nobody can record their own training.",
+    person: "Person",
+    choosePerson: "Choose a person",
+    course: "Course",
+    chooseCourse: "Choose a course",
+    passed: "Date passed",
+    expires: "Last day it counts",
+    expiresHint: (date: string) => `The course allows up to ${date}. An earlier day is allowed; a later one is refused.`,
+    expiresHintNone: "This course has no set validity: enter the last day it counts.",
+    certificateLabel: "Certificate reference",
+    certificateHint: "The certificate's number or reference. Only the person, competency assessors and site admins see it.",
+    missingPersonPicked: "Choose the person who passed the course.",
+    missingCoursePicked: "Choose the course.",
+    missingPassed: "Enter the date the course was passed.",
+    passedInFuture: "The date passed can't be in the future.",
+    missingExpires: "Enter the last day the training counts.",
+    expiresBeforePassed: "The last day must come after the date passed.",
+    expiresTooLate: (date: string) => `The last day can't be later than ${date}.`,
+    missingCertificate: "Enter the certificate reference.",
+    certificateTooLong: "The certificate reference can be at most 200 characters.",
+    noCourses: "The site's rule packs define no courses, so training can't be recorded.",
+    noOneElse: "There is nobody else to record training for.",
+    continueToSign: "Continue to sign",
+    cancel: "Cancel",
+    lastOutcome: "Last training action",
+    withdraw: "Withdraw training",
+    withdrawFor: (id: string, course: string, person: string) => `Withdraw ${id}: ${course}, ${person}`,
+    withdrawIntro: "Withdrawn training no longer counts. Work already signed stays valid.",
+    reason: "Why is it withdrawn?",
+    reasonHint: "For example: after an incident. Only the person, competency assessors and site admins see it.",
+    missingReason: "Enter why the training is withdrawn.",
+    reasonTooLong: "The reason can be at most 1000 characters.",
   },
 
   /** Reporting an isolation lost (any site role): a reason, then the signature. */
@@ -1038,6 +1128,11 @@ export const copy = {
     areas: "Areas",
     isolations: "Isolations",
     gas: "Gas tests",
+    people: "People",
+    training: "Your training",
+    trainingLoading: "Loading your training…",
+    trainingFailed: "Your training could not be loaded.",
+    noTraining: "No training on record.",
   },
 
   reasons: {

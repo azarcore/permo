@@ -54,6 +54,17 @@ export function isGasTester(roles: readonly string[] | undefined): boolean {
   return (roles ?? []).some((r) => GAS_TESTER_ROLES.includes(r));
 }
 
+/**
+ * Roles that may record and withdraw training (by granted role, training
+ * current or not). A convenience: the server re-checks every signed
+ * command and never lets anyone record their own training.
+ */
+export const COMPETENCY_ASSESSOR_ROLES: readonly string[] = ["competency-assessor", "site-admin"];
+
+export function isCompetencyAssessor(roles: readonly string[] | undefined): boolean {
+  return (roles ?? []).some((r) => COMPETENCY_ASSESSOR_ROLES.includes(r));
+}
+
 /** True when the caller holds any role at the site (what reporting an isolation lost needs). */
 export function hasSiteRole(roles: readonly string[] | undefined): boolean {
   return (roles ?? []).length > 0;

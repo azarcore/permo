@@ -394,6 +394,10 @@ describe("shell", () => {
     ]);
   });
 
+  it("breadcrumb_names_the_people_section", () => {
+    expect(crumbsFor("/sites/s1/people")).toEqual([{ label: "s1", to: "/sites/s1" }, { label: "People" }]);
+  });
+
   it("breadcrumb_names_the_gas_tests_section", () => {
     expect(crumbsFor("/sites/s1/gas")).toEqual([{ label: "s1", to: "/sites/s1" }, { label: "Gas tests" }]);
   });

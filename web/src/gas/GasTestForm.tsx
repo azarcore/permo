@@ -1,5 +1,7 @@
 // "Record gas test": a gas tester (or site admin) records what the
-// instrument read in one leaf space, then signs. Each reading is checked as
+// instrument read in one room, then signs. When the gas pack marks floors,
+// a level or the site may be chosen too: that test clears the floor
+// marking only (each room needs its own pass, and it is never evidence). Each reading is checked as
 // it is typed: a reading outside its gas's limits is flagged before signing
 // (the test is still recorded, as a fail: the server judges it), and one the
 // server would refuse (not a plain decimal with at most three decimals)
@@ -21,7 +23,7 @@ import { SOFT_CARD } from "../app/soft";
 import { copy } from "../copy";
 import { Outcome } from "../outcome/Outcome";
 import { SECTION_TITLE } from "../permits/section";
-import { gasName, gasNames, outOfLimit, parseReading, safeRange, useGasSign } from "./model";
+import { floorIds, gasName, gasNames, outOfLimit, parseReading, safeRange, testableFloors, useGasSign } from "./model";
 
 type Problem = { field: string; text: string };
 
@@ -36,13 +38,19 @@ export function GasTestForm({
   spaces: readonly SpaceView[];
 }) {
   const id = useId();
-  const { sign, dialog, last } = useGasSign(site);
+  const { sign, dialog, last, refusal } = useGasSign(site);
   const [space, setSpace] = useState("");
   const [instrument, setInstrument] = useState("");
   const [readings, setReadings] = useState<Record<string, string>>({});
   const [problems, setProblems] = useState<Problem[]>([]);
 
   const names = new Map(spaces.map((s) => [s.id, s.name]));
+  const floorSet = floorIds(spaces);
+  // Rooms: the view's spaces that are not floors (a floor marking it lists
+  // is offered with the floors).
+  const rooms = view.spaces.filter((a) => !floorSet.has(a.space));
+  const floors = testableFloors(view, spaces);
+  const floorChosen = floorSet.has(space);
   const field = (name: string) => `${id}-${name}`;
   const problemId = (name: string) => `${id}-${name}-problem`;
   const problemOf = (name: string) => problems.find((p) => p.field === name);
@@ -107,16 +115,44 @@ export function GasTestForm({
             value={space}
             className="bg-background"
             aria-invalid={problemOf("space") !== undefined || undefined}
-            aria-describedby={problemOf("space") !== undefined ? problemId("space") : undefined}
+            aria-describedby={
+              [floorChosen ? `${id}-floor-note` : null, problemOf("space") !== undefined ? problemId("space") : null]
+                .filter(Boolean)
+                .join(" ") || undefined
+            }
             onChange={(e) => setSpace(e.target.value)}
           >
             <option value="">{copy.gas.chooseSpace}</option>
-            {view.spaces.map((a) => (
-              <option key={a.space} value={a.space}>
-                {names.get(a.space) ?? a.space}
-              </option>
-            ))}
+            {floors.length === 0 ? (
+              rooms.map((a) => (
+                <option key={a.space} value={a.space}>
+                  {names.get(a.space) ?? a.space}
+                </option>
+              ))
+            ) : (
+              <>
+                <optgroup label={copy.gas.rooms}>
+                  {rooms.map((a) => (
+                    <option key={a.space} value={a.space}>
+                      {names.get(a.space) ?? a.space}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label={copy.gas.floors}>
+                  {floors.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </optgroup>
+              </>
+            )}
           </NativeSelect>
+          {floorChosen && (
+            <p id={`${id}-floor-note`} className="text-xs font-semibold">
+              {copy.gas.floorTestNote}
+            </p>
+          )}
         </div>
         <div className="grid gap-2">
           <Label htmlFor={field("instrument")}>{copy.gas.instrument}</Label>
@@ -195,7 +231,7 @@ export function GasTestForm({
       {last !== null && (
         <div aria-live="polite" className="grid gap-2">
           <h3 className="sr-only">{copy.gas.lastOutcome}</h3>
-          <Outcome event={last} />
+          <Outcome event={last} refusal={refusal} />
           {recordedTest !== undefined && (
             <p className="text-sm font-semibold">
               {recordedTest.id}: {copy.gas.result[recordedTest.outcome.result] ?? recordedTest.outcome.result}

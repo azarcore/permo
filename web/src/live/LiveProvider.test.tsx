@@ -451,6 +451,7 @@ describe("live site stream", () => {
       overrides: keys.overrides("s1"),
       isolations: keys.isolations("s1"),
       gas: keys.gas("s1"),
+      people: keys.people("s1"),
       permits: keys.permits("s1"),
       permit: keys.permit("s1", "p1"),
       verdict: keys.verdictMap("s1", { workType: "hot-work", start: "2026-11-23T08:00:00Z" }),
@@ -490,6 +491,7 @@ describe("live site stream", () => {
       "overrides",
       "isolations",
       "gas",
+      "people",
       "permits",
       "permit",
       "verdict",
@@ -512,11 +514,12 @@ describe("live site stream", () => {
       "overrides",
       "isolations",
       "gas",
+      "people",
       "permits",
       "permit",
       "verdict",
     ]);
-    expect(await refetchedAfter(event(6, "packs_activated"))).toHaveLength(11);
+    expect(await refetchedAfter(event(6, "packs_activated"))).toHaveLength(12);
     expect(await refetchedAfter(event(7, "check_recorded"))).toEqual([]);
     // An isolation event re-checks live-need permits and may suspend joined ones.
     expect(await refetchedAfter(event(8, "isolation_lost"))).toEqual([
@@ -542,7 +545,11 @@ describe("live site stream", () => {
       "permit",
       "verdict",
     ]);
-    expect(live()).toBe("live|true|10");
+    // A training event changes people's records and roles, and the permits'
+    // holder-training explanations; it never suspends work.
+    expect(await refetchedAfter(event(11, "training_recorded"))).toEqual(["people", "permits", "permit"]);
+    expect(await refetchedAfter(event(12, "training_withdrawn"))).toEqual(["people", "permits", "permit"]);
+    expect(live()).toBe("live|true|12");
   });
 
   it("stream_401_ends_the_session", async () => {

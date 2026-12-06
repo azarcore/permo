@@ -8,7 +8,7 @@
 
 import { createElement, useCallback, useRef, useState, type ReactNode } from "react";
 
-import type { EventBody, Recorded } from "../api/events";
+import type { EventBody, Recorded, TrainingRefusal } from "../api/events";
 import type { ExplainContext } from "../outcome/explain";
 import { SignDialog } from "./SignDialog";
 
@@ -22,6 +22,8 @@ export type SendSigned = (sig: Signature) => Promise<Recorded>;
 export interface SignedResult {
   kind: "ok" | "refused" | "cancelled";
   event?: EventBody;
+  /** A training refusal's details (the courses not current), with `event`. */
+  refusal?: TrainingRefusal | null;
 }
 
 export interface SignOptions {

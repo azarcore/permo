@@ -7,7 +7,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
 
-import type { EventBody } from "../api/events";
+import type { EventBody, TrainingRefusal } from "../api/events";
 import { keys } from "../api/keys";
 import type { GasDefView, GasView, PermitView, SpaceAtmosphereView, SpaceView } from "../api/queries";
 import { copy } from "../copy";
@@ -118,8 +118,10 @@ function selfAndAncestors(space: string, byId: ReadonlyMap<string, SpaceView>): 
 }
 
 /**
- * The air of the leaf spaces at or beneath `space` (a leaf: itself; a level:
- * its rooms), in the view's order.
+ * The air at `space`, in the view's order: of the spaces at or beneath it
+ * (a leaf: itself; a level: its rooms and its own floor marking), and the
+ * floor marking of a level or the site above it while that is unsafe (work
+ * in a room of a marked floor stays blocked until the floor passes).
  */
 export function atmospheresIn(
   view: GasView,
@@ -127,30 +129,63 @@ export function atmospheresIn(
   spaces: readonly SpaceView[],
 ): SpaceAtmosphereView[] {
   const byId = new Map(spaces.map((s) => [s.id, s]));
-  return view.spaces.filter((a) => selfAndAncestors(a.space, byId).includes(space));
+  const above = selfAndAncestors(space, byId).slice(1);
+  return view.spaces.filter(
+    (a) => selfAndAncestors(a.space, byId).includes(space) || (above.includes(a.space) && a.state === "unsafe"),
+  );
+}
+
+/**
+ * Whether the active gas pack marks floors: a report on a level or the site
+ * marks that floor itself, and levels and the site may be tested.
+ */
+export function marksFloors(view: GasView | undefined): boolean {
+  return view?.mark_floor === true;
+}
+
+/** The ids of the spaces with spaces beneath them: the levels and the site (the floors). */
+export function floorIds(spaces: readonly SpaceView[]): ReadonlySet<string> {
+  return new Set(spaces.flatMap((s) => (s.parent != null ? [s.parent] : [])));
+}
+
+/**
+ * The floors a gas test may be recorded for, in model order: every level
+ * and the site when the pack marks floors; otherwise only a floor already
+ * carrying a marking (made under such a pack), so it can still be cleared.
+ */
+export function testableFloors(view: GasView, spaces: readonly SpaceView[]): SpaceView[] {
+  const floors = floorIds(spaces);
+  const marked = new Set(view.spaces.map((a) => a.space));
+  const all = marksFloors(view);
+  return spaces.filter((s) => floors.has(s.id) && (all || marked.has(s.id)));
 }
 
 /**
  * Runs one signed gas command through the signing dialog, keeps its
- * recorded outcome for display, and re-reads what it may have changed
+ * recorded outcome (and a training refusal's details) for display, and re-reads what it may have changed
  * (whatever the result: a timed-out send may still have been recorded).
  */
 export function useGasSign(site: string) {
   const queryClient = useQueryClient();
   const { run, dialog } = useSignedAction(site);
   const [last, setLast] = useState<EventBody | null>(null);
+  const [refusal, setRefusal] = useState<TrainingRefusal | null>(null);
   const sign = useCallback(
     async (action: string, send: SendSigned): Promise<SignedResult> => {
       setLast(null);
+      setRefusal(null);
       const result = await run(action, send);
-      if (result.event !== undefined) setLast(result.event);
+      if (result.event !== undefined) {
+        setLast(result.event);
+        setRefusal(result.refusal ?? null);
+      }
       void queryClient.invalidateQueries({ queryKey: keys.gas(site) });
       void queryClient.invalidateQueries({ queryKey: keys.permits(site) });
       return result;
     },
     [run, queryClient, site],
   );
-  return { sign, dialog, last };
+  return { sign, dialog, last, refusal };
 }
 
 /**

@@ -38,6 +38,11 @@ describe("safeNext", () => {
     expect(safeNext("/sites/demo/areas", ORIGIN)).toBe("/sites/demo/areas");
   });
 
+  it("people_path_is_per_site_and_encoded", () => {
+    expect(paths.people("demo")).toBe("/sites/demo/people");
+    expect(paths.people("a b")).toBe("/sites/a%20b/people");
+  });
+
   it("gas_path_is_per_site_and_encoded", () => {
     expect(paths.gas("demo")).toBe("/sites/demo/gas");
     expect(paths.gas("a b")).toBe("/sites/a%20b/gas");

@@ -24,6 +24,8 @@ export const keys = {
   isolations: (site: string) => ["isolations", site] as const,
   /** Gases, every leaf space's air, gas tests and reports (`GET /gas`). */
   gas: (site: string) => ["gas", site] as const,
+  /** Everyone's roles (usable or not) and training records (`GET /people`). */
+  people: (site: string) => ["people", site] as const,
   /** The statements a signature names, from the site's active packs. */
   statements: (site: string) => ["statements", site] as const,
   permits: (site: string) => ["permits", site] as const,

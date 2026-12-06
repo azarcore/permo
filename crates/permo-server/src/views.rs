@@ -1687,7 +1687,7 @@ impl GasView {
             .is_some_and(|settings| settings.mark_floor);
         let leaves = permo_mod_gas_tests::leaf_spaces(model);
         // Floors: a level or the site with a marking (also one made under an
-        // earlier mark_floor pack, still testable: ruling C8), and every one
+        // earlier mark_floor pack, still testable), and every one
         // while the pack marks floors.
         let listed: BTreeSet<&SpaceId> = model
             .spaces
@@ -2134,13 +2134,12 @@ impl TrainingView {
     }
 }
 
-/// Who reads the people view, for the visibility of the training texts
-/// (ruling C10).
+/// Who reads the people view, for the visibility of the training texts.
 #[derive(Debug, Clone)]
 pub struct TextViewer {
     pub actor: ActorId,
     /// Holds (is granted) `competency-assessor` or the site admin role,
-    /// training current or not (ruling C11).
+    /// training current or not.
     pub privileged: bool,
 }
 
@@ -2165,7 +2164,7 @@ impl PeopleView {
     /// Everyone holding a role in `state` or with a training record there,
     /// at `now`, named by `names` and with the stored `texts`, as `viewer`
     /// may see them: the texts of a record are null unless the viewer is
-    /// its subject, a competency assessor or a site admin (ruling C10).
+    /// its subject, a competency assessor or a site admin.
     pub fn new(
         state: &SiteState,
         names: &BTreeMap<ActorId, Option<String>>,

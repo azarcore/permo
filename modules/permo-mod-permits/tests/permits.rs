@@ -1433,7 +1433,7 @@ fn green_permit_cannot_be_overridden() {
     }
 }
 
-/// Ruling S13: a permit whose window ends while it is overridden becomes
+/// A permit whose window ends while it is overridden becomes
 /// Expired (not back to its origin gate) and its activity stays, open-ended,
 /// blocking conflicting work until the permit is closed.
 #[test]

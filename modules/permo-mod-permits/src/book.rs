@@ -76,7 +76,7 @@ pub struct PermitBook {
 }
 
 /// Is `t` allowed from `state` (spec §9 diagram; handover keeps the state)?
-/// `approved`: whether the permit went through `Approve` (ruling S18). A
+/// `approved`: whether the permit went through `Approve`. A
 /// `Suspended` permit that never was (suspended under an override from
 /// `Requested`) cannot be resumed; it may be approved, staying `Suspended`.
 fn is_valid(state: &PermitState, approved: bool, t: TransitionName) -> bool {
@@ -609,8 +609,8 @@ impl PermitBook {
     /// for its type (`Permit::isolation_required`) and no system is named
     /// with need Isolated.
     /// `Resume` of a permit never approved is an `InvalidTransition`; such a
-    /// `Suspended` permit accepts `Approve`, which keeps it `Suspended`
-    /// (ruling S18). `training` gives the courses a person lacks at `now`,
+    /// `Suspended` permit accepts `Approve`, which keeps it `Suspended`.
+    /// `training` gives the courses a person lacks at `now`,
     /// for the holder gate (competency design §5.3), checked with the role
     /// and validity checks, before anything changes.
     #[allow(clippy::too_many_arguments)]
@@ -686,7 +686,7 @@ impl PermitBook {
                 }
                 // A Suspended permit (overridden from Requested, then
                 // suspended) already has its activity and stays Suspended:
-                // the approval only enables a later Resume (ruling S18).
+                // the approval only enables a later Resume.
                 let next = match &permit.state {
                     PermitState::Suspended { .. } => {
                         if site.activity(&permit.activity_id()).is_none() {
@@ -755,9 +755,9 @@ impl PermitBook {
     /// override expiring at or before the window start, is
     /// `InvalidOverride`). From `Requested` (typically after an `Approve`
     /// refused as Blocked) the override stands in for the approval chain:
-    /// the permit's activity is inserted into the site (ruling S9), but the
+    /// the permit's activity is inserted into the site, but the
     /// permit stays unapproved (`approved: false`): if it is suspended, it
-    /// must be approved before it can be resumed (ruling S18).
+    /// must be approved before it can be resumed.
     /// The engine's verdict is not changed (it is recorded as the permit's
     /// `last_decision`, typically Red); controls are not required to be
     /// confirmed but are still attached. Order: role `override-authority`
@@ -766,7 +766,7 @@ impl PermitBook {
     /// (1..=`max_override_minutes`). An override never skips isolation
     /// (owner decision 2026-12-02): after role, state and window, `iso_gate`
     /// (computed by the caller from the isolation book) must pass; and it
-    /// never covers live work on a locked-out system (ruling R14): a Red
+    /// never covers live work on a locked-out system: a Red
     /// verdict carrying any `SystemLockedOut` reason is refused
     /// (`SystemLockedOut`). Nor does it ever cover gas (owner decision
     /// 2026-12-05): after `iso_gate`, every evidence-linked control must be
@@ -826,7 +826,7 @@ impl PermitBook {
             return invalid("the override would expire before the permit's window starts".into());
         }
         // Only a Red verdict can be overridden; the permit's own activity is
-        // excluded, as for Approve (ruling S10).
+        // excluded, as for Approve.
         let decision = engine.check(site, &check_request(permit), now);
         if !decision.verdict.is_red() {
             return invalid("verdict is not red; use the normal transition".into());
@@ -972,14 +972,14 @@ impl PermitBook {
     /// permits (by system) and blocks Approved ones; non-Red unblocks Approved.
     /// A Conditional outcome attaches new controls (unconfirmed) to Approved
     /// and Active permits; an Active permit with any control not confirmed
-    /// and valid at the decision's `evaluated_at` is suspended by the system
-    /// (ruling R16). System-suspended permits stay suspended: resuming is a
+    /// and valid at the decision's `evaluated_at` is suspended by the system.
+    /// System-suspended permits stay suspended: resuming is a
     /// human act.
     ///
     /// An `ActiveOverridden` permit is not suspended by a re-check (its
     /// expiry is handled by `tick`, which returns it to its origin gate),
     /// except when a system it needs live becomes held: an override never
-    /// covers live work on a locked-out system (ruling R14), so a decision
+    /// covers live work on a locked-out system, so a decision
     /// carrying `SystemLockedOut` suspends it by the system, the reason
     /// naming the lockout. Nor does it cover unsafe air (gas tests design
     /// §5.3): a decision carrying `AtmosphereUnsafe` suspends it by the
@@ -1152,7 +1152,7 @@ impl PermitBook {
             if let PermitState::ActiveOverridden { override_ } = &permit.state
                 && now >= override_.expires_at
             {
-                // Back to the gate it was overridden from (ruling S11).
+                // Back to the gate it was overridden from.
                 let from = override_.from;
                 let d = engine.check(site, &check_request(permit), now);
                 let red = d.verdict.is_red();

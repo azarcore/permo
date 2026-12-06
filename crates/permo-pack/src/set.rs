@@ -486,7 +486,7 @@ impl PackSet {
 
     /// The first pack, in pack order, that defines gases, with its ref.
     /// The site runtime's activation refuses sets where more than one pack
-    /// defines gases (ruling P2).
+    /// defines gases.
     pub fn gas_pack(&self) -> Option<(&PackRef, &Pack)> {
         self.gas_packs().into_iter().next()
     }

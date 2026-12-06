@@ -78,7 +78,7 @@ async fn view(w: &World, server: &Server, path: &str) -> Value {
 /// `active_overridden` and the Active gas work is suspended by the system,
 /// both carried by the live feed. The override expires while the whole
 /// server is down: the new server's startup tick returns the hot work to
-/// its origin gate (`requested`, activity removed; ruling S11) within one
+/// its origin gate (`requested`, activity removed) within one
 /// second, with no client request, and the event reaches the feed. The gas
 /// work stays suspended by the system until a person resumes it.
 #[sqlx::test(migrations = "../permo-store/migrations")]

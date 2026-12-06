@@ -114,14 +114,14 @@ Client-side, no dependency: normalise (lower-case, strip punctuation, collapse "
 
 `docs/web-ui.md` gains a "Help" section (where help lives, how to add an article, the coverage rule). No safety requirement changes: help adds no safety behaviour; it must only restate it.
 
-## 7.7 Settled after the builder check (designer's calls)
+## 7.7 Settled after design review (designer's calls)
 
 1. **Error-name coverage source:** the union of every name `permo_events::error_name` can emit and every error name the server or recorder can return outside it (today at least SignatureRequired, ReauthenticationStale, StatementMismatch, LastAdmin, InvalidPack — the builder finds their Rust source and lists them in one place). The sync check compares the web's answer table against that union.
 2. **Reason-code families** come from the Rust `ReasonCode` enum (`crates/permo-core/src/decision.rs`): one family per variant (InvalidInput, UnknownWorkType, UnknownHazard, NoLevelData, HazardConflict, MatrixForbidden, MatrixConditional, AreaClosed, ConstraintFailure, ControlMissing, ControlExpired, SystemLockedOut, AtmosphereUnsafe). `phrases.ts` is refactored to export a single family table and a `familyOf(reason)` function; the coverage test uses it.
 3. **Keys travel with the lines:** `explain()`, `phraseReasons()` and the blocked-step renderer may change shape so each phrased line carries its help key (e.g. `{ text, helpKey }`). Never parse keys out of text.
 4. **Unknown or unanswered code at runtime:** the Why? link is always shown; it opens a safe generic answer ("Permo refused this step. The lines above say why. A site admin can explain the rule that applies.") with no workaround suggested.
 5. **Audience:** articles name stable role ids of the shipped pack (`requester`, `area-authority`, `issuer`, `fire-watch`, `gas-tester`, `isolation-authority`, `competency-assessor`, `override-authority`, `site-admin`). "Your jobs" uses *held* roles, lapsed training included (the person still does that job and needs to know what they can still do). If none of the person's roles match any article (a pack with other role ids), "Your jobs" is hidden and every article is listed.
-6. **Safety accuracy:** `docs/safety/requirements.md` and the specs are the authority. Each article cites the SR ids / spec sections it restates (§7.1); the per-task review and the final review check every article against its citations. Help adds no safety requirement.
+6. **Safety accuracy:** `docs/safety/requirements.md` and the specs are the authority. Each article cites the SR ids / spec sections it restates (§7.1); review checks every article against its citations. Help adds no safety requirement.
 7. **Screen mapping:** every screen with a `PageHeader` has a help article (the site picker uses "Getting around"; permit detail uses the running-work article); a screen without one fails the tests.
 
 ## 8. Builder's calls (left open)

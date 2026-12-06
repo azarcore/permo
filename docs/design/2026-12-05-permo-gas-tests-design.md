@@ -80,7 +80,7 @@ Gas { id, name, unit,
 | `h2s` | Hydrogen sulphide | ppm | x < 5 | — | `toxic-atmosphere` |
 | `co` | Carbon monoxide | ppm | x < 20 | — | `toxic-atmosphere` |
 
-*Designer's call (builder check):* each limit carries its own `inclusive` flag and its own tag, so oxygen enrichment (a fire risk) is not reported as deficiency. `oxygen-enrichment` is added to the shared hazard vocabulary. Pack validation requires at least one limit per gas, every tag to be in the vocabulary, and unique ids.
+*Designer's call (design review):* each limit carries its own `inclusive` flag and its own tag, so oxygen enrichment (a fire risk) is not reported as deficiency. `oxygen-enrichment` is added to the shared hazard vocabulary. Pack validation requires at least one limit per gas, every tag to be in the vocabulary, and unique ids.
 
 The pack also sets `gas_test.valid_for_minutes` (120, matching today's control).
 
@@ -99,8 +99,8 @@ GasReport { id, space, gases: [GasId], note, reported_by, reported_at }
 | `RecordGasTest { test, space, readings, instrument }` | `gas-tester` | `tested_at` is the server time of recording. Outcome worked out against the active pack's limits *at recording time* and stored in the event. Unknown gas ids are malformed; a missing gas makes it Incomplete (or Fail, if another reading failed) |
 | `ReportGas { report, space, gases, note }` | any actor with a site role | At least one gas. Any space, including a level or the site. Never refused except for malformed input or an unknown space |
 
-- *Designer's call (builder check):* the tester can't enter a time. Readings are recorded when taken or soon after, and a client-supplied time would let a backdated pass clear a newer fail. "Newest" always means log order.
-- *Designer's call (builder check):* a report on a level or the site marks **every leaf space beneath it** Unsafe. Each leaf is then cleared by its own passing test. Someone smelling gas on a floor needn't know the room.
+- *Designer's call (design review):* the tester can't enter a time. Readings are recorded when taken or soon after, and a client-supplied time would let a backdated pass clear a newer fail. "Newest" always means log order.
+- *Designer's call (design review):* a report on a level or the site marks **every leaf space beneath it** Unsafe. Each leaf is then cleared by its own passing test. Someone smelling gas on a floor needn't know the room.
 - **A leaf space's atmosphere state** comes from its history, newest first:
   - **Fail or ReportGas** → the space is **Unsafe**, with the tags of the failed or reported gases. A later fail or report adds its tags; the set only grows until it is cleared.
   - **Pass** → clears everything: the space is **Clear**, and the test counts as evidence until `valid_until`.
@@ -128,7 +128,7 @@ GasReport { id, space, gases: [GasId], note, reported_by, reported_at }
 ### 5.4 Conflicts and re-checks
 
 - No new constraint: the atmosphere activity takes part through hazard tags, so `mod-conflicts` produces the Red with a reason. *Designer's call:* the reason names the space and the test or report, for example "Flammable gas 14 % LEL in L2 plant room (test GT-3)".
-- *Designer's call (builder check):* everyone in a room breathes its air, so every work type in `facility-maintenance` is sensitive to `toxic-atmosphere` and `oxygen-deficiency`. Hot work and electrical work are also sensitive to `oxygen-enrichment`. This is pack data, not an engine rule like `area-closed`.
+- *Designer's call (design review):* everyone in a room breathes its air, so every work type in `facility-maintenance` is sensitive to `toxic-atmosphere` and `oxygen-deficiency`. Hot work and electrical work are also sensitive to `oxygen-enrichment`. This is pack data, not an engine rule like `area-closed`.
 - Re-check triggers (§15.4) gain: a space becoming Unsafe or gaining tags; a space cleared.
 - Recording a pass can't make anything less safe, so it never suspends anything.
 

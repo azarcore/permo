@@ -926,7 +926,7 @@ fn verified_lv_board(rt: &mut SiteRuntime, c: &str) {
     rt.verify_isolation(&ian, &cert, at(10, 5)).unwrap();
 }
 
-/// SR-CMP-003, the rest of the list (ruling C13): with the roles that
+/// SR-CMP-003, the rest of the list: with the roles that
 /// may take them requiring a course and that course lapsed, Reject,
 /// Complete, Close, closing an area and leaving an isolation all go
 /// through, while the same people's risk-increasing steps are refused.
@@ -1021,7 +1021,7 @@ fn sr_cmp_003_lapsed_signer_rejects_completes_closes_and_leaves() {
     );
 }
 
-/// SR-CMP-002, action by action (ruling C13): each risk-increasing
+/// SR-CMP-002, action by action: each risk-increasing
 /// role-gated step is refused with `TrainingNotCurrent` naming the role and
 /// course when the signer's course has lapsed, and goes through for someone
 /// current: approving, offering a handover, confirming a control, every
@@ -1175,7 +1175,7 @@ fn sr_cmp_005_permit_from_old_pack_stays_exempt_after_activation() {
     assert_eq!(refused(r), holder_not_current(&["hot-work"]));
 }
 
-/// Owner decision 2026-12-06, narrowed after the final review
+/// Owner decision 2026-12-06, narrowed after design review
 /// (SR-CMP-004, spec §5.3): the admin's stand-in role counts only for the
 /// named jobs, those that accepted the site admin before competency
 /// (closing and reopening areas, for the area authority). Under a pack

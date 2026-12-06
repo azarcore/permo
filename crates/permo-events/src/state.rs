@@ -595,7 +595,7 @@ fn check_system_input(system: &SystemDto) -> Result<(), CommandRejected> {
 /// so a log recorded before the reservation replays unchanged): an area id
 /// starting [`ATMOSPHERE_ACTIVITY_PREFIX`] would take the id of a leaf
 /// space's atmosphere activity, and a later fail or report there would be
-/// refused as a duplicate (gas tests ruling F5).
+/// refused as a duplicate (gas tests design).
 fn check_reserved_ids(command: &Command) -> Result<(), CommandRejected> {
     match command {
         Command::CloseArea { area, .. }

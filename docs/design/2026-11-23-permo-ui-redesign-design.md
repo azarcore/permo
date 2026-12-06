@@ -137,7 +137,7 @@ Rules for the phrasing:
 - Times are local, as "Today 02:42", with the date when it isn't today and 24-hour clock.
 - Action names stay the same through a flow: the button "Approve" leads to the outcome "Approved".
 
-### 6.7 Resolved from the builder check (my calls)
+### 6.7 Resolved from design review (my calls)
 
 **1. Waiting on.**
 - The server's `allowed_transitions` is the only source of "You, as …". When it is empty, the panel says "Nothing for you to do on this permit", with no guessing of other people's roles.

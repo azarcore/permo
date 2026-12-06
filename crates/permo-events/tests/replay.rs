@@ -2517,7 +2517,7 @@ fn checkpoint_survives_pack_changes() {
 
 const GOLDEN_ZERO_FOUR: &str = include_str!("golden/zero_four_log.jsonl");
 /// Recorded by engine 0.4.0 (`zero_four_day`); must never change once 0.4.0
-/// is released (re-recorded before release under ruling R17: permits record
+/// is released (re-recorded before release when permits began to record
 /// `isolation_required`).
 const ZERO_FOUR_SHA: &str = "1bcd9a128e7c92a84c49dc2fad6d9a2f77290e95f368231bf6c91c8eba9354c3";
 
@@ -3258,9 +3258,9 @@ fn forged_isolation_events_rejected() {
     }
 }
 
-// ---- final review: override vs lockout, pack bumps, gate invariants ----
+// ---- design review: override vs lockout, pack bumps, gate invariants ----
 
-/// Probe B (ruling R14) as a recorded day: hot work Active near the plant
+/// Probe B as a recorded day: hot work Active near the plant
 /// room; gas-line work (supply isolated and joined, `lv-board` live) is
 /// overridden past the conflict; the first lock on `lv-board` suspends it
 /// by the system, and a further override is refused (`SystemLockedOut`).
@@ -4342,7 +4342,7 @@ fn floors_down_hazard_on_lowest_level_is_recordable() {
     assert!(rebuilt.same_state(&log.state));
 }
 
-/// Gas tests ruling F5: area ids starting `atmosphere:` are reserved for
+/// Gas tests design: area ids starting `atmosphere:` are reserved for
 /// the gas tests' atmosphere activities, so no closure can take the id a
 /// later fail or report needs (which would refuse it as a duplicate).
 #[test]
@@ -4781,7 +4781,7 @@ fn training_effects_rebuild_state() {
     assert_tamper_rejected(&day, cse, bodies, "not the one the command created");
 }
 
-/// Ruling (a): when the admin does a pack role's job and that role
+/// When the admin does a pack role's job and that role
 /// requires courses, the recorded signer role is the pack role (here the
 /// isolation authority, with the admin's isolation training); under a pack
 /// whose role requires none it stays `site-admin`, as before competency.
@@ -4936,7 +4936,7 @@ fn strict_area_log() -> Log {
     }
 }
 
-/// Owner decision 2026-12-06, narrowed after the final review
+/// Owner decision 2026-12-06, narrowed after design review
 /// (SR-CMP-004): the admin's stand-in role counts only for the named jobs.
 /// Under a pack where `area-authority` requires `permit-issuer`, the admin
 /// with that course current but no area-authority grant is refused an
@@ -5234,7 +5234,7 @@ fn floor_records_need_a_mark_floor_pack() {
     }
 }
 
-/// SR-CMP-008 (ruling C13): under the shipped pack, which requires
+/// SR-CMP-008: under the shipped pack, which requires
 /// courses, a site admin with no training at all grants and revokes roles,
 /// the site admin role included; recorded apply and replay accept the log.
 #[test]

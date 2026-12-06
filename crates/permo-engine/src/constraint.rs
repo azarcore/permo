@@ -55,7 +55,7 @@ pub trait Constraint: Send + Sync {
 
     /// Every control this constraint's conditional rules require for the
     /// request, whatever the verdict: a rule joined into Red by another rule
-    /// still names its controls here (gas tests ruling F2: an override must
+    /// still names its controls here (gas tests design: an override must
     /// still meet the evidence-linked ones). Never recorded in a decision.
     /// The default is the controls of a Conditional verdict; a constraint
     /// that joins several rules overrides it.

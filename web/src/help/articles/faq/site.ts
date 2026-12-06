@@ -16,8 +16,7 @@
 // UnknownPermitType, WindowTooLong, InvalidWindow), permits
 // `max_duration_hours`; SR-AUD-008 and permo-events state.rs (pack
 // activation: InvalidPack), SR-ISO-010 (IsolationStatementsMissing),
-// SR-GAS-010 (GasStatementsRequired), runtime `GasPacksConflict` (ruling
-// P2), state.rs `revoke` (LastAdmin) and SR-CMP-008 (admin-only actions);
+// SR-GAS-010 (GasStatementsRequired), runtime `GasPacksConflict`, state.rs `revoke` (LastAdmin) and SR-CMP-008 (admin-only actions);
 // web/src/copy.ts copy.outcome.errors / hints for each name below.
 
 import type { Article } from "../../model";

@@ -83,7 +83,7 @@ impl Engine {
     }
 
     /// Every control the constraints' conditional rules require for `req`
-    /// at `now`, whatever the overall verdict (gas tests ruling F2): a Red
+    /// at `now`, whatever the overall verdict (gas tests design): a Red
     /// decision carries no controls, but an override must still meet the
     /// evidence-linked ones. Not part of any [`Decision`], so nothing
     /// recorded changes. Empty for a request [`Self::check`] refuses as

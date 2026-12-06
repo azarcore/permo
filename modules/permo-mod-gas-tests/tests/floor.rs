@@ -333,7 +333,7 @@ fn mark_floor_off_behaves_as_before() {
     );
 }
 
-/// Ruling C8: a level marked under a `mark_floor` pack stays testable after
+/// A level marked under a `mark_floor` pack stays testable after
 /// a downgrade to a pack without it, so the marking can still be cleared;
 /// an unmarked level stays refused.
 #[test]

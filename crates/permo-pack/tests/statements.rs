@@ -420,7 +420,7 @@ fn statement_id_must_map_to_one_action_across_packs() {
 }
 
 /// Every pack needs an `activate_packs` statement, also one without permit
-/// types (ruling S22): otherwise a site whose active packs define none
+/// types: otherwise a site whose active packs define none
 /// records every later activation as `StatementMismatch`.
 #[test]
 fn pack_without_activate_statement_rejected() {

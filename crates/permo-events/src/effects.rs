@@ -199,7 +199,7 @@ pub struct PermitOrigin {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub systems: Vec<SystemNeed>,
     /// Whether the creating pack version required isolation for the permit
-    /// type (ruling R15; engine 0.4.0 on, omitted when false).
+    /// type (engine 0.4.0 on, omitted when false).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub isolation_required: bool,
     /// Whether the creating pack version required a gas test for the
@@ -1991,7 +1991,7 @@ fn check_isolations(state: &SiteState) -> Result<(), String> {
     for p in state.runtime.permits.permits() {
         let id = &p.id;
         // Work under way passes the isolation gate and needs no locked-out
-        // system live (isolations design §5.3, §5.4; ruling R14).
+        // system live (isolations design §5.3, §5.4).
         if matches!(
             p.state,
             PermitState::Active | PermitState::ActiveOverridden { .. }
@@ -2028,7 +2028,7 @@ fn check_isolations(state: &SiteState) -> Result<(), String> {
         }
     }
     // While any certificate is not Removed, its loss report, leave and
-    // removal stay signable (ruling R16).
+    // removal stay signable.
     if !permo_runtime::isolation_statements_kept(book, state.runtime.site.packs()) {
         return Err("certificates are in use but the packs lack an isolation statement".into());
     }
@@ -2070,7 +2070,7 @@ pub(crate) fn fill_checkpoint(
         history.push(pack);
     }
     // A permit's `isolation_required` and `gas_test_required` are its
-    // creating pack's rules (ruling R15, gas tests design §5.3), checked
+    // creating pack's rules (gas tests design §5.3), checked
     // against that pack where the history has it.
     for record in &cp.permits {
         let Some(o) = &record.created else { continue };
@@ -2107,7 +2107,7 @@ pub(crate) fn fill_checkpoint(
     }
     // A test or an atmosphere state of a level or the site exists only once
     // a pack marking floors was active (competency design §5.4; a marking
-    // then stays testable under a later pack without it, ruling C8).
+    // then stays testable under a later pack without it).
     let leaves = leaf_spaces(&state.runtime.model);
     let floor = |space: &str| !leaves.contains(&SpaceId::new(space));
     let floor_records = cp.gas.tests.iter().any(|t| floor(&t.space))
@@ -2401,8 +2401,7 @@ fn check_permit(
             (mid, to),
             ("active" | "active_overridden", "suspended_system")
         );
-    // An override never covers live work on a locked-out system (ruling
-    // R14): a re-check reporting the lockout suspends it by the system.
+    // An override never covers live work on a locked-out system: a re-check reporting the lockout suspends it by the system.
     let locked_out = rechecking(body)
         && (mid, to) == ("active_overridden", "suspended_system")
         && rechecked_locked_out(body, id);

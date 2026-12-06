@@ -35,7 +35,7 @@ impl Constraint for MatrixConstraint {
     }
 
     /// The controls of every Conditional pair, even when another pair is
-    /// Forbidden (gas tests ruling F2).
+    /// Forbidden (gas tests design).
     fn required_controls(
         &self,
         ctx: &EvalContext<'_>,

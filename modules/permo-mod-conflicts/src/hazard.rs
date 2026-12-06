@@ -27,7 +27,7 @@ impl Constraint for HazardConstraint {
     }
 
     /// The controls of every Conditional hazard, even when another hazard
-    /// is Forbidden (gas tests ruling F2).
+    /// is Forbidden (gas tests design).
     fn required_controls(
         &self,
         ctx: &EvalContext<'_>,

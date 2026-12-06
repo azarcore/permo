@@ -8,7 +8,7 @@
 //! The people and training API over a real server (competency design
 //! §5.2–§6): recording and withdrawing training, what the people view and
 //! the permit view say, the refusals and their courses, the erasable
-//! certificate and reason texts (ruling C9: salted hashes in the log), and
+//! certificate and reason texts (salted hashes in the log), and
 //! the pack activation preview.
 
 mod common;
@@ -429,7 +429,7 @@ async fn sr_cmp_010_training_lifecycle_over_http(_pool: PgPoolOptions, opts: PgC
             "reason": "Certificate revoked by the provider",
         })
     );
-    // Ruling C10: the texts are shown to the record's subject, competency
+    // The texts are shown to the record's subject, competency
     // assessors and site admins only; other members see null.
     for (who, sees) in [
         ("alice", true),

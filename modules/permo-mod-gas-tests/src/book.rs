@@ -96,7 +96,7 @@ impl GasBook {
     /// marking (never the rooms beneath it) and is never evidence, which
     /// reads leaves only. Otherwise a non-leaf space is `UnknownSpace`,
     /// unless it already has an atmosphere state (a marking made under an
-    /// earlier `mark_floor` pack; ruling C8).
+    /// earlier `mark_floor` pack).
     #[allow(clippy::too_many_arguments)]
     pub fn record_test(
         &mut self,
@@ -109,7 +109,7 @@ impl GasBook {
         now: Timestamp,
     ) -> Result<&GasTest, GasError> {
         // A level or the site that already carries a floor-wide marking
-        // stays testable under a pack without `mark_floor` (ruling C8), so
+        // stays testable under a pack without `mark_floor`, so
         // a pack downgrade never leaves a marking nobody can clear.
         let testable = if marks_floor(packs) {
             model.spaces.contains_key(space)
@@ -308,7 +308,7 @@ impl GasBook {
     /// Gas-test evidence for work in `volume` at `now` (design §5.3): each
     /// leaf space it overlaps is covered when Clear with a pass valid after
     /// `now`, and missing otherwise. When part of the volume is not
-    /// provably inside those leaves (ruling F3), [`OUTSIDE_ROOMS`] is
+    /// provably inside those leaves, [`OUTSIDE_ROOMS`] is
     /// missing too, last: no test can ever cover it.
     pub fn evidence(&self, model: &SiteModel, volume: &Shape, now: Timestamp) -> Evidence {
         let mut covered = Vec::new();

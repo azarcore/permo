@@ -804,7 +804,7 @@ async fn issue_signing_ticket(
     ApiJson(req): ApiJson<SigningTicketRequest>,
 ) -> Result<Response, ApiError> {
     let now = state.clock.now();
-    // Counters are per account, apart from anonymous logins (ruling S19):
+    // Counters are per account, apart from anonymous logins:
     // keyed by the token's own account username in the re-authentication
     // namespace, never by IP. An account that vanished since authentication
     // fails closed.
@@ -1025,7 +1025,7 @@ async fn execute_with(
 /// recorded (`503 busy`, a timeout): no event, a new ticket is needed. The
 /// signature names the statement for the command's action in the caller's
 /// snapshot of the site's packs, with the hash the client says the signer
-/// was shown (ruling S20), re-authenticated when the ticket was issued.
+/// was shown, re-authenticated when the ticket was issued.
 /// The site records `SignatureRequired` if the packs define no statement
 /// for the action, and `StatementMismatch` if the hash is not that of the
 /// current statement (an outdated text shown, or packs changed

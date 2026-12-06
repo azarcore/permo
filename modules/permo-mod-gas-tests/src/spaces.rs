@@ -88,7 +88,7 @@ fn open_overlap(a: &Aabb, b: &Aabb) -> bool {
 }
 
 /// Whether some part of `volume` may lie outside every one of `leaves`
-/// (gas tests ruling F3): true unless `volume` is provably inside their
+/// (gas tests design): true unless `volume` is provably inside their
 /// union. A false "outside" only asks for the impossible; a false "inside"
 /// would let untested air count as covered, so every test here errs
 /// towards "outside". A malformed volume is outside.

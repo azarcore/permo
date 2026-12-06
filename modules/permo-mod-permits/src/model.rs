@@ -145,7 +145,7 @@ pub struct Override {
     pub from: OverrideOrigin,
 }
 
-/// The state an override was made from (ruling S11).
+/// The state an override was made from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverrideOrigin {
     Requested,
@@ -172,7 +172,7 @@ pub struct Permit {
     pub holder: ActorId,
     pub pending_handover: Option<PendingHandover>,
     pub state: PermitState,
-    /// Whether the permit went through `Approve` (ruling S18). An override
+    /// Whether the permit went through `Approve`. An override
     /// from `Requested` stands in for the approval only while it lasts: a
     /// permit suspended under such an override must still be approved before
     /// it can be resumed.
@@ -187,7 +187,7 @@ pub struct Permit {
     /// as named at creation; empty for permits naming none.
     pub systems: Vec<SystemNeed>,
     /// Whether the pack version the permit was created under marks its type
-    /// `isolation = "required"` (isolations design §5.3, ruling R15): fixed
+    /// `isolation = "required"` (isolations design §5.3): fixed
     /// at creation, so a later pack activation neither adds nor drops the
     /// `Request` check.
     pub isolation_required: bool,
@@ -353,7 +353,7 @@ pub enum PermitError {
     #[error("joined to lost isolation certificates {certificates:?}")]
     JoinedToLostIsolation { certificates: Vec<CertificateId> },
     /// Emergency override of a permit whose verdict is Red because a system
-    /// it needs live is locked out (ruling R14): an override never covers
+    /// it needs live is locked out: an override never covers
     /// live work on a locked-out system.
     #[error(
         "systems {systems:?} the work needs live are locked out; an override cannot cover that"

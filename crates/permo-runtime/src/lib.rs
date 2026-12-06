@@ -73,7 +73,7 @@ pub enum RuntimeError {
     NoSiteRole,
     /// Activating packs that do not define every isolation statement while
     /// some certificate is not Removed: its loss report, leave and removal
-    /// could no longer be signed (ruling R16).
+    /// could no longer be signed.
     #[error("isolation certificates are in use: the packs must define every isolation statement")]
     IsolationStatementsMissing,
     #[error(transparent)]
@@ -81,12 +81,12 @@ pub enum RuntimeError {
     /// Activating packs that drop the gases, the evidence-linked control or
     /// a gas statement while some space is Unsafe: it could no longer be
     /// tested clear, nor more gas reported (gas tests design §6, mirroring
-    /// ruling R16).
+    /// the isolation statements rule).
     #[error(
         "a space has unsafe air: the packs must keep the gases, the gas-test control and both gas statements"
     )]
     GasStatementsRequired,
-    /// Activating packs of which more than one defines gases (ruling P2):
+    /// Activating packs of which more than one defines gases:
     /// the limits a reading is judged by would be ambiguous.
     #[error("more than one pack defines gases")]
     GasPacksConflict,
@@ -134,7 +134,7 @@ pub const ISOLATION_ACTIONS: [SignableAction; 9] = [
     SignableAction::ReportIsolationLost,
 ];
 
-/// Whether `packs` may be active over `book` (ruling R16): while any
+/// Whether `packs` may be active over `book`: while any
 /// certificate is not Removed, the packs define a statement for every
 /// isolation action, so its loss report, leave and removal stay signable.
 pub fn isolation_statements_kept(book: &IsolationBook, packs: &PackSet) -> bool {
@@ -598,8 +598,8 @@ impl SiteRuntime {
         // evidence is synced for `now`, including the controls the
         // transition itself would attach, so the gate reads fresh evidence.
         // Nothing else changes before the book's role and validity checks:
-        // a refused transition leaves every other permit as it was (ruling
-        // T3-c); every permit is synced after a successful one.
+        // a refused transition leaves every other permit as it was;
+        // every permit is synced after a successful one.
         if matches!(t, Transition::Issue | Transition::Resume)
             && self.allowed_transitions(actor, id, now).contains(&t.name())
         {
@@ -667,12 +667,12 @@ impl SiteRuntime {
     /// Whether `actor` may override permit `id` at `now` as far as role,
     /// state and window go ([`PermitBook::can_override`]), the isolation
     /// gate passes and no system the permit needs live is held (an override
-    /// never skips isolation nor covers live work on a locked-out system,
-    /// ruling R14): what [`Self::override_permit`] would refuse whatever the
+    /// never skips isolation nor covers live work on a locked-out system):
+    /// what [`Self::override_permit`] would refuse whatever the
     /// request. Nor does an override ever cover gas (gas tests design
     /// §5.3): every evidence-linked control must be confirmed and valid
     /// (those attached, and those the conditional rules require even when
-    /// the verdict is Red, ruling F2), and
+    /// the verdict is Red), and
     /// the permit's work must not be Red because of unsafe air (checked
     /// against the engine now). Reason, category, duration and a Red
     /// verdict are checked on execution.
@@ -807,7 +807,7 @@ impl SiteRuntime {
     }
 
     /// The isolation, lockout and gas rules that refuse an override of
-    /// permit `id` whoever asks (rulings R14, T5-a and gas tests design
+    /// permit `id` whoever asks (gas tests design
     /// §5.3), first match: the isolation gate fails; a system the work needs live is locked out; an evidence-linked
     /// control is unmet with spaces lacking a passing test; the work is Red
     /// because of unsafe air (checked against the engine now).
@@ -905,8 +905,8 @@ impl SiteRuntime {
     /// Emergency override of permit `id` (spec §15.9) under the active packs'
     /// override rules (`InvalidOverride` when they define none). The engine's
     /// verdict is unchanged. The evidence-linked controls the conditional
-    /// rules require are attached first, even under a Red verdict (ruling
-    /// F2), so the override is refused (`GasEvidenceMissing`) without a
+    /// rules require are attached first, even under a Red verdict,
+    /// so the override is refused (`GasEvidenceMissing`) without a
     /// covering pass; on refusal they are not kept. Every gated activity
     /// within the permit's reach
     /// is re-checked, so conflicting Active neighbours are suspended by the
@@ -924,10 +924,10 @@ impl SiteRuntime {
             PermitError::InvalidOverride("the active packs define no override rules".into())
         })?;
         // The permit's own evidence is synced for `now` before the rules
-        // read it; a refused override restores it (ruling T3-c: a refused
+        // read it; a refused override restores it (a refused
         // command changes nothing). Every permit is synced after success.
         // The evidence-linked controls the conditional rules require are
-        // attached first, even when the verdict is Red (ruling F2): a Red
+        // attached first, even when the verdict is Red: a Red
         // decision names no controls, but an override never covers gas.
         let before = self.permits.clone();
         let required = self.unattached_evidence_controls(id, now);

@@ -1,5 +1,4 @@
-//! The erasable texts of training records (competency design §5.2, ruling
-//! C9): a record's certificate reference and its withdrawal reason. The
+//! The erasable texts of training records (competency design §5.2): a record's certificate reference and its withdrawal reason. The
 //! event log carries only `sha256(salt ‖ text)` (64 lowercase hex), where
 //! `salt` is 16 random bytes (hex) drawn for that one text and kept here
 //! with it. Erasing the record's subject nulls both texts and both salts,

@@ -1236,7 +1236,7 @@ fn refused_transition_leaves_state_unchanged() {
     let activities: Vec<_> = rt.site.activities().cloned().collect();
     // An unauthorised Issue, an invalid Complete, an Issue of a running
     // permit and a refused override (`cse` is Active): each is refused
-    // and leaves every permit exactly as it was (ruling T3-c).
+    // and leaves every permit exactly as it was.
     let refusals = [
         rt.permit_transition(&alice(), &pid("far"), Transition::Issue, at(10, 0)),
         rt.permit_transition(&alice(), &pid("far"), Transition::Complete, at(10, 0)),

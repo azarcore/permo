@@ -2775,7 +2775,7 @@ async fn non_member_valid_ticket_not_consumed(pool: PgPool) {
     assert_eq!(resp["event"]["outcome"]["state"], "requested", "{resp}");
 }
 
-/// The client says which statement it showed (ruling S20): a hash that is
+/// The client says which statement it showed: a hash that is
 /// not the site's current statement for the action (an outdated text) is
 /// recorded as `StatementMismatch`, the ticket consumed and the permit
 /// unchanged; a malformed hash is `422` and consumes nothing.
@@ -3349,8 +3349,8 @@ fn ticket_req(token: &str, pw: &str, ip: &str) -> Request<Body> {
     )
 }
 
-/// Re-authentication is throttled per account, apart from logins (ruling
-/// S19): five wrong passwords block that account's signing tickets from
+/// Re-authentication is throttled per account, apart from logins:
+/// five wrong passwords block that account's signing tickets from
 /// any address, but neither its login nor another account's tickets.
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn reauth_failures_throttled_per_account(pool: PgPool) {
@@ -3395,7 +3395,7 @@ async fn reauth_failures_throttled_per_account(pool: PgPool) {
 
 /// Anonymous login failures (for the username and from the address) never
 /// block a signed-in person's re-authentication, so stop-work and override
-/// signing cannot be locked out by anonymous guessing (ruling S19).
+/// signing cannot be locked out by anonymous guessing.
 #[sqlx::test(migrations = "../permo-store/migrations")]
 async fn anonymous_lockout_does_not_block_reauth(pool: PgPool) {
     let (app, _clock) = throttled_app(store_of(pool).await);

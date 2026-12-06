@@ -4,13 +4,13 @@
 
 ## 1. Intent
 
-The owner wants to *see the tool*: the server, engine and safety workflow are built (Plans 1–3b) but nothing shows them. This is the first real version of the product's web app (not a throwaway), the one a site crew, an area authority and a buyer in a demo would use. It must make the core promise visible: **which spaces are safe for which work, right now, and why** — and let people run the permit workflow (request → approve → issue, signing, handover, override) end to end against the real server.
+The owner wants to *see the tool*: the server, engine and safety workflow are built but nothing shows them. This is the first real version of the product's web app (not a throwaway), the one a site crew, an area authority and a buyer in a demo would use. It must make the core promise visible: **which spaces are safe for which work, right now, and why** — and let people run the permit workflow (request → approve → issue, signing, handover, override) end to end against the real server.
 
 Success: on the demo building, someone opens the app, picks "hot work", sees the plant room red because gas-line work is active, clicks it and reads why; then walks a permit through its life, signing each step, and watches a second window update live without refreshing.
 
 ## 2. Goals
 
-- The v1 screens from parent spec §11, plus the Plan 3b workflow:
+- The v1 screens from parent spec §11, plus the safety workflow:
   1. **Sign in** (username + password → token).
   2. **Site picker** (sites the user is a member of, with their roles).
   3. **Site 3D view**: spaces drawn from the site model, coloured green / conditional / red for a chosen work type and time; click a space → the server's decision with reasons and required controls. Level filter (show one floor / all). Active permits and closed areas drawn as volumes.
@@ -21,7 +21,7 @@ Success: on the demo building, someone opens the app, picks "hot work", sees the
   8. **Overrides report** (site-admin / area-authority).
   9. **"Check here"** — phone-first screen: pick a space (list or map tap), pick a work type → verdict + reasons, recorded as a check.
   10. **Live**: every screen updates from the site event stream; a second window reflects changes within ~1 s.
-  11. **Close / reopen an area** (site-admin / area-authority): label, volume (pick a space or numeric box), window — the demo's "evacuate the plant room → everything there turns red" moment. *(Builder's-check call: added because it is a core safety action and the 3D view already draws closed areas.)*
+  11. **Close / reopen an area** (site-admin / area-authority): label, volume (pick a space or numeric box), window — the demo's "evacuate the plant room → everything there turns red" moment. *(Design-review call: added because it is a core safety action and the 3D view already draws closed areas.)*
   12. **Confirm a control** (e.g. fire watch, gas test) on a permit whose decision is conditional, by a holder of the matching role. *(Call: needed so "conditional" can be completed in the UI.)*
 - Works on desktop and phone (responsive; "check here" designed for phone first).
 - Accessible: verdict always shown as colour **and** label/icon (colour-blind safe), keyboard usable, readable contrast; WCAG 2.1 AA as the target.
@@ -80,7 +80,7 @@ The UI needs data the API doesn't expose yet. Each is read-only, member-only (40
 - Events invalidate the relevant queries (permits, verdict map, overrides) — the UI re-fetches the server's view rather than applying events itself (keeps "UI never decides").
 - A visible **live indicator**. When not live for >~20 s (missed keep-alives) or on error, all verdict colours turn grey "not current" until fresh data arrives.
 
-### 7.3a Resolved details (from the builder check)
+### 7.3a Resolved details (from design review)
 - **Signed vs unsigned** (fixed by the server): every permit transition — including `handover`, `accept_handover`, `withdraw_handover`, `suspend`, `resume` — plus confirm control, override and pack activation are signed (statement + password). Unsigned: sign in, create permit, record a check, close/reopen area, grant/revoke role, all reads.
 - **Paths**: the stream is `GET /api/sites/{site}/stream?from=<seq>`; all site routes are under `/api/sites/{site}/…`.
 - **Time and ticks**: the stream carries `ticked` events (with `changed` permit ids) at the server's tick interval. When the time selector is "now", the verdict map re-queries on every `ticked` event and at least every 60 s; a selected future/past time re-queries only on relevant events (permit, area, pack changes).

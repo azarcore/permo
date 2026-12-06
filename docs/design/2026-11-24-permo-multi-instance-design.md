@@ -1,15 +1,15 @@
-# Permo Multi-Instance Servers (Plan 3c, part 1): Design
+# Permo Multi-Instance Servers (part 1 of the server hardening work): Design
 
 **Status:** approach chosen by the owner on 2026-11-24 ("A, any instance writes").
 **Builds on:** `2026-11-22-permo-platform-design.md`: §7.4 (per-site serialised writer plus advisory lock), §7.5 (time and freshness), §15.10 (multiple instances in both deployment modes) and §15.11 (certification readiness). Every rule there still binds.
 
 ## 1. Intent
 
-Today a Permo database is served by exactly one server process. `serve` takes a database-wide advisory lock at startup (`Store::acquire_instance_lock`), and a second instance is refused. That was a deliberate stopgap: hazard H7 (clock skew between instances) is marked "avoided for now, deferred to plan 3c".
+Today a Permo database is served by exactly one server process. `serve` takes a database-wide advisory lock at startup (`Store::acquire_instance_lock`), and a second instance is refused. That was a deliberate stopgap: hazard H7 (clock skew between instances) is marked "avoided for now, deferred".
 
 The platform design promises multiple instances in both the hosted and the self-hosted modes (§15.10). They are needed for availability (one instance can restart while another serves) and for load. This design delivers that.
 
-Plan 3c was a bundle of five items. The owner chose to split it and start with multi-instance. The other four are out of scope here (§3).
+The server hardening work was a bundle of five items. The owner chose to split it and start with multi-instance. The other four are out of scope here (§3).
 
 **Success:**
 - Two or more `permo serve` processes run against one database behind any plain load balancer.
@@ -115,7 +115,7 @@ New requirements go into `docs/safety/requirements.md`, each traced to tests by 
 - **SR-SRV-015:** every instance's live streams deliver events recorded by any instance, gap-free, duplicate-free and in order. A lost notification is recovered by catch-up.
 - **SR-SRV-016:** an instance whose clock differs from the database's by more than 30 s refuses to start; above 2 s it warns.
 
-H7 moves to "mitigated (plan 3c)" in `docs/safety/hazard-log.md`.
+H7 moves to "mitigated" in `docs/safety/hazard-log.md`.
 
 ## 8. Testing
 
@@ -143,12 +143,12 @@ There is also one browser test in two-instance mode: a permit is requested throu
 - The listener's reconnect back-off.
 - The test harness layout.
 
-## 11. Rules settled after the builder check
+## 11. Rules settled after design review
 
 1. **Pre-checks run under the lock.**
    - Every check `SiteService::execute` makes before it evaluates runs inside the locked transaction, after catch-up, on the transaction's own connection. That covers `require_actors`, `require_live_admin_left` and the pack lookup for `ActivatePacks`.
    - Two `RevokeRole` commands on one site are therefore serialised, so `LastLiveAdmin` holds across instances.
-   - Erasing or disabling an account is not a site write and takes no site lock. Its race with a site write is the same residual recorded in the server-core ledger ("erase_actor races LastLiveAdmin check"). It is not new, and it stays out of scope.
+   - Erasing or disabling an account is not a site write and takes no site lock. Its race with a site write is the same residual as in the server core ("erase_actor races LastLiveAdmin check"). It is not new, and it stays out of scope.
    - No pool read happens while the transaction holds its connection (no deadlock on a small pool).
 2. **Your own writes never seem to vanish.** This is the reasonable-person reading of "never notice".
    - Every write response already carries the new `seq`.

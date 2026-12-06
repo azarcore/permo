@@ -1,7 +1,7 @@
 // Restates: platform design §15.9 (only a human with the override-authority
 // role; reason, category, re-authentication, a time limit; the verdict stays
-// red; conflicting active permits suspended; a dedicated report; ruling S11
-// return to the gate, ruling S18 not an approval); SR-OVR-001 (when an
+// red; conflicting active permits suspended; a dedicated report; on expiry, a
+// return to the gate, not an approval); SR-OVR-001 (when an
 // override is allowed: a red verdict, from requested, approved or suspended
 // only, within the window; reason 1-500 characters, a category, 1 to the
 // site's maximum minutes), SR-OVR-002 (conflicting active neighbours are

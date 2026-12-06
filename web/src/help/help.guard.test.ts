@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 
 /** Files (relative to `src/`) allowed to render a PageHeader with no `help`. */
 const NO_HELP_HEADER: readonly string[] = [
-  // The site picker is not inside a site; help is site-scoped (ruling P2).
+  // The site picker is not inside a site; help is site-scoped.
   "screens/SitePicker.tsx",
 ];
 

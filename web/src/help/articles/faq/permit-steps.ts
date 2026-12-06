@@ -9,7 +9,7 @@
 // `admissible` (which step from which state; an ended window refuses Issue
 // and Resume; cancel from draft or approved, reject from requested, close
 // from awaiting close or expired; resume of a permit overridden from
-// requested needs approval first, ruling S18 / SR-OVR-001); SR-ENG-010 (an
+// requested needs approval first, SR-OVR-001); SR-ENG-010 (an
 // expired permit keeps blocking until closed), SR-ISO-004 (and keeps its
 // isolations); SR-PMT-002/003 (a refused approval leaves the permit
 // requested; Blocked), platform design §7.4 (approved permits marked

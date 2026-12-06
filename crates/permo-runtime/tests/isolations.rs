@@ -808,7 +808,7 @@ fn locked_out(systems: &[&str]) -> RuntimeError {
     })
 }
 
-/// Probe A (ruling R14): live work on a system already locked out is Red
+/// Probe A: live work on a system already locked out is Red
 /// with `SystemLockedOut`, and an emergency override refuses to cover it —
 /// so an isolated crew can then work on the system without a live crew
 /// beside them.
@@ -881,7 +881,7 @@ fn sr_iso_009_override_refused_for_locked_out_live_work() {
     assert!(!rt.can_override(&oscar(), &pid("live"), at(8, 5)));
 }
 
-/// Probe B (ruling R14): a permit overridden for an unrelated conflict that
+/// Probe B: a permit overridden for an unrelated conflict that
 /// needs a system live is suspended by the system as soon as that system
 /// starts being held.
 #[test]
@@ -973,7 +973,7 @@ fn sr_iso_009_lock_suspends_overridden_live_work() {
     );
 }
 
-/// Probe C (ruling R15): a permit created under a pack version that
+/// Probe C: a permit created under a pack version that
 /// requires isolation for its type stays required after a pack bump.
 #[test]
 fn sr_iso_006_request_refused_after_pack_bump() {
@@ -996,7 +996,7 @@ fn sr_iso_006_request_refused_after_pack_bump() {
     assert_eq!(state(&rt, "elec"), PermitState::Draft);
 }
 
-/// Ruling R16: while any certificate is not Removed, the packs activated
+/// While any certificate is not Removed, the packs activated
 /// must keep the isolation statements (a loss report, a leave and a removal
 /// must stay signable).
 #[test]

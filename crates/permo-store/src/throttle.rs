@@ -1,7 +1,7 @@
 //! Login and re-authentication throttling, kept in the database
 //! (`login_attempts`).
 //!
-//! Two independent kinds of attempt (column `kind`, ruling S19):
+//! Two independent kinds of attempt (column `kind`):
 //!
 //! - **Login** (`POST /api/auth/token`, [`Store::begin_login`]): blocked while
 //!   the username **or** the client IP bucket has at least [`MAX_FAILURES`]

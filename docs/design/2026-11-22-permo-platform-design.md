@@ -293,11 +293,11 @@ Active/Suspended ─window ends─▶ Expired ─close─▶ Closed
 
 **Decided:** Rust server; approach C; core/module/pack split as above; fail-closed semantics; lattice combination; per-site serialised writer + advisory lock; PostgreSQL event log; Axum; TypeScript + three.js UI; v1 scope in §9; launch demo on the facility-maintenance pack.
 
-**Decided after builder review:** see §15 (each marked as the designer's call unless noted).
+**Decided after design review:** see §15 (each marked as the designer's call unless noted).
 
 **Left to the builder:** exact crate APIs and naming; choice of geometry/intersection library (`parry3d`, own implementation, `rstar` for indexing) provided over-approximation holds; TOML schema details for packs and scenarios; UI framework around three.js; migration tooling; how expired-but-unclosed permits are surfaced in UI.
 
-## 15. Rules settled after builder review
+## 15. Rules settled after design review
 
 Each item below is the **designer's call** unless marked otherwise; the product owner can override any of them.
 

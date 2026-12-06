@@ -1,4 +1,4 @@
-# Permo Engine Upgrades by Upgrade Event (Plan 3c, part 2): Design
+# Permo Engine Upgrades by Upgrade Event (part 2 of the server hardening work): Design
 
 **Status:** approach chosen by the owner on 2026-12-01 ("B, upgrade event").
 **Builds on:**
@@ -145,7 +145,7 @@ The hazard log gains an entry for "an upgrade changes a decision silently", miti
 4. **Older instances drain** (`503 upgraded`, readiness "draining") rather than crash or quarantine.
 5. **Version `0.3.0` with no decision change** in this plan, so the machinery is exercised safely.
 
-## 8. Rules settled after the builder check (these supersede §4 where they differ)
+## 8. Rules settled after design review (these supersede §4 where they differ)
 
 1. **Two kinds of upgrade, declared by the new engine.**
    - Each entry of `ENGINE_HISTORY` states whether the running engine **replays it exactly**, meaning it is decision-equivalent and command-equivalent.

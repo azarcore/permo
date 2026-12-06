@@ -283,6 +283,9 @@ impl TextRow {
                     .find(|r| r.id.as_str() == record)?
                     .actor
                     .clone();
+                // The store keeps only the hash when `subject` is erased
+                // (read in the write transaction, see
+                // `SiteWrite::put_training_withdrawal`).
                 Some(TextRow::Withdrawal {
                     record: record.clone(),
                     actor: subject,

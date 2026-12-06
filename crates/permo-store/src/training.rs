@@ -132,7 +132,11 @@ impl SiteWrite {
 
     /// Keeps the withdrawal reason of record `record` (subject `actor`) of
     /// this site, in the write's transaction (a row is created for a record
-    /// that has none).
+    /// that has none). When the subject is already erased only the event's
+    /// hash is kept: no reason text and no salt, as erasure would have left
+    /// them. The subject's row is read `FOR SHARE`, so an erasure running
+    /// at the same time either finishes first (and is seen here) or waits
+    /// for this write and then nulls the row.
     pub async fn put_training_withdrawal(
         &mut self,
         record: &str,
@@ -140,6 +144,17 @@ impl SiteWrite {
         reason: &SaltedText,
     ) -> Result<(), StoreError> {
         let site = self.site().clone();
+        let erased: Option<bool> = sqlx::query_scalar(
+            "SELECT erased_at IS NOT NULL FROM actors WHERE actor_id = $1 FOR SHARE",
+        )
+        .bind(actor.as_str())
+        .fetch_optional(self.conn())
+        .await?;
+        let (text, salt) = if erased.unwrap_or(false) {
+            (None, None)
+        } else {
+            (Some(&reason.text), Some(&reason.salt))
+        };
         sqlx::query(
             "INSERT INTO training_texts \
              (site_id, record_id, actor_id, withdrawal_reason, reason_salt) \
@@ -151,8 +166,8 @@ impl SiteWrite {
         .bind(site.as_str())
         .bind(record)
         .bind(actor.as_str())
-        .bind(&reason.text)
-        .bind(&reason.salt)
+        .bind(text)
+        .bind(salt)
         .execute(self.conn())
         .await?;
         Ok(())

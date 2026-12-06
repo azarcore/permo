@@ -290,6 +290,34 @@ fn current_is_earliest_expiring_with_id_tiebreak() {
     );
 }
 
+/// Ties go to the lower record number, not the lower string: TR-9 comes
+/// before TR-10.
+#[test]
+fn current_tiebreak_is_numeric() {
+    let mut book = CompetencyBook::new();
+    let p = packs();
+    let now = at(2026, 5, 1, 9, 0, 0);
+    let course = c("gas-testing");
+    for i in 1..=10 {
+        let who = if i >= 9 { "ann" } else { "bob" };
+        book.record(
+            &p,
+            &a(who),
+            &course,
+            d(2026, 4, 1),
+            Some(d(2026, 12, 1)),
+            "h".into(),
+            &a("boss"),
+            now,
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        book.current(&a("ann"), &course, now).unwrap().id,
+        TrainingRecordId::new("TR-9")
+    );
+}
+
 #[test]
 fn withdraw_unknown_refused() {
     let mut book = CompetencyBook::new();

@@ -6,6 +6,12 @@ use permo_pack::PackSet;
 
 use crate::model::{CompetencyError, TrainingRecord, Withdrawal};
 
+/// The `n` of record id `TR-<n>` (`None`, sorting first, for any other id:
+/// a record id is always generated as `TR-<n>`).
+fn record_number(id: &TrainingRecordId) -> Option<u64> {
+    id.as_str().strip_prefix("TR-")?.parse().ok()
+}
+
 /// Training records of one site. Every method validates before it changes
 /// anything. Signatures and roles are checked by the runtime.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -114,7 +120,8 @@ impl CompetencyBook {
     }
 
     /// The current record of `course` for `actor` that expires first (the
-    /// one whose lapse matters first); ties go to the lower record id.
+    /// one whose lapse matters first); ties go to the lower record number
+    /// (`TR-9` before `TR-10`).
     pub fn current(
         &self,
         actor: &ActorId,
@@ -124,7 +131,7 @@ impl CompetencyBook {
         self.records
             .iter()
             .filter(|r| &r.actor == actor && &r.course == course && r.is_current(now))
-            .min_by(|a, b| (a.expires_on, &a.id).cmp(&(b.expires_on, &b.id)))
+            .min_by_key(|r| (r.expires_on, record_number(&r.id), &r.id))
     }
 
     /// The courses among `courses` that `actor` has no current record of.

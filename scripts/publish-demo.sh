@@ -35,19 +35,20 @@ done
 ORIGIN=""
 if [ "$DRY_RUN" -eq 0 ]; then
   ORIGIN=$(git remote get-url origin 2>/dev/null || true)
-  case "$ORIGIN" in
-    https://github.com/$EXPECTED_REPO | https://github.com/$EXPECTED_REPO.git | \
-      git@github.com:$EXPECTED_REPO | git@github.com:$EXPECTED_REPO.git | \
-      ssh://git@github.com/$EXPECTED_REPO | ssh://git@github.com/$EXPECTED_REPO.git) ;;
-    "")
-      echo "publish-demo: no origin remote; a real publish pushes to github.com/$EXPECTED_REPO" >&2
-      exit 1
-      ;;
-    *)
-      echo "publish-demo: origin is $ORIGIN, not github.com/$EXPECTED_REPO; refusing to publish" >&2
-      exit 1
-      ;;
-  esac
+  if [ -z "$ORIGIN" ]; then
+    echo "publish-demo: no origin remote; a real publish pushes to github.com/$EXPECTED_REPO" >&2
+    exit 1
+  fi
+  # https, ssh:// and scp-style URLs: drop the scheme and any user, then
+  # compare host and path.
+  where=${ORIGIN#*://}
+  where=${where#*@}
+  where=${where%.git}
+  where=${where/github.com:/github.com/}
+  if [ "$where" != "github.com/$EXPECTED_REPO" ]; then
+    echo "publish-demo: origin is $ORIGIN, not github.com/$EXPECTED_REPO; refusing to publish" >&2
+    exit 1
+  fi
 fi
 
 # Publish only what is committed, so the live demo matches a known commit.

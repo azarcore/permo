@@ -154,8 +154,9 @@ pub const GAS_TESTER: &str = "gas-tester";
 /// had a [`SITE_ADMIN`] alternative before competency): recording gas
 /// tests, the isolation-authority commands, and closing and reopening
 /// areas. While such a role requires courses, the admin needs them current
-/// (competency design §5.3); every other pack role needs a grant (owner
-/// decision 2026-12-06).
+/// (competency design §5.3). The stand-in counts in those jobs only: any
+/// other step naming one of these roles, and every other pack role, needs
+/// a grant (owner decision 2026-12-06).
 pub const ADMIN_STANDS_IN_FOR: [&str; 3] = [GAS_TESTER, ISOLATION_AUTHORITY, AREA_AUTHORITY];
 
 /// The gas actions, each signed with a pack statement.
@@ -244,14 +245,16 @@ impl SiteRuntime {
     /// The context of `id` acting at `now` with the `granted` roles
     /// (competency design §5.3): a granted role is usable when every course
     /// it requires in the active packs is current; the site admin is always
-    /// usable. The admin stands in only for the pack roles it always could
-    /// ([`ADMIN_STANDS_IN_FOR`], owner decision 2026-12-06): it acts in each
-    /// of those with requirements once they are all current. Its training
-    /// gives it no other pack role: those need a grant. `held` is every
-    /// granted role and, for the admin, each of those stand-in roles with
-    /// requirements, current or not: the admin does that job like anyone
-    /// else, so can always stop work done in it. `lapsed` names the missing
-    /// courses of each held role that is not usable.
+    /// usable. `held` is every granted role; `lapsed` names the missing
+    /// courses of each held role that is not usable. The admin stands in
+    /// only for the pack roles it always could ([`ADMIN_STANDS_IN_FOR`],
+    /// owner decision 2026-12-06): each of those with requirements that it
+    /// is not granted goes in `stand_in`, with its missing courses, which
+    /// only the checks of those roles' named jobs consult
+    /// ([`ActorContext::in_named_job`]). So the admin does those jobs with
+    /// the training like anyone else, can always do their risk-reducing
+    /// forms (it holds the stand-in role, current or not), and its training
+    /// gives it no other step naming any pack role: those need a grant.
     pub fn actor_context(
         &self,
         id: &ActorId,
@@ -260,43 +263,47 @@ impl SiteRuntime {
     ) -> ActorContext {
         let packs = self.site.packs();
         let admin = granted.iter().any(|r| r.as_str() == SITE_ADMIN);
-        // Each granted role, then (for the admin) each stand-in role with
-        // requirements as an acting role.
-        let acting: Vec<RoleId> = ADMIN_STANDS_IN_FOR
+        let missing = |role: &RoleId| {
+            if role.as_str() == SITE_ADMIN {
+                BTreeSet::new()
+            } else {
+                self.competency.missing(id, &packs.role_requires(role), now)
+            }
+        };
+        let stand_in = ADMIN_STANDS_IN_FOR
             .iter()
             .map(|r| RoleId::new(*r))
             .filter(|r| admin && !granted.contains(r))
             .filter(|r| !packs.role_requires(r).is_empty())
+            .map(|r| {
+                let courses = missing(&r);
+                (r, courses)
+            })
             .collect();
-        let mut held = granted;
-        held.extend(acting);
         let mut roles = BTreeSet::new();
         let mut lapsed = BTreeMap::new();
-        for role in held.iter().cloned() {
-            let missing = if role.as_str() == SITE_ADMIN {
-                BTreeSet::new()
-            } else {
-                self.competency
-                    .missing(id, &packs.role_requires(&role), now)
-            };
-            if missing.is_empty() {
+        for role in granted.iter().cloned() {
+            let courses = missing(&role);
+            if courses.is_empty() {
                 roles.insert(role);
             } else {
-                lapsed.insert(role, missing);
+                lapsed.insert(role, courses);
             }
         }
         ActorContext {
             id: id.clone(),
             roles,
-            held,
+            held: granted,
             lapsed,
+            stand_in,
         }
     }
 
     /// The roles that may do the job of `role`, one of
     /// [`ADMIN_STANDS_IN_FOR`]: `role`, and the site admin while `role`
-    /// requires no course (with requirements, the admin acts in it only with
-    /// its training, competency design §5.3).
+    /// requires no course (with requirements, the admin stands in for it
+    /// with its training, through [`ActorContext::in_named_job`]; competency
+    /// design §5.3). Only the checks of those named jobs use this.
     pub fn pack_role_job(&self, role: &'static str) -> Vec<&'static str> {
         if self
             .site
@@ -313,7 +320,10 @@ impl SiteRuntime {
     /// Role check of the isolation-authority commands (define, retire, plan,
     /// lock, verify, remove).
     fn require_isolation_authority(&self, actor: &ActorContext) -> Result<(), RuntimeError> {
-        require_role(actor, &self.pack_role_job(ISOLATION_AUTHORITY))
+        require_role(
+            &actor.in_named_job(),
+            &self.pack_role_job(ISOLATION_AUTHORITY),
+        )
     }
 
     /// Records `actor` passing `course` (competency assessor or site admin,
@@ -363,9 +373,10 @@ impl SiteRuntime {
     }
 
     /// Whether `actor` may reopen an area closure: an area authority, or
-    /// the site admin while that role requires no course.
+    /// the site admin (while that role requires courses, standing in for it
+    /// with them current; a named job, [`ActorContext::in_named_job`]).
     pub fn may_reopen_area(&self, actor: &ActorContext) -> Result<(), RuntimeError> {
-        require_role(actor, &self.pack_role_job(AREA_AUTHORITY))
+        require_role(&actor.in_named_job(), &self.pack_role_job(AREA_AUTHORITY))
     }
 
     /// Whether `actor` may close an area: an area authority or the site
@@ -1260,7 +1271,8 @@ impl SiteRuntime {
             now,
         )?;
         let (id, pass) = (test.id.clone(), test.outcome == Outcome::Pass);
-        if pass && let Err(e) = require_role(actor, &self.pack_role_job(GAS_TESTER)) {
+        if pass && let Err(e) = require_role(&actor.in_named_job(), &self.pack_role_job(GAS_TESTER))
+        {
             self.gas = before;
             return Err(e);
         }

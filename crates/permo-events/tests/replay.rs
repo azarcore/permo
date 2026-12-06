@@ -4912,6 +4912,79 @@ fn sr_cmp_004_recorded_admin_issue_without_grant_rejected() {
     assert_tamper_rejected_on_apply(&day, issue + 1, bodies, "does not hold role issuer");
 }
 
+/// A new site under the live pack changed so that `area-authority`
+/// requires `permit-issuer` (the shipped pack's requires none).
+fn strict_area_log() -> Log {
+    let mut s = sources();
+    let roles = s["roles.toml"].replace(
+        "id = \"area-authority\"\nname = \"Area authority\"\n",
+        "id = \"area-authority\"\nname = \"Area authority\"\nrequires = [\"permit-issuer\"]\n",
+    );
+    assert_ne!(roles, s["roles.toml"]);
+    s.insert("roles.toml".into(), roles);
+    let strict = pin_of(&s);
+    let resolver = MemoryResolver(BTreeMap::from([(strict.clone(), s)]));
+    let mut created = site_created();
+    if let EventBody::SiteCreated { packs, .. } = &mut created {
+        *packs = vec![strict];
+    }
+    let state = SiteState::create(&created, &resolver).unwrap();
+    Log {
+        state,
+        bodies: vec![created],
+        resolver,
+    }
+}
+
+/// Owner decision 2026-12-06, narrowed after the final review
+/// (SR-CMP-004): the admin's stand-in role counts only for the named jobs.
+/// Under a pack where `area-authority` requires `permit-issuer`, the admin
+/// with that course current but no area-authority grant is refused an
+/// approval live, and a log in which it approves (the approval taken from
+/// a copy of the site where it was granted the role) is refused on
+/// recorded apply: the admin does not hold the area authority role.
+#[test]
+fn sr_cmp_004_recorded_admin_approve_via_stand_in_rejected() {
+    let mut log = strict_area_log();
+    log.grant(at(7, 0), "alice", "requester");
+    let training = support::role_training(&log.state, "root", "area-authority", at(7, 0));
+    assert!(!training.is_empty());
+    log.run_all(at(7, 0), training);
+    log.create(at(7, 5), "gm", "general-maintenance", plant_room());
+    log.transition(at(7, 10), "alice", "gm", Transition::Request);
+    let now = at(7, 20);
+    let approve = Command::Transition {
+        permit: PermitId::new("gm"),
+        transition: Transition::Approve,
+        signature: None,
+    };
+    // Live, the trained admin is refused the approval without the grant.
+    let refused = executed(&mut log.state.clone(), "root", approve.clone(), now);
+    assert_eq!(outcome_any(&refused), err("Forbidden"));
+    // With the grant (in a copy), the admin approves.
+    let mut granted = log.state.clone();
+    let grant = executed(
+        &mut granted,
+        "root",
+        Command::GrantRole {
+            actor: ActorId::new("root"),
+            role: RoleId::new("area-authority"),
+        },
+        now,
+    );
+    assert_eq!(outcome_any(&grant), OutcomeDto::Ok);
+    let forged = executed(&mut granted, "root", approve, now);
+    assert_eq!(outcome(&forged), state("approved"));
+    assert_eq!(
+        forged.effects().unwrap().signer_role.as_deref(),
+        Some("area-authority")
+    );
+    let mut bodies = log.bodies.clone();
+    bodies.push(forged);
+    let i = bodies.len() - 1;
+    assert_tamper_rejected_on_apply(&log, i, bodies, "does not hold role area-authority");
+}
+
 /// A tampered log refused on recorded apply (`Inconsistent` at event `i`,
 /// the reason containing `why`). Its decisions may still replay (a
 /// recorded signer role is not an input), so replay is not checked.

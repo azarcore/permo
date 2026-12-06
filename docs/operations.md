@@ -627,7 +627,11 @@ isolation steps) and area authority (closing and reopening an area). When such
 a role requires training, the admin needs it current like anyone else (a
 passing gas test needs Gas testing, an isolation step Isolation
 authorisation), and the log records them in that role; after a lapse they can
-still stop work in it (a failing gas test). Every other pack role, issuer,
+still stop work in it (a failing gas test). The stand-in counts only in those
+jobs: an admin with the area authority's training but no `area-authority`
+grant can close and reopen areas, yet is refused (`Forbidden`) approving,
+rejecting, cancelling, suspending or closing a permit, confirming a barrier,
+and making someone else's permit leave an isolation. Every other pack role, issuer,
 fire watch, override authority and requester among them, needs a grant, the
 admin's included: training alone gives the admin nothing, so an admin with
 current Permit issuer authorisation but no `issuer` grant is refused Issue

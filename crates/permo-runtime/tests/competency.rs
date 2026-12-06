@@ -49,6 +49,7 @@ const BUILDING: &str = concat!(
 const HOT: &str = "facility-maintenance/hot-work";
 const GENERAL: &str = "facility-maintenance/general-maintenance";
 const CONFINED: &str = "facility-maintenance/confined-space-entry";
+const HEIGHT: &str = "facility-maintenance/work-at-height";
 const PLANT: &str = "L2-plant-room";
 const OFFICE: &str = "L2-office";
 
@@ -442,12 +443,15 @@ fn sr_cmp_004_admin_needs_role_training() {
     // An admin who also holds gas-tester, with no gas-testing course.
     let ada = who(&rt, "ada", &["site-admin", "gas-tester"], at(9, 0));
     assert!(ada.roles.contains(&role("site-admin")));
-    // The admin holds the pack roles it stands in for that have
-    // requirements, current or not, and no other pack role.
+    // The admin stands in for the pack roles of its named jobs that have
+    // requirements, current or not (in those jobs only), and holds no
+    // other pack role.
     let plain = who(&rt, "ada", &["site-admin"], at(9, 0));
-    assert!(plain.held.contains(&role("gas-tester")));
-    assert!(plain.held.contains(&role("isolation-authority")));
-    assert!(!plain.roles.contains(&role("gas-tester")));
+    assert!(plain.stand_in.contains_key(&role("gas-tester")));
+    assert!(plain.stand_in.contains_key(&role("isolation-authority")));
+    assert!(!plain.held.contains(&role("gas-tester")));
+    assert!(!plain.in_named_job().roles.contains(&role("gas-tester")));
+    assert!(plain.in_named_job().held.contains(&role("gas-tester")));
     assert!(!plain.held.contains(&role("issuer")));
     assert!(!plain.held.contains(&role("fire-watch")));
     assert!(!plain.held.contains(&role("requester")));
@@ -468,11 +472,12 @@ fn sr_cmp_004_admin_needs_role_training() {
         training_not_current("isolation-authority", &["isolation-authorisation"])
     );
 
-    // With the course current, the admin acts in the role and passes.
+    // With the course current, the admin stands in for the role in its
+    // job and passes.
     current(&mut rt, "ada", "gas-testing");
     let admin = who(&rt, "ada", &["site-admin"], at(9, 30));
-    assert!(admin.roles.contains(&role("gas-tester")));
-    assert!(admin.held.contains(&role("gas-tester")));
+    assert!(admin.in_named_job().roles.contains(&role("gas-tester")));
+    assert!(!admin.roles.contains(&role("gas-tester")));
     rt.record_gas_test(&admin, &sp(OFFICE), clean(), "PID-7".into(), at(9, 30))
         .unwrap();
 }
@@ -771,15 +776,16 @@ fn acting_admin_can_always_stop_the_work() {
     );
     let ada = |rt: &SiteRuntime, now| who(rt, "ada", &["site-admin"], now);
     let a = ada(&rt, at(23, 0));
-    assert!(a.roles.contains(&role("gas-tester")));
+    assert!(a.in_named_job().roles.contains(&role("gas-tester")));
     rt.record_gas_test(&a, &sp(OFFICE), clean(), "PID-7".into(), at(23, 0))
         .unwrap();
 
-    // After the training lapses, the admin still holds the role: it records
-    // a failing test (making the space unsafe) but cannot pass one.
+    // After the training lapses, the admin still stands in for the role:
+    // it records a failing test (making the space unsafe) but cannot pass
+    // one.
     let a = ada(&rt, next_day(0, 40));
-    assert!(a.held.contains(&role("gas-tester")));
-    assert!(!a.roles.contains(&role("gas-tester")));
+    assert!(a.in_named_job().held.contains(&role("gas-tester")));
+    assert!(!a.in_named_job().roles.contains(&role("gas-tester")));
     rt.record_gas_test(
         &a,
         &sp(OFFICE),
@@ -812,8 +818,8 @@ fn sr_cmp_004_trained_admin_does_not_stand_in_for_issuer_or_fire_watch() {
         assert!(!ada.held.contains(&role(r)), "{r}");
         assert!(!ada.lapsed.contains_key(&role(r)), "{r}");
     }
-    assert!(ada.held.contains(&role("gas-tester")));
-    assert!(ada.held.contains(&role("isolation-authority")));
+    assert!(ada.stand_in.contains_key(&role("gas-tester")));
+    assert!(ada.stand_in.contains_key(&role("isolation-authority")));
 
     let alice = who(&rt, "alice", &["requester"], at(7, 0));
     let bob = who(&rt, "bob", &["area-authority"], at(7, 10));
@@ -1167,4 +1173,123 @@ fn sr_cmp_005_permit_from_old_pack_stays_exempt_after_activation() {
     create(&mut rt, "new", HOT, "carol", near_plant_room(), win(8, 12));
     let r = go(&mut rt, &carol, "new", Transition::Request, at(8, 10));
     assert_eq!(refused(r), holder_not_current(&["hot-work"]));
+}
+
+/// Owner decision 2026-12-06, narrowed after the final review
+/// (SR-CMP-004, spec §5.3): the admin's stand-in role counts only for the
+/// named jobs, those that accepted the site admin before competency
+/// (closing and reopening areas, for the area authority). Under a pack
+/// where `area-authority` requires `permit-issuer`, an admin with that
+/// course current and no area-authority grant is refused (`Forbidden`)
+/// every other step naming the role: Approve, Reject, Cancel, Suspend and
+/// Close, confirming the barrier, and making another's permit leave an
+/// isolation (which never accepted the admin). It closes and reopens
+/// areas; after its course lapses it still closes one but cannot reopen.
+#[test]
+fn sr_cmp_004_admin_stands_in_for_area_authority_only_in_named_jobs() {
+    let mut rt = runtime_with(strict_packs());
+    current(&mut rt, "ann", "permit-issuer");
+    current(&mut rt, "ivan", "permit-issuer");
+    current(&mut rt, "alice", "hot-work");
+    // ada's permit-issuer lasts through 2026-11-23 only.
+    train(
+        &mut rt,
+        "ada",
+        "permit-issuer",
+        day(2025, 1, 10),
+        Some(day(2026, 11, 23)),
+    );
+    let forbidden = |roles: &[&str]| PermitError::Forbidden {
+        needed: roles.iter().map(|r| role(r)).collect(),
+    };
+    let ada = |rt: &SiteRuntime, now| who(rt, "ada", &["site-admin"], now);
+    let alice = who(&rt, "alice", &["requester"], at(7, 0));
+    let ann = who(&rt, "ann", &["area-authority"], at(7, 0));
+    let a = ada(&rt, at(7, 0));
+    assert!(!a.roles.contains(&role("area-authority")));
+    assert!(!a.held.contains(&role("area-authority")));
+    assert!(a.in_named_job().roles.contains(&role("area-authority")));
+    let office = space(&rt, OFFICE);
+
+    // Requested: Approve and Reject refused; Approved: Cancel refused.
+    create(&mut rt, "g1", GENERAL, "alice", office.clone(), win(13, 17));
+    go(&mut rt, &alice, "g1", Transition::Request, at(7, 0)).unwrap();
+    let r = go(&mut rt, &a, "g1", Transition::Approve, at(7, 1));
+    assert_eq!(refused(r), forbidden(&["area-authority"]));
+    let r = go(&mut rt, &a, "g1", Transition::Reject, at(7, 2));
+    assert_eq!(refused(r), forbidden(&["area-authority"]));
+    go(&mut rt, &ann, "g1", Transition::Approve, at(7, 3)).unwrap();
+    let r = go(&mut rt, &a, "g1", Transition::Cancel, at(7, 4));
+    assert_eq!(
+        refused(r),
+        forbidden(&["area-authority", "issuer", "requester"])
+    );
+    // Active: Suspend refused; AwaitingClose: Close refused.
+    let ivan = who(&rt, "ivan", &["issuer"], at(13, 0));
+    go(&mut rt, &ivan, "g1", Transition::Issue, at(13, 0)).unwrap();
+    let suspend = Transition::Suspend {
+        reason: "check".into(),
+    };
+    let a = ada(&rt, at(13, 10));
+    let r = go(&mut rt, &a, "g1", suspend, at(13, 10));
+    assert_eq!(refused(r), forbidden(&["area-authority", "issuer"]));
+    assert_eq!(state(&rt, "g1"), PermitState::Active);
+    let alice = who(&rt, "alice", &["requester"], at(13, 20));
+    go(&mut rt, &alice, "g1", Transition::Complete, at(13, 20)).unwrap();
+    let r = go(&mut rt, &a, "g1", Transition::Close, at(13, 30));
+    assert_eq!(refused(r), forbidden(&["area-authority"]));
+    assert_eq!(state(&rt, "g1"), PermitState::AwaitingClose);
+
+    // The barrier: work at height beside approved work at height.
+    let alice = who(&rt, "alice", &["requester"], at(7, 10));
+    for id in ["w1", "wah"] {
+        create(&mut rt, id, HEIGHT, "alice", office.clone(), win(8, 12));
+    }
+    go(&mut rt, &alice, "w1", Transition::Request, at(7, 10)).unwrap();
+    go(&mut rt, &ann, "w1", Transition::Approve, at(7, 11)).unwrap();
+    go(&mut rt, &alice, "wah", Transition::Request, at(7, 12)).unwrap();
+    go(&mut rt, &ann, "wah", Transition::Approve, at(7, 13)).unwrap();
+    let barrier = permo_core::ControlKindId::new("barrier-erected");
+    assert!(
+        rt.permits
+            .get(&pid("wah"))
+            .unwrap()
+            .controls
+            .iter()
+            .any(|c| c.control.kind == barrier)
+    );
+    let a = ada(&rt, at(7, 14));
+    let r = rt.confirm_control(&a, &pid("wah"), &barrier, at(7, 14));
+    assert_eq!(refused(r), forbidden(&["area-authority"]));
+    rt.confirm_control(&ann, &pid("wah"), &barrier, at(7, 15))
+        .unwrap();
+
+    // Leaving an isolation for another's permit never accepted the admin.
+    verified_lv_board(&mut rt, "C1");
+    rt.permit_create(
+        pid("p3"),
+        GENERAL,
+        ActorId::new("alice"),
+        office,
+        win(12, 14),
+        lv_board_isolated(),
+    )
+    .unwrap();
+    let cert = CertificateId::new("C1");
+    rt.join_isolation(&alice, &cert, &pid("p3")).unwrap();
+    let a = ada(&rt, at(10, 10));
+    let r = rt.leave_isolation(&a, &cert, &pid("p3"));
+    assert_eq!(refused(r), forbidden(&["area-authority"]));
+
+    // The named jobs: the admin closes and reopens areas while trained...
+    let a = ada(&rt, at(14, 0));
+    rt.may_close_area(&a).unwrap();
+    rt.may_reopen_area(&a).unwrap();
+    // ...and after the lapse still closes one, but cannot reopen it.
+    let a = ada(&rt, next_day(0, 30));
+    rt.may_close_area(&a).unwrap();
+    assert_eq!(
+        refused(rt.may_reopen_area(&a)),
+        training_not_current("area-authority", &["permit-issuer"])
+    );
 }

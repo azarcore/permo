@@ -1421,9 +1421,10 @@ fn syncs_evidence(body: &EventBody) -> bool {
 /// stands in for (`permo_runtime::ADMIN_STANDS_IN_FOR`), with, in an action
 /// that needs the role usable: the site admin while `role` requires no
 /// course (as before competency, so logs of packs without courses record
-/// the same signer), otherwise `role` itself, which the admin then acts in
-/// with its training (competency design §5.3). Every other pack role is
-/// recorded as itself and needs a grant, the admin's included.
+/// the same signer), otherwise `role` itself, which the admin then stands
+/// in for, in this job only, with its training (competency design §5.3).
+/// Every other pack role is recorded as itself and needs a grant, the
+/// admin's included.
 fn job_signer(roles: &RoleBook, after: &SiteState, by: &str, role: &'static str) -> String {
     let admin = roles.has(&ActorId::new(by), SITE_ADMIN);
     if admin && after.runtime.pack_role_job(role).contains(&SITE_ADMIN) {
@@ -1442,6 +1443,26 @@ fn held_signer(roles: &RoleBook, by: &str, role: &str) -> String {
     } else {
         role.to_string()
     }
+}
+
+/// Whether the event is one of the named jobs the site admin stands in for
+/// (`permo_runtime::ADMIN_STANDS_IN_FOR`; their checks accepted the site
+/// admin before competency): reopening an area, an isolation-authority
+/// command and recording a gas test. Only in these may a recorded signer
+/// role be the admin's stand-in role (closing an area and a failed or
+/// incomplete gas test record the admin as `site-admin`).
+fn named_job(body: &EventBody) -> bool {
+    matches!(
+        body,
+        EventBody::AreaReopened { .. }
+            | EventBody::SystemDefined { .. }
+            | EventBody::SystemRetired { .. }
+            | EventBody::IsolationPlanned { .. }
+            | EventBody::PointLocked { .. }
+            | EventBody::IsolationVerified { .. }
+            | EventBody::IsolationRemoved { .. }
+            | EventBody::GasTestRecorded { .. }
+    )
 }
 
 /// Whether the event's signer acted to make the site safer, so needed its
@@ -3205,14 +3226,19 @@ pub(crate) fn apply(
             return Err(fail(format!("signer role {role} on a failed command")));
         }
         // Re-derived from the recorded state at the event's time
-        // (competency design §5.3): the role held (for the admin, also a
-        // stand-in pack role with requirements, never another pack role),
-        // and usable, its courses current, unless the action makes the
-        // site safer.
+        // (competency design §5.3): the role held (for the admin, in a
+        // named job only, also the stand-in pack role; never in any other
+        // step), and usable, its courses current, unless the action makes
+        // the site safer.
         let Some(at) = body.now() else {
             return Err(fail(format!("signer role {role} without a command time")));
         };
         let ctx = state.ctx(by, at);
+        let ctx = if named_job(body) {
+            ctx.in_named_job()
+        } else {
+            ctx
+        };
         let role_id = RoleId::new(role.clone());
         if !ctx.held.contains(&role_id) {
             return Err(fail(format!("actor {by} does not hold role {role}")));

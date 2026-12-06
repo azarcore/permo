@@ -229,17 +229,21 @@ pub fn permit_activity_id(id: &PermitId) -> ActivityId {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActorContext {
     pub id: ActorId,
-    /// The usable roles: granted roles whose courses are all current, the
-    /// site admin, and the admin's acting roles. Risk-increasing actions
-    /// check these.
+    /// The usable roles: granted roles whose courses are all current, and
+    /// the site admin. Risk-increasing actions check these.
     pub roles: BTreeSet<RoleId>,
-    /// Every granted role, training current or not (and, for the site
-    /// admin, each pack role it stands in for that has requirements: gas
-    /// tester, isolation authority, area authority). Actions that make the
+    /// Every granted role, training current or not. Actions that make the
     /// site safer check these.
     pub held: BTreeSet<RoleId>,
     /// For each role held that is not usable: the courses not current.
     pub lapsed: BTreeMap<RoleId, BTreeSet<CourseId>>,
+    /// For the site admin: each pack role it stands in for that has
+    /// requirements and is not granted (gas tester, isolation authority,
+    /// area authority), with its courses not current (empty when usable).
+    /// Only the checks of those roles' named jobs consult these, through
+    /// [`ActorContext::in_named_job`]; every other check ignores them, so a
+    /// stand-in role never satisfies a step that needs a grant.
+    pub stand_in: BTreeMap<RoleId, BTreeSet<CourseId>>,
 }
 
 impl ActorContext {
@@ -250,7 +254,27 @@ impl ActorContext {
             held: roles.clone(),
             roles,
             lapsed: BTreeMap::new(),
+            stand_in: BTreeMap::new(),
         }
+    }
+
+    /// The context in one of the named jobs the site admin stands in for
+    /// (recording a gas test, the isolation-authority commands, closing and
+    /// reopening an area; competency design §5.3): each stand-in role is
+    /// held, and usable when its courses are current. Only the checks of
+    /// those jobs use it.
+    pub fn in_named_job(&self) -> ActorContext {
+        let mut ctx = self.clone();
+        for (role, missing) in &self.stand_in {
+            ctx.held.insert(role.clone());
+            if missing.is_empty() {
+                ctx.roles.insert(role.clone());
+            } else {
+                ctx.lapsed.insert(role.clone(), missing.clone());
+            }
+        }
+        ctx.stand_in.clear();
+        ctx
     }
 
     /// The shared role check of a risk-increasing action: the first of

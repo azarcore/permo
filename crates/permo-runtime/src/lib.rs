@@ -1494,6 +1494,54 @@ pub mod test_variant {
     }
 }
 
+#[cfg(all(feature = "test-support", not(debug_assertions)))]
+compile_error!(
+    "the `test-support` feature (test-only training helpers) must never be in a release build"
+);
+
+/// **Test-only** (feature `test-support`, or this crate's own unit tests):
+/// training records for tests whose actors sign in roles, or hold permit
+/// types, that require courses (competency design §5.3).
+#[cfg(any(test, feature = "test-support"))]
+#[allow(clippy::panic)]
+pub mod testing {
+    use std::collections::BTreeSet;
+
+    use chrono::Days;
+    use permo_core::{ActorId, CourseId, RoleId, Timestamp};
+    use permo_mod_permits::ActorContext;
+    use permo_pack::COMPETENCY_ASSESSOR;
+
+    use crate::SiteRuntime;
+
+    /// Records `actor` passing each of `courses` 30 days before `now` (the
+    /// course's default expiry), signed by a competency assessor at `now`:
+    /// current from before `now` until well after it.
+    pub fn train(rt: &mut SiteRuntime, actor: &str, courses: &[&str], now: Timestamp) {
+        let assessor = ActorContext::new(
+            ActorId::new("test-assessor"),
+            BTreeSet::from([RoleId::new(COMPETENCY_ASSESSOR)]),
+        );
+        let passed_on = now
+            .date_naive()
+            .checked_sub_days(Days::new(30))
+            .unwrap_or_else(|| panic!("no date 30 days before {now}"));
+        for c in courses {
+            if let Err(e) = rt.record_training(
+                &assessor,
+                &ActorId::new(actor),
+                &CourseId::new(*c),
+                passed_on,
+                None,
+                "0".repeat(64),
+                now,
+            ) {
+                panic!("training {actor} in {c}: {e}");
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1528,6 +1576,13 @@ mod tests {
         .unwrap();
         let model = load_site_model(Path::new(BUILDING)).unwrap();
         let mut rt = SiteRuntime::new(model, packs).unwrap();
+        // alice holds the hot work and confined-space entries.
+        testing::train(
+            &mut rt,
+            "alice",
+            &["hot-work", "confined-space-entry"],
+            at(6, 0),
+        );
         isolate_supply(&mut rt);
         rt
     }

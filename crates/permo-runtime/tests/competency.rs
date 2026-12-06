@@ -8,10 +8,9 @@
 //! shared role check of every risk-increasing action, the actions that make
 //! the site safer, the admin rule and the holder gates.
 //!
-//! The live pack carries no requirements yet (ruling C4); these tests use
-//! the course fixture `scenarios/packs/facility-maintenance-courses`, which
-//! carries them as in the plan's table. Its general-maintenance permits
-//! also let an issuer cancel, so a lapsed issuer's Cancel can be shown.
+//! These tests use the live pack, which carries the requirements of the
+//! plan's table, with its general-maintenance permits also letting an
+//! issuer cancel, so a lapsed issuer's Cancel can be shown.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -33,13 +32,14 @@ const VOCAB: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../packs/_vocabulary/hazards.toml"
 );
-const COURSES: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../scenarios/packs/facility-maintenance-courses"
-);
 const LIVE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../packs/facility-maintenance"
+);
+/// Pack 0.4.0 (no courses), vendored for golden replays.
+const NO_COURSES: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../permo-events/tests/golden/facility-maintenance-v4"
 );
 const BUILDING: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -52,11 +52,11 @@ const CONFINED: &str = "facility-maintenance/confined-space-entry";
 const PLANT: &str = "L2-plant-room";
 const OFFICE: &str = "L2-office";
 
-/// The course fixture, with `issuer` added to general-maintenance's
+/// The live pack, with `issuer` added to general-maintenance's
 /// cancel roles (the last permit type in the file).
 fn course_packs() -> PackSet {
     let vocab = load_vocabulary(Path::new(VOCAB)).unwrap();
-    let mut sources = read_pack_sources(Path::new(COURSES)).unwrap();
+    let mut sources = read_pack_sources(Path::new(LIVE)).unwrap();
     let types = sources["permit_types.toml"].clone();
     let at = types
         .rfind("cancel = [\"requester\", \"area-authority\"]")
@@ -75,9 +75,20 @@ fn course_packs() -> PackSet {
     .unwrap()
 }
 
+/// The live pack exactly as shipped.
 fn live_packs() -> PackSet {
     let vocab = load_vocabulary(Path::new(VOCAB)).unwrap();
     PackSet::new(vec![load_pack(Path::new(LIVE)).unwrap()], &vocab, vec![]).unwrap()
+}
+
+fn no_course_packs() -> PackSet {
+    let vocab = load_vocabulary(Path::new(VOCAB)).unwrap();
+    PackSet::new(
+        vec![load_pack(Path::new(NO_COURSES)).unwrap()],
+        &vocab,
+        vec![],
+    )
+    .unwrap()
 }
 
 fn runtime_with(packs: PackSet) -> SiteRuntime {
@@ -255,6 +266,35 @@ fn lv_board() -> System {
         points: vec![point("b1", PLANT), point("b2", OFFICE)],
         retired: false,
     }
+}
+
+/// The shipped pack switches the requirements on: with nobody trained, a
+/// hot work holder cannot request and an issuer cannot issue; once each is
+/// trained, both go ahead.
+#[test]
+fn live_pack_requires_training() {
+    let mut rt = runtime_with(live_packs());
+    create(&mut rt, "hot", HOT, "alice", near_plant_room(), win(8, 12));
+    let alice = who(&rt, "alice", &["requester"], at(7, 0));
+    let r = go(&mut rt, &alice, "hot", Transition::Request, at(7, 0));
+    assert_eq!(refused(r), holder_not_current(&["hot-work"]));
+    current(&mut rt, "alice", "hot-work");
+    go(&mut rt, &alice, "hot", Transition::Request, at(7, 0)).unwrap();
+    let bob = who(&rt, "bob", &["area-authority"], at(7, 30));
+    go(&mut rt, &bob, "hot", Transition::Approve, at(7, 30)).unwrap();
+
+    let ivan = who(&rt, "ivan", &["issuer"], at(8, 0));
+    let r = go(&mut rt, &ivan, "hot", Transition::Issue, at(8, 0));
+    assert_eq!(
+        refused(r),
+        training_not_current("issuer", &["permit-issuer"])
+    );
+    current(&mut rt, "ivan", "permit-issuer");
+    let ivan = who(&rt, "ivan", &["issuer"], at(8, 0));
+    assert_eq!(
+        go(&mut rt, &ivan, "hot", Transition::Issue, at(8, 0)).unwrap(),
+        PermitState::Active
+    );
 }
 
 #[test]
@@ -636,7 +676,7 @@ fn sr_cmp_008_admin_never_locked_out() {
 
 #[test]
 fn no_courses_behaves_as_before() {
-    let mut rt = runtime_with(live_packs());
+    let mut rt = runtime_with(no_course_packs());
     // Nobody has any training; every granted role is usable, nothing is
     // lapsed, and the admin gets no acting role.
     for roles in [

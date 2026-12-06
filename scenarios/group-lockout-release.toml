@@ -24,6 +24,28 @@ roles = ["issuer"]
 id = "ian"
 roles = ["isolation-authority"]
 
+[[actor]]
+id = "cara"
+roles = ["competency-assessor"]
+
+# Competency §5.3: everyone signing in a role or holding a permit type
+# that requires a course has it current.
+[[step]]
+action = "record_training"
+actor = "cara"
+trainee = "ivan"
+course = "permit-issuer"
+passed_on = "2026-11-02"
+certificate = "PI-ivan"
+
+[[step]]
+action = "record_training"
+actor = "cara"
+trainee = "ian"
+course = "isolation-authorisation"
+passed_on = "2026-11-02"
+certificate = "IA-ian"
+
 [[step]]
 action = "define_system"
 actor = "ian"

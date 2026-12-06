@@ -53,7 +53,15 @@ fn clock() -> Arc<dyn Clock> {
 }
 
 /// Actors every test may reference (ids equal to their test names).
-const ACTORS: [&str; 6] = ["root", "alice", "bob", "ivan", "fran", "carol"];
+const ACTORS: [&str; 7] = [
+    "root",
+    "alice",
+    "bob",
+    "ivan",
+    "fran",
+    "carol",
+    support::ASSESSOR,
+];
 
 /// A store whose actor table holds [`ACTORS`].
 async fn store_of(pool: PgPool) -> Store {
@@ -154,10 +162,11 @@ async fn svc_execute(
     Ok(executed)
 }
 
-/// A `CreatePermit` of a type the packs require isolation for names
-/// `supply`; `c-supply` is set up first (by root) and the permit (held by
-/// alice) is to join it after creation (the returned permit id). See
-/// `support`.
+/// Before a `CreatePermit`, its holder gets the training its type
+/// requires of a holder. One of a type the packs require isolation for
+/// names `supply`; `c-supply` is set up first (by root) and the permit
+/// (held by alice) is to join it after creation (the returned permit id).
+/// See `support`.
 async fn isolated(
     svc: &mut SiteService,
     mut command: Command,
@@ -166,23 +175,34 @@ async fn isolated(
     let Command::CreatePermit {
         permit,
         permit_type,
+        holder,
         systems,
         ..
     } = &mut command
     else {
         return (command, None);
     };
+    let training = support::holder_training(svc.state(), holder.as_str(), permit_type, now);
+    run_all(svc, now, training).await;
     let needs = support::needs_for(svc.state(), permit_type);
     if needs.is_empty() || !systems.is_empty() {
         return (command, None);
     }
     *systems = needs;
     let permit = permit.as_str().to_string();
-    for setup in support::supply_setup(svc.state()) {
-        let setup = signed(svc, setup, now);
-        run_unsigned(svc, Some("root"), now, setup).await.unwrap();
-    }
+    let setup = support::supply_setup(svc.state(), now);
+    run_all(svc, now, setup).await;
     (command, Some(permit))
+}
+
+/// Runs each command (signed) with its actor; each must be recorded.
+async fn run_all(svc: &mut SiteService, now: Timestamp, commands: Vec<(ActorId, Command)>) {
+    for (actor, command) in commands {
+        let command = signed(svc, command, now);
+        run_unsigned(svc, Some(actor.as_str()), now, command)
+            .await
+            .unwrap();
+    }
 }
 
 async fn run(
@@ -284,6 +304,8 @@ async fn staff(svc: &mut SiteService) {
             .await
             .unwrap();
         assert_eq!(outcome(&body), OutcomeDto::Ok);
+        let training = support::role_training(svc.state(), actor, role, at(7, 0));
+        run_all(svc, at(7, 0), training).await;
     }
 }
 

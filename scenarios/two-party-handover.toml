@@ -23,6 +23,36 @@ roles = ["area-authority"]
 id = "ivan"
 roles = ["issuer"]
 
+[[actor]]
+id = "cara"
+roles = ["competency-assessor"]
+
+# Competency §5.3: everyone signing in a role or holding a permit type
+# that requires a course has it current.
+[[step]]
+action = "record_training"
+actor = "cara"
+trainee = "ivan"
+course = "permit-issuer"
+passed_on = "2026-11-02"
+certificate = "PI-ivan"
+
+[[step]]
+action = "record_training"
+actor = "cara"
+trainee = "alice"
+course = "hot-work"
+passed_on = "2026-11-02"
+certificate = "HW-alice"
+
+[[step]]
+action = "record_training"
+actor = "cara"
+trainee = "carol"
+course = "hot-work"
+passed_on = "2026-11-02"
+certificate = "HW-carol"
+
 [[step]]
 action = "create_permit"
 permit = "HOT"

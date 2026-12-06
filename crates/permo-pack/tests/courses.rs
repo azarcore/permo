@@ -257,38 +257,6 @@ fn shipped_pack_validates() {
         ]
     );
 
-    // Ruling C4: the live pack carries no requirements until training can
-    // be recorded through the log; the course fixture carries them.
-    assert!(pack.roles.iter().all(|r| r.requires.is_empty()));
-    assert!(
-        pack.permit_types
-            .iter()
-            .all(|p| p.holder_requires.is_empty())
-    );
-    let assessor = pack
-        .roles
-        .iter()
-        .find(|r| r.id.as_str() == COMPETENCY_ASSESSOR)
-        .unwrap();
-    assert_eq!(assessor.name, "Competency assessor");
-    for a in [
-        SignableAction::RecordTraining,
-        SignableAction::WithdrawTraining,
-    ] {
-        assert_eq!(pack.statements.iter().filter(|s| s.action == a).count(), 1);
-    }
-}
-
-/// The course fixture (`scenarios/packs/facility-maintenance-courses`): the
-/// live pack with the requirements of the competency plan's table.
-#[test]
-fn course_fixture_carries_the_requirements() {
-    let root = packs_root();
-    let vocab = load_vocabulary(&root.join("_vocabulary/hazards.toml")).unwrap();
-    let pack = load_pack(&root.join("../scenarios/packs/facility-maintenance-courses")).unwrap();
-    validate(&pack, &vocab).unwrap();
-    assert_eq!(pack.manifest.version.to_string(), "0.5.0");
-    assert_eq!(pack.courses.len(), 6);
     for r in &pack.roles {
         let want: Vec<&str> = match r.id.as_str() {
             "gas-tester" => vec!["gas-testing"],
@@ -317,9 +285,30 @@ fn course_fixture_carries_the_requirements() {
         let got: Vec<&str> = p.holder_requires.iter().map(CourseId::as_str).collect();
         assert_eq!(got, want, "{}", p.id);
     }
+    for a in [
+        SignableAction::RecordTraining,
+        SignableAction::WithdrawTraining,
+    ] {
+        assert_eq!(pack.statements.iter().filter(|s| s.action == a).count(), 1);
+    }
+
     let set = PackSet::new(vec![pack], &vocab, Vec::new()).unwrap();
     assert_eq!(
         set.role_requires(&RoleId::new("issuer")),
         BTreeSet::from([CourseId::new("permit-issuer")])
     );
+}
+
+/// The 0.6.0 golden log pins a vendored copy of pack 0.5.0
+/// (`permo-events/tests/golden/facility-maintenance-v5`); it is the shipped
+/// pack, file for file, so the golden exercises what sites run.
+#[test]
+fn vendored_v5_copy_is_the_shipped_pack() {
+    let live = read_pack_sources(&packs_root().join("facility-maintenance")).unwrap();
+    let vendored = read_pack_sources(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../permo-events/tests/golden/facility-maintenance-v5"),
+    )
+    .unwrap();
+    assert_eq!(live, vendored);
 }

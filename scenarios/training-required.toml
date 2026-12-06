@@ -1,12 +1,11 @@
 # Competency §5.3: a role whose pack requires a course can be used only
 # while that course is current. An issuer with no training is refused,
 # naming the course; once a competency assessor records it, the issuer
-# signs. (Uses the course fixture pack: the live pack carries no
-# requirements until training is recorded in the log.)
+# signs.
 [scenario]
 name = "training required to sign"
 site = "sites/demo-building.toml"
-packs = ["packs/facility-maintenance-courses"]
+packs = ["../packs/facility-maintenance"]
 vocabulary = "../packs/_vocabulary/hazards.toml"
 start = "2026-11-23T07:00:00Z"
 

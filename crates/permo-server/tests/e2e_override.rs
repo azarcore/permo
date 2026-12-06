@@ -86,7 +86,7 @@ async fn sr_ovr_003_override_expiry_survives_restart(_pool: PgPoolOptions, opts:
     let w = World::new(&opts, &["root", "alice", "bob", "ivan", "oscar"]).await;
     let (actors, client, clock, store) = (&w.actors, &w.client, &w.clock, &w.store);
     let server = w.start().await;
-    w.demo_site(
+    w.trained_demo_site(
         &server,
         &[
             ("alice", "requester"),

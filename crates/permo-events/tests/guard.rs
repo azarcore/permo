@@ -140,16 +140,25 @@ impl Log {
         );
     }
 
-    /// Creates a permit held by alice; one whose type requires isolation
-    /// names `supply` and joins `c-supply` (see `support`).
+    /// Runs each command with its actor.
+    fn run_all(&mut self, now: Timestamp, commands: Vec<(ActorId, Command)>) {
+        for (actor, command) in commands {
+            self.run(Some(actor.as_str()), now, command);
+        }
+    }
+
+    /// Creates a permit held by alice, trained as its type's holder needs;
+    /// one whose type requires isolation names `supply` and joins
+    /// `c-supply` (see `support`).
     fn create(&mut self, now: Timestamp, id: &str, ty: &str, volume: Shape) {
         let permit_type = format!("facility-maintenance/{ty}");
+        let training = support::holder_training(&self.state, "alice", &permit_type, now);
+        self.run_all(now, training);
         let systems = support::needs_for(&self.state, &permit_type);
         let isolated = !systems.is_empty();
         if isolated {
-            for command in support::supply_setup(&self.state) {
-                self.run(Some("root"), now, command);
-            }
+            let setup = support::supply_setup(&self.state, now);
+            self.run_all(now, setup);
         }
         self.run(
             Some("alice"),
@@ -212,6 +221,8 @@ fn base() -> Log {
                 role: RoleId::new(role),
             },
         );
+        let training = support::role_training(&log.state, actor, role, at(7, 0));
+        log.run_all(at(7, 0), training);
     }
     log.create(at(7, 5), "gas", "gas-line-work", plant_room());
     log.transition(at(7, 10), "alice", "gas", Transition::Request);

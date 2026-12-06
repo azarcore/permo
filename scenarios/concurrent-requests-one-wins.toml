@@ -25,6 +25,28 @@ roles = ["isolation-authority"]
 
 # Pack 0.3.0 requires gas-line work to name a system it needs isolated, and
 # the permit to join a verified certificate covering it before work starts.
+[[actor]]
+id = "cara"
+roles = ["competency-assessor"]
+
+# Competency §5.3: everyone signing in a role or holding a permit type
+# that requires a course has it current.
+[[step]]
+action = "record_training"
+actor = "cara"
+trainee = "ian"
+course = "isolation-authorisation"
+passed_on = "2026-11-02"
+certificate = "IA-ian"
+
+[[step]]
+action = "record_training"
+actor = "cara"
+trainee = "alice"
+course = "hot-work"
+passed_on = "2026-11-02"
+certificate = "HW-alice"
+
 [[step]]
 action = "define_system"
 actor = "ian"

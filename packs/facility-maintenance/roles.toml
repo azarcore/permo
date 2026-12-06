@@ -9,14 +9,17 @@ name = "Area authority"
 [[role]]
 id = "issuer"
 name = "Issuer"
+requires = ["permit-issuer"]
 
 [[role]]
 id = "fire-watch"
 name = "Fire watch"
+requires = ["fire-watch"]
 
 [[role]]
 id = "gas-tester"
 name = "Gas tester"
+requires = ["gas-testing"]
 
 [[role]]
 id = "override-authority"
@@ -25,6 +28,7 @@ name = "Override authority"
 [[role]]
 id = "isolation-authority"
 name = "Isolation authority"
+requires = ["isolation-authorisation"]
 
 [[role]]
 id = "competency-assessor"

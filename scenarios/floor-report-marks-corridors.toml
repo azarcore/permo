@@ -20,6 +20,20 @@ id = "gus"
 roles = ["gas-tester"]
 
 # The L2 corridor, far from both rooms: clear before the report.
+[[actor]]
+id = "cara"
+roles = ["competency-assessor"]
+
+# Competency §5.3: everyone signing in a role or holding a permit type
+# that requires a course has it current.
+[[step]]
+action = "record_training"
+actor = "cara"
+trainee = "gus"
+course = "gas-testing"
+passed_on = "2026-11-02"
+certificate = "GT-gus"
+
 [[step]]
 action = "check"
 work_type = "facility-maintenance/hot-work"

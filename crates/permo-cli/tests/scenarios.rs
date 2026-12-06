@@ -150,29 +150,14 @@ fn gas_scenarios_are_shipped() {
     }
 }
 
-/// Whether scenario `p` is a competency scenario.
-fn is_training(p: &Path) -> bool {
-    p.file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| TRAINING_SCENARIOS.contains(&n))
-}
-
-/// Every shipped scenario records and replays. The competency scenarios
-/// pin the course fixture pack, facility-maintenance 0.5.0 with role and
-/// holder requirements, whose content differs from the live 0.5.0 until
-/// the live pack carries them; a store holds one content per pack version,
-/// so they record in a store of their own
-/// (`sr_aud_005_training_scenarios_record_and_replay`).
+/// Every shipped scenario records and replays, in one store.
 #[sqlx::test]
 async fn sr_aud_005_all_scenarios_record_and_replay(pool: sqlx::PgPool) {
     let store = permo_store::Store::from_pool(pool);
     store.migrate().await.unwrap();
     let files = passing_scenarios();
     assert_eq!(files.len(), 25, "{files:?}");
-    let (training, others): (Vec<PathBuf>, Vec<PathBuf>) =
-        files.into_iter().partition(|p| is_training(p));
-    assert_eq!(training.len(), TRAINING_SCENARIOS.len());
-    record_and_replay(&store, others).await;
+    record_and_replay(&store, files).await;
     let err = permo_cli::scenario::run_scenario_recorded(
         &scenarios_dir().join("missing-matrix-entry.toml"),
         &store,
@@ -191,21 +176,6 @@ async fn sr_aud_005_all_scenarios_record_and_replay(pool: sqlx::PgPool) {
         store.pack_pin("broken-matrix", "0.1.0").await.is_err(),
         "a pack that does not load is never published"
     );
-}
-
-/// The competency scenarios record and replay (training recorded in the
-/// event log from engine 0.6.0), in a store of their own (see
-/// `sr_aud_005_all_scenarios_record_and_replay`).
-#[sqlx::test]
-async fn sr_aud_005_training_scenarios_record_and_replay(pool: sqlx::PgPool) {
-    let store = permo_store::Store::from_pool(pool);
-    store.migrate().await.unwrap();
-    let files: Vec<PathBuf> = passing_scenarios()
-        .into_iter()
-        .filter(|p| is_training(p))
-        .collect();
-    assert_eq!(files.len(), TRAINING_SCENARIOS.len());
-    record_and_replay(&store, files).await;
 }
 
 /// Records each scenario of `files` in `store` (one site per scenario),

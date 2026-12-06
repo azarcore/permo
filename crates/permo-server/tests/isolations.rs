@@ -159,7 +159,7 @@ async fn e1_approved(w: &World, server: &Server) {
 async fn sr_iso_007_isolation_lifecycle_over_http(_pool: PgPoolOptions, opts: PgConnectOptions) {
     let w = World::new(&opts, NAMES).await;
     let server = w.start().await;
-    w.demo_site(&server, &grants()).await;
+    w.trained_demo_site(&server, &grants()).await;
     let mut feed = w
         .client
         .stream(&server, "bob", "/api/sites/demo/stream")
@@ -299,7 +299,7 @@ async fn sr_iso_007_isolation_lifecycle_over_http(_pool: PgPoolOptions, opts: Pg
 async fn report_lost_by_any_site_role(_pool: PgPoolOptions, opts: PgConnectOptions) {
     let w = World::new(&opts, NAMES).await;
     let server = w.start().await;
-    w.demo_site(&server, &grants()).await;
+    w.trained_demo_site(&server, &grants()).await;
     verified_c1(&w, &server).await;
 
     let (status, body) = w
@@ -447,7 +447,7 @@ async fn isolation_commands_need_signatures(_pool: PgPoolOptions, opts: PgConnec
 async fn permit_view_shows_coverage(_pool: PgPoolOptions, opts: PgConnectOptions) {
     let w = World::new(&opts, NAMES).await;
     let server = w.start().await;
-    w.demo_site(&server, &grants()).await;
+    w.trained_demo_site(&server, &grants()).await;
     ok(
         &w,
         &server,
@@ -577,7 +577,7 @@ async fn permit_view_shows_coverage(_pool: PgPoolOptions, opts: PgConnectOptions
 async fn locked_out_reason_names_the_system(_pool: PgPoolOptions, opts: PgConnectOptions) {
     let w = World::new(&opts, NAMES).await;
     let server = w.start().await;
-    w.demo_site(&server, &grants()).await;
+    w.trained_demo_site(&server, &grants()).await;
     ok(
         &w,
         &server,

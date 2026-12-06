@@ -159,7 +159,17 @@ impl Log {
         body
     }
 
+    /// Grants `actor` `role`, then records the training the active packs
+    /// require of it (see `support::training`); the grant is returned.
     fn grant(&mut self, now: Timestamp, actor: &str, role: &str) -> EventBody {
+        let granted = self.grant_untrained(now, actor, role);
+        let training = support::role_training(&self.state, actor, role, now);
+        self.run_all(now, training);
+        granted
+    }
+
+    /// Grants `actor` `role`, recording no training.
+    fn grant_untrained(&mut self, now: Timestamp, actor: &str, role: &str) -> EventBody {
         self.run(
             Some("root"),
             now,
@@ -170,17 +180,26 @@ impl Log {
         )
     }
 
-    /// Creates a permit held by alice. Under a pack requiring isolation for
-    /// its type, it names `supply` and joins `c-supply` (set up first by the
-    /// admin; see `support`); the `PermitCreated` body is returned.
+    /// Runs each command with its actor.
+    fn run_all(&mut self, now: Timestamp, commands: Vec<(ActorId, Command)>) {
+        for (actor, command) in commands {
+            self.run(Some(actor.as_str()), now, command);
+        }
+    }
+
+    /// Creates a permit held by alice, trained as its type's holder needs.
+    /// Under a pack requiring isolation for its type, it names `supply` and
+    /// joins `c-supply` (set up first by the admin; see `support`); the
+    /// `PermitCreated` body is returned.
     fn create(&mut self, now: Timestamp, id: &str, ty: &str, volume: Shape) -> EventBody {
         let permit_type = format!("facility-maintenance/{ty}");
+        let training = support::holder_training(&self.state, "alice", &permit_type, now);
+        self.run_all(now, training);
         let systems = support::needs_for(&self.state, &permit_type);
         let isolated = !systems.is_empty();
         if isolated {
-            for command in support::supply_setup(&self.state) {
-                self.run(Some("root"), now, command);
-            }
+            let setup = support::supply_setup(&self.state, now);
+            self.run_all(now, setup);
         }
         let created = self.run(
             Some("alice"),
@@ -2354,6 +2373,15 @@ mod guard {
             log.grant(at(7, 0), "oscar", "override-authority");
             log.grant(at(7, 0), "gina", "gas-tester");
             log.grant(at(7, 0), "carl", "requester");
+            // alice holds every permit, carl takes some over.
+            for holder in ["alice", "carl"] {
+                for ty in TYPES {
+                    let permit_type = format!("facility-maintenance/{ty}");
+                    let training =
+                        support::holder_training(&log.state, holder, &permit_type, at(7, 0));
+                    log.run_all(at(7, 0), training);
+                }
+            }
             let mut now = at(7, 50);
             let creates = (0u8..3).map(|permit| {
                 (Op::Create { permit, ty: permit, place: permit }, 1)
@@ -3252,9 +3280,8 @@ fn overridden_live_day() -> Log {
     log.transition(at(7, 6), "alice", "hot", Transition::Request);
     log.transition(at(7, 7), "bob", "hot", Transition::Approve);
     log.transition(at(8, 0), "ivan", "hot", Transition::Issue);
-    for command in support::supply_setup(&log.state) {
-        log.run(Some("root"), at(8, 1), command);
-    }
+    let setup = support::supply_setup(&log.state, at(8, 1));
+    log.run_all(at(8, 1), setup);
     log.create_with(
         at(8, 2),
         "gas",
@@ -4252,6 +4279,13 @@ fn floors_down_hazard_on_lowest_level_is_recordable() {
     ] {
         log.grant(at(7, 0), actor, role);
     }
+    let training = support::holder_training(
+        &log.state,
+        "alice",
+        "facility-maintenance/hot-work",
+        at(7, 0),
+    );
+    log.run_all(at(7, 0), training);
     let l1_corner = Shape::Box(Aabb {
         min: Vec3 {
             x: 50.0,
@@ -4486,7 +4520,7 @@ fn training_day() -> Log {
         ("gus", "gas-tester"),
         ("cara", "competency-assessor"),
     ] {
-        log.grant(at(7, 0), actor, role);
+        log.grant_untrained(at(7, 0), actor, role);
     }
     let refused = [
         (
@@ -4782,9 +4816,9 @@ fn admin_signs_as_the_pack_role_that_requires_courses() {
         }
         other => panic!("expected Inconsistent, got {:?}", other.err()),
     }
-    // Under the live pack (no requirements yet), the admin's definition is
-    // signed `site-admin`, exactly as before.
-    let mut log = Log::new();
+    // Under pack 0.4.0 (no courses), the admin's definition is signed
+    // `site-admin`, exactly as before.
+    let mut log = vendored_v4_log();
     let body = log.run(
         Some("root"),
         at(7, 0),

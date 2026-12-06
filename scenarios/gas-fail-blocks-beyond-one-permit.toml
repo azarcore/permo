@@ -25,6 +25,36 @@ roles = ["issuer"]
 id = "gus"
 roles = ["gas-tester"]
 
+[[actor]]
+id = "cara"
+roles = ["competency-assessor"]
+
+# Competency §5.3: everyone signing in a role or holding a permit type
+# that requires a course has it current.
+[[step]]
+action = "record_training"
+actor = "cara"
+trainee = "ivan"
+course = "permit-issuer"
+passed_on = "2026-11-02"
+certificate = "PI-ivan"
+
+[[step]]
+action = "record_training"
+actor = "cara"
+trainee = "gus"
+course = "gas-testing"
+passed_on = "2026-11-02"
+certificate = "GT-gus"
+
+[[step]]
+action = "record_training"
+actor = "cara"
+trainee = "alice"
+course = "confined-space-entry"
+passed_on = "2026-11-02"
+certificate = "CSE-alice"
+
 [[step]]
 action = "create_permit"
 permit = "CSE"

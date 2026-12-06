@@ -20,6 +20,7 @@ use permo_mod_zones::load_site_model;
 use permo_pack::{
     PackSet, SignableAction, load_pack, load_pack_from_sources, load_vocabulary, read_pack_sources,
 };
+use permo_runtime::testing::train;
 use permo_runtime::{RuntimeError, SiteRuntime};
 use permo_spatial::{Aabb, Shape, Vec3};
 
@@ -55,9 +56,11 @@ fn runtime_with(dir: &str) -> SiteRuntime {
     SiteRuntime::new(model, packs(dir)).unwrap()
 }
 
-/// The 0.5.0 pack, with systems `lv-board` (two points) and `gas-supply`.
+/// The 0.5.0 pack, with systems `lv-board` (two points) and `gas-supply`,
+/// and alice trained to hold hot work.
 fn runtime() -> SiteRuntime {
     let mut rt = runtime_with(FACILITY);
+    train(&mut rt, "alice", &["hot-work"], at(6, 0));
     rt.define_system(&ian(), lv_board()).unwrap();
     rt.define_system(&ian(), gas_supply()).unwrap();
     rt
@@ -440,13 +443,16 @@ fn isolation_commands_need_isolation_authority() {
     forbidden(rt.plan_isolation(&bob(), cid("c1"), vec![sid("lv-board")]));
     forbidden(rt.define_system(&alice(), lv_board()));
     forbidden(rt.retire_system(&alice(), &sid("lv-board")));
-    // A site admin may.
-    rt.plan_isolation(
-        &actor("sam", "site-admin"),
-        cid("c1"),
-        vec![sid("lv-board")],
-    )
-    .unwrap();
+    // A site admin may, with the isolation training the pack requires of
+    // that job (competency design §5.3).
+    train(&mut rt, "sam", &["isolation-authorisation"], at(6, 0));
+    let sam = rt.actor_context(
+        &ActorId::new("sam"),
+        BTreeSet::from([RoleId::new("site-admin")]),
+        at(7, 0),
+    );
+    rt.plan_isolation(&sam, cid("c1"), vec![sid("lv-board")])
+        .unwrap();
     forbidden(
         rt.lock_point(
             &bob(),

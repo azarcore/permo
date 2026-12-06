@@ -10,7 +10,10 @@
     clippy::indexing_slicing
 )]
 
-use std::collections::BTreeMap;
+#[path = "../../../permo-events/tests/support/mod.rs"]
+pub mod support;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,8 +21,10 @@ use std::time::Duration;
 use chrono::{TimeZone, Utc};
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use permo_core::{ActorId, Clock, ManualClock, Timestamp};
+use permo_core::{ActorId, Clock, CourseId, ManualClock, SiteId, Timestamp};
+use permo_events::{CommandEnvelope, SiteState, truncate_micros};
 use permo_server::{EventTime, ServerConfig, serve_on_with};
+use permo_service::SiteService;
 use permo_store::Store;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -317,6 +322,9 @@ pub fn window(from: u32, to: u32) -> Value {
 pub struct World {
     pub store: Store,
     pub actors: BTreeMap<&'static str, ActorId>,
+    /// The competency assessor who records every test's training (no
+    /// account: training is recorded out of band, see [`World::train`]).
+    pub assessor: ActorId,
     pub pin: Value,
     pub cfg: ServerConfig,
     pub clock: Arc<ManualClock>,
@@ -364,9 +372,14 @@ impl World {
             ]),
         )
         .unwrap();
+        let assessor = store
+            .create_actor(Some(support::ASSESSOR), None, at(6, 0))
+            .await
+            .unwrap();
         World {
             store,
             actors,
+            assessor,
             pin: serde_json::to_value(pin).unwrap(),
             cfg,
             // One clock shared by every incarnation; command times never run
@@ -419,6 +432,123 @@ impl World {
             assert_eq!(status, StatusCode::CREATED, "{body}");
             assert_eq!(body["event"]["outcome"], json!({"result": "ok"}), "{body}");
         }
+    }
+
+    /// [`World::demo_site`], then the staff's training
+    /// ([`World::train_staff`]); the site's seq after it.
+    pub async fn trained_demo_site(
+        &self,
+        server: &Server,
+        grants: &[(&'static str, &'static str)],
+    ) -> i64 {
+        self.demo_site(server, grants).await;
+        self.train_staff(grants).await
+    }
+
+    /// Records the training of site `demo`'s staff, granted `grants`
+    /// ([`train_staff`], `root` as admin); the site's seq after it.
+    pub async fn train_staff(&self, grants: &[(&'static str, &'static str)]) -> i64 {
+        let grants: Vec<(ActorId, &str)> = grants
+            .iter()
+            .map(|&(who, role)| (self.actors[who].clone(), role))
+            .collect();
+        train_staff(
+            &self.store,
+            self.dyn_clock(),
+            "demo",
+            &self.actors["root"],
+            &self.assessor,
+            &grants,
+        )
+        .await;
+        self.store.head(&SiteId::new("demo")).await.unwrap().0
+    }
+}
+
+/// Records, in site `site`, current training for `who` in the courses
+/// `courses` picks from the site's state: passed 30 days before the
+/// command, recorded by `assessor`, whom site admin `admin` makes competency
+/// assessor first (see `support::training_by`). The training API is not
+/// served yet, so this writes out of band as another instance would: a
+/// service on the store, which the server's site actor catches up with
+/// before its next command. The command time is `clock`'s, or the log's
+/// last if later (a server stamping database time runs ahead of a test
+/// clock).
+pub async fn train(
+    store: &Store,
+    clock: Arc<dyn Clock>,
+    site: &str,
+    admin: &ActorId,
+    assessor: &ActorId,
+    who: &ActorId,
+    courses: impl FnOnce(&SiteState) -> BTreeSet<CourseId>,
+) {
+    let mut svc = SiteService::open(store.clone(), clock.clone(), SiteId::new(site))
+        .await
+        .unwrap();
+    let now = truncate_micros(clock.now()).max(svc.state().last_now.unwrap_or_default());
+    let wanted = courses(svc.state());
+    let commands = support::training_by(svc.state(), admin, assessor, who, &wanted, now);
+    for (actor, command) in commands {
+        let command = support::signed(svc.state(), command, now);
+        svc.execute(CommandEnvelope {
+            actor: Some(actor),
+            now,
+            command,
+        })
+        .await
+        .unwrap();
+    }
+}
+
+/// The training a test's staff needs under packs with requirements
+/// ([`train`]): the site admin `admin` in every pack role's courses (it acts
+/// in any pack role), each grantee in its role's, and each requester (who
+/// holds the permits) as a holder of every permit type.
+pub async fn train_staff(
+    store: &Store,
+    clock: Arc<dyn Clock>,
+    site: &str,
+    admin: &ActorId,
+    assessor: &ActorId,
+    grants: &[(ActorId, &str)],
+) {
+    let every_role = |state: &SiteState| -> BTreeSet<CourseId> {
+        let packs = state.runtime.site.packs();
+        packs
+            .role_ids()
+            .iter()
+            .flat_map(|r| packs.role_requires(r))
+            .collect()
+    };
+    train(
+        store,
+        clock.clone(),
+        site,
+        admin,
+        assessor,
+        admin,
+        every_role,
+    )
+    .await;
+    for (who, role) in grants {
+        let role = *role;
+        train(store, clock.clone(), site, admin, assessor, who, |state| {
+            let mut courses = support::role_courses(state, role);
+            if role == "requester" {
+                courses.extend(
+                    state
+                        .runtime
+                        .site
+                        .packs()
+                        .permit_types()
+                        .into_iter()
+                        .flat_map(|(_, pt)| pt.holder_requires.iter().cloned()),
+                );
+            }
+            courses
+        })
+        .await;
     }
 }
 

@@ -6,7 +6,7 @@
 [scenario]
 name = "a lapse never stops stopping work"
 site = "sites/demo-building.toml"
-packs = ["packs/facility-maintenance-courses"]
+packs = ["../packs/facility-maintenance"]
 vocabulary = "../packs/_vocabulary/hazards.toml"
 start = "2026-11-23T07:00:00Z"
 

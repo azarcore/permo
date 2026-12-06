@@ -151,7 +151,7 @@ fn space<'a>(view: &'a Value, id: &str) -> &'a Value {
 async fn sr_gas_011_gas_lifecycle_over_http(_pool: PgPoolOptions, opts: PgConnectOptions) {
     let w = World::new(&opts, NAMES).await;
     let server = w.start().await;
-    w.demo_site(&server, &grants()).await;
+    w.trained_demo_site(&server, &grants()).await;
     let mut feed = w
         .client
         .stream(&server, "bob", "/api/sites/demo/stream")
@@ -427,7 +427,7 @@ async fn gas_commands_need_signatures(_pool: PgPoolOptions, opts: PgConnectOptio
 async fn bad_reading_is_400(_pool: PgPoolOptions, opts: PgConnectOptions) {
     let w = World::new(&opts, NAMES).await;
     let server = w.start().await;
-    w.demo_site(&server, &grants()).await;
+    w.trained_demo_site(&server, &grants()).await;
     let before = w
         .store
         .head(&permo_core::SiteId::new("demo"))
@@ -483,7 +483,7 @@ async fn bad_reading_is_400(_pool: PgPoolOptions, opts: PgConnectOptions) {
 async fn permit_view_shows_gas_evidence(_pool: PgPoolOptions, opts: PgConnectOptions) {
     let w = World::new(&opts, NAMES).await;
     let server = w.start().await;
-    w.demo_site(&server, &grants()).await;
+    w.trained_demo_site(&server, &grants()).await;
 
     let catalog = get(&w, &server, "alice", &format!("{SITE}/catalog")).await;
     let rule = |id: &str| {
@@ -576,7 +576,7 @@ async fn permit_view_shows_gas_evidence(_pool: PgPoolOptions, opts: PgConnectOpt
 async fn permit_view_explains_blocked_override(_pool: PgPoolOptions, opts: PgConnectOptions) {
     let w = World::new(&opts, NAMES).await;
     let server = w.start().await;
-    w.demo_site(&server, &grants()).await;
+    w.trained_demo_site(&server, &grants()).await;
     let view = |who: &'static str, id: &'static str| {
         let (w, server) = (&w, &server);
         async move { get(w, server, who, &format!("{SITE}/permits/{id}")).await }

@@ -447,7 +447,7 @@ async fn catalog_lists_pack_content(_pool: PgPoolOptions, opts: PgConnectOptions
 async fn permit_view_allowed_actions_per_caller(_pool: PgPoolOptions, opts: PgConnectOptions) {
     let w = World::new(&opts, &["root", "alice", "bob", "ivan"]).await;
     let server = w.start().await;
-    w.demo_site(
+    w.trained_demo_site(
         &server,
         &[
             ("alice", "requester"),
@@ -530,7 +530,7 @@ async fn permit_view_allowed_actions_per_caller(_pool: PgPoolOptions, opts: PgCo
 async fn can_override_only_for_override_authority(_pool: PgPoolOptions, opts: PgConnectOptions) {
     let w = World::new(&opts, &["root", "alice", "bob", "oscar"]).await;
     let server = w.start().await;
-    w.demo_site(
+    w.trained_demo_site(
         &server,
         &[
             ("alice", "requester"),
@@ -568,7 +568,7 @@ async fn can_confirm_lists_unconfirmed_controls_of_callers_role(
 ) {
     let w = World::new(&opts, &["root", "alice", "bob", "fran"]).await;
     let server = w.start().await;
-    w.demo_site(
+    w.trained_demo_site(
         &server,
         &[
             ("alice", "requester"),

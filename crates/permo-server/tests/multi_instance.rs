@@ -219,7 +219,7 @@ async fn two_instances_conflicting_approvals_over_http(
     opts: PgConnectOptions,
 ) {
     let (w, a, b) = two_instances(&opts).await;
-    w.demo_site(
+    w.trained_demo_site(
         &a,
         &[
             ("alice", "requester"),
@@ -1014,7 +1014,7 @@ async fn signed_commands_survive_clock_skew_between_instances(
     let b = try_start(&w.cfg, Arc::new(Skewed(TimeDelta::seconds(-1))), http)
         .await
         .unwrap();
-    w.demo_site(
+    w.trained_demo_site(
         &a,
         &[
             ("alice", "requester"),
@@ -1167,7 +1167,7 @@ async fn database_time_expiry_is_recorded_by_the_tick(
     let w = World::new(&opts, NAMES).await;
     let cfg = config(&opts, &[("PERMO_TICK_INTERVAL_SECS", "1")]);
     let a = start(&cfg, &w.client.http).await;
-    w.demo_site(
+    w.trained_demo_site(
         &a,
         &[
             ("alice", "requester"),

@@ -51,7 +51,7 @@ fn site() -> SiteId {
     SiteId::new("demo")
 }
 
-const ACTORS: [&str; 4] = ["root", "alice", "bob", "ivan"];
+const ACTORS: [&str; 5] = ["root", "alice", "bob", "ivan", support::ASSESSOR];
 
 async fn store_of(pool: PgPool) -> Store {
     for id in ACTORS {
@@ -225,6 +225,8 @@ async fn successful_commands_are_broadcast(pool: PgPool) {
 
 /// Executes `command`, signed (if signable) with the active packs' statement
 /// re-authenticated at `now` (a test path: the server signs from tickets).
+/// A grantee and a permit's holder get the training the packs require of
+/// them (see `support`).
 async fn run(svc: &mut SiteService, actor: &str, now: Timestamp, mut command: Command) {
     // Pack 0.3.0 requires gas-line work to name a system it needs
     // isolated: such a permit names `supply` and joins the verified
@@ -233,22 +235,39 @@ async fn run(svc: &mut SiteService, actor: &str, now: Timestamp, mut command: Co
     if let Command::CreatePermit {
         permit,
         permit_type,
+        holder,
         systems,
         ..
     } = &mut command
     {
+        let training = support::holder_training(svc.state(), holder.as_str(), permit_type, now);
+        execute_all(svc, now, training).await;
         let needs = support::needs_for(svc.state(), permit_type);
         if !needs.is_empty() && systems.is_empty() {
             *systems = needs;
             join = Some(permit.as_str().to_string());
-            for setup in support::supply_setup(svc.state()) {
-                execute(svc, "root", now, setup).await;
-            }
+            let setup = support::supply_setup(svc.state(), now);
+            execute_all(svc, now, setup).await;
         }
     }
+    let granted = match &command {
+        Command::GrantRole { actor, role } => Some((actor.clone(), role.clone())),
+        _ => None,
+    };
     execute(svc, actor, now, command).await;
+    if let Some((grantee, role)) = granted {
+        let training = support::role_training(svc.state(), grantee.as_str(), role.as_str(), now);
+        execute_all(svc, now, training).await;
+    }
     if let Some(permit) = join {
         execute(svc, "alice", now, support::join_supply(&permit)).await;
+    }
+}
+
+/// Executes each command with its actor.
+async fn execute_all(svc: &mut SiteService, now: Timestamp, commands: Vec<(ActorId, Command)>) {
+    for (actor, command) in commands {
+        execute(svc, actor.as_str(), now, command).await;
     }
 }
 

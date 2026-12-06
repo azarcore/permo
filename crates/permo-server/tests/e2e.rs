@@ -31,18 +31,20 @@ async fn sr_srv_001_end_to_end_suspension_reaches_live_feed(
 
     let server = w.start().await;
 
-    // The site, created over HTTP, with its staff.
-    w.demo_site(
-        &server,
-        &[
-            ("alice", "requester"),
-            ("bob", "area-authority"),
-            ("ivan", "issuer"),
-        ],
-    )
-    .await;
+    // The site, created over HTTP, with its staff (and their training);
+    // `staffed` is its seq so far.
+    let staffed = w
+        .trained_demo_site(
+            &server,
+            &[
+                ("alice", "requester"),
+                ("bob", "area-authority"),
+                ("ivan", "issuer"),
+            ],
+        )
+        .await;
 
-    // The hot-work holder subscribes to the live feed (seq 1..=4 so far).
+    // The hot-work holder subscribes to the live feed.
     let mut feed = client
         .stream(&server, "alice", "/api/sites/demo/stream")
         .await;
@@ -106,10 +108,10 @@ async fn sr_srv_001_end_to_end_suspension_reaches_live_feed(
 
     // The live feed carried each of those, in order.
     for (seq, kind) in [
-        (5, "permit_created"),
-        (6, "permit_transitioned"),
-        (7, "permit_transitioned"),
-        (8, "permit_transitioned"),
+        (staffed + 1, "permit_created"),
+        (staffed + 2, "permit_transitioned"),
+        (staffed + 3, "permit_transitioned"),
+        (staffed + 4, "permit_transitioned"),
     ] {
         let frame = feed.next().await;
         assert_eq!(
@@ -135,12 +137,12 @@ async fn sr_srv_001_end_to_end_suspension_reaches_live_feed(
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    assert_eq!(body["seq"], 9, "{body}");
+    assert_eq!(body["seq"], staffed + 5, "{body}");
     assert_eq!(body["event"]["outcome"], json!({"result": "ok"}), "{body}");
 
     // The subscriber receives the closure with the hot work re-checked red.
     let frame = feed.next().await;
-    assert_eq!(frame.id, Some(9), "{frame:?}");
+    assert_eq!(frame.id, Some(staffed + 5), "{frame:?}");
     assert_eq!(frame.event.as_deref(), Some("area_closed"), "{frame:?}");
     assert_eq!(frame.data["kind"], "area_closed");
     assert_eq!(frame.data["by"], json!(actors["bob"]));
@@ -174,7 +176,7 @@ async fn sr_srv_001_end_to_end_suspension_reaches_live_feed(
     assert_eq!(view["holder"], json!(actors["alice"]), "{view}");
     let (status, site) = client.get(&server, "alice", "/api/sites/demo").await;
     assert_eq!(status, StatusCode::OK, "{site}");
-    assert_eq!(site["seq"], 9, "{site}");
+    assert_eq!(site["seq"], staffed + 5, "{site}");
     server.stop().await;
 }
 
@@ -189,7 +191,7 @@ async fn sr_srv_007_startup_tick_applies_expiries(_pool: PgPoolOptions, opts: Pg
     let actors = &w.actors;
 
     let server = w.start().await;
-    w.demo_site(
+    w.trained_demo_site(
         &server,
         &[
             ("alice", "requester"),

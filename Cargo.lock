@@ -1517,6 +1517,7 @@ dependencies = [
  "permo-mod-zones",
  "permo-module",
  "permo-pack",
+ "permo-runtime",
  "permo-spatial",
  "semver",
  "thiserror",

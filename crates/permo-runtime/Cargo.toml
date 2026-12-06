@@ -28,4 +28,10 @@ semver = { workspace = true, optional = true }
 # Test-only engine variant 0.6.1-test; enabled only through
 # `permo-events/test-engine-variant`, never by default or in release builds.
 test-engine-variant = ["dep:semver"]
+# Test-only training helpers (`testing`) for this crate's integration tests
+# and other crates' tests; never enabled by default.
+test-support = []
 
+
+[dev-dependencies]
+permo-runtime = { path = ".", features = ["test-support"] }

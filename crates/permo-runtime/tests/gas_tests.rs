@@ -22,6 +22,7 @@ use permo_mod_isolations::{IsolationPoint, System};
 use permo_mod_permits::{ActorContext, PermitError, PermitState, Transition};
 use permo_mod_zones::load_site_model;
 use permo_pack::{PackSet, load_pack, load_pack_from_sources, load_vocabulary, read_pack_sources};
+use permo_runtime::testing::train;
 use permo_runtime::{RuntimeError, SiteRuntime};
 use permo_spatial::{Aabb, Shape, Vec3};
 
@@ -67,9 +68,17 @@ fn runtime_with(dir: &str) -> SiteRuntime {
     SiteRuntime::new(model, packs(dir)).unwrap()
 }
 
-/// The 0.4.0 pack (gases; confined-space entry requires a gas test).
+/// The 0.5.0 pack (gases; confined-space entry requires a gas test), with
+/// alice trained to hold its hot work and confined-space entries.
 fn runtime() -> SiteRuntime {
-    runtime_with(FACILITY)
+    let mut rt = runtime_with(FACILITY);
+    train(
+        &mut rt,
+        "alice",
+        &["hot-work", "confined-space-entry"],
+        at(6, 0),
+    );
+    rt
 }
 
 fn at(h: u32, m: u32) -> Timestamp {
@@ -1258,6 +1267,8 @@ fn signed_evidence_control_expiry_suspends_at_the_next_command() {
     rt.confirm_control(&gus(), &pid("cse"), &gas_test(), at(7, 45))
         .unwrap();
     rt.activate_packs(packs(FACILITY), at(7, 50)).unwrap();
+    // Hot work created under pack 0.5.0 needs its holder trained.
+    train(&mut rt, "alice", &["hot-work"], at(7, 50));
     go(&mut rt, &ivan(), "cse", Transition::Issue, at(8, 0));
     // The signature stands until 09:45; an unrelated command after that,
     // before any tick, suspends the entry (no covering pass either).

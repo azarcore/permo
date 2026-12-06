@@ -102,7 +102,7 @@ TrainingRecord { id, actor: ActorId, course: CourseId, passed_on: Date, expires_
 ### 5.3 The checks
 
 - **One shared role check** replaces the ad-hoc role tests: `authorised(actor, role, now)` = the actor holds the role at the site **and** every course in `role.requires` is current at `now`.
-- **The site admin (owner decision 2026-12-06):** admin-only actions (activating packs, granting and revoking roles, recording and withdrawing training, erasing people) need no training, so a site can never lock itself out. When the admin does a pack role's job (recording a gas test, an isolation step, closing an area, any permit signature a pack role makes), they need that role's courses like anyone else; the recorded signer role is the pack role in that case.
+- **The site admin (owner decision 2026-12-06):** admin-only actions (activating packs, granting and revoking roles, recording and withdrawing training, erasing people) need no training, so a site can never lock itself out. The admin stands in only for the pack roles whose jobs it could always do: `gas-tester` (recording a gas test), `isolation-authority` (the isolation steps) and `area-authority` (closing and reopening an area). When such a role requires courses, the admin needs them current like anyone else, and the recorded signer role is the pack role; a role requiring none the admin reaches as `site-admin`, exactly as before competency. Every other pack role (issuer, fire watch, override authority, requester, …) needs a grant, the admin's included: the admin's training gives it nothing (owner decision 2026-12-06, narrowing decision 4). The admin holds the stand-in roles with requirements whether trained or not, so it can still stop work done in them after a lapse.
 - It applies to every risk-increasing role-gated action: permit Request, Approve, Issue, Resume, Handover/AcceptHandover, control confirmations, overrides, isolation commands that start or keep a hold (define, plan, lock, verify, join, remove), passing gas tests, closures' reopening. Refusal names the missing or expired courses: `TrainingNotCurrent { role, courses }`.
 - *Designer's call (builder check):* **actions that make the site safer never need training**, so a lapse can never stop someone stopping work: Suspend, Cancel, Reject, Complete, Close; closing an area; leaving an isolation; reporting a lost isolation; reporting gas; a gas test whose outcome is Fail or Incomplete; withdrawing training. "Has a site role" for reports still means any role, current training or not. This keeps SR-GAS-004 and the isolations "never refused" rules intact.
 - **Holder checks:** Request, Issue, Resume, AcceptHandover and the emergency override refuse (`HolderTrainingNotCurrent { courses }`) unless the (new) holder has every `holder_requires` course current. *Designer's call:* this is the "expired competency → Red" of the parent spec, applied at the gates, not as a re-check: a holder's lapse does not suspend running work mid-shift, but the permit cannot be issued, resumed or handed back to them.
@@ -131,7 +131,7 @@ Owner decision (2026-12-06): **mark the floor itself.**
 ## 7. Web app
 
 - **People screen** (sidebar "People", for everyone with a site role; actions for the assessor and admin): each person's roles, their courses with expiry (current / expires within 30 days / expired / withdrawn / missing for a role they hold), and Record training / Withdraw.
-- **Refusals** name the course in plain words ("Your gas testing training expired on 3 March"), on the signing dialog and wherever an action button would be.
+- **Refusals** name the course in plain words ("Your gas testing training expired on 3 March"), on the signing dialog and wherever an action button would be (the permit view's `blocked` says why Issue, Resume or Accept handover is missing for training).
 - **Me** shows your own training and what expires soon.
 - **Pack activation** shows who would lose the use of a role.
 
@@ -146,7 +146,7 @@ Owner decision (2026-12-06): **mark the floor itself.**
 1. **Only the people who sign in Permo** are checked (2026-12-06).
 2. **Approach A** (2026-12-06).
 3. **Floor-wide gas reports mark the floor itself**, cleared only by a passing test of that floor (2026-12-06).
-4. **The site admin needs a role's training when doing that role's job**; admin-only actions need none (2026-12-06).
+4. **The site admin needs a role's training when doing that role's job**; admin-only actions need none (2026-12-06). Narrowed the same day: the admin stands in only for the roles it always could (gas tester, isolation authority, area authority); every other pack role needs a grant (§5.3).
 
 ## 10. Left to the builder
 

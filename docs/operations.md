@@ -596,13 +596,23 @@ shows the same, newest first, and Me shows your own training.
 ### What a lapse stops
 
 A record counts from its pass day through the whole of its last day (UTC).
+Sites have no time zone, so the days are UTC days: at a site east of UTC a
+record still counts for up to about 14 hours into the local day after its last
+day, and a pass dated "today" in local time can be refused early in that local
+day (`BadTrainingDates`, a pass in the future) while UTC is still on the day
+before; west of UTC a record stops counting in the local evening of its last
+day. Where a regulator's date is strict, enter a last day one day earlier;
+record a same-day pass later in the day (hazard log residual (ak)).
 When a person's training for a role is not current (expired, withdrawn or
 never recorded) they keep the role, but they cannot use it for anything that
 starts or continues risk: issuing, resuming, approving, confirming a control,
 passing a gas test, planning, locking, verifying or removing an isolation, and
 so on. The refusal names the course (`TrainingNotCurrent`, "Your gas testing
 training expired on 9 November 2026. Needed for the gas tester role."), and the
-step is not offered.
+step is not offered: where Issue, Resume or Accept handover would be, the permit
+says why ("Issue is refused: Your training for the Issuer role is not current:
+Permit issuer authorisation."; or the holder's missing course), and the screen
+re-reads the permit the moment a course runs out.
 
 A lapse never stops anyone stopping work. With training lapsed, a person can
 still suspend, cancel, reject, complete or close a permit, close an area, make
@@ -611,9 +621,17 @@ failing or incomplete gas test, and withdraw training.
 
 The site admin's own actions (activating packs, granting and revoking roles,
 recording and withdrawing training for others) need no training, so a site
-can always get started. When the admin does a pack role's job (a passing gas
-test, an isolation step, issuing), they need that role's training like anyone
-else, and the log records them in that role.
+can always get started. The admin stands in only for the pack roles whose jobs
+it could always do: gas tester (recording a gas test), isolation authority (the
+isolation steps) and area authority (closing and reopening an area). When such
+a role requires training, the admin needs it current like anyone else (a
+passing gas test needs Gas testing, an isolation step Isolation
+authorisation), and the log records them in that role; after a lapse they can
+still stop work in it (a failing gas test). Every other pack role, issuer,
+fire watch, override authority and requester among them, needs a grant, the
+admin's included: training alone gives the admin nothing, so an admin with
+current Permit issuer authorisation but no `issuer` grant is refused Issue
+(`Forbidden`). Grant the role to the admin if they are to issue.
 
 A permit's holder needs the training its type lists (hot work, confined-space
 entry) at Request, Issue, Resume, when a handover is accepted (the new holder),

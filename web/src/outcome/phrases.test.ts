@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Reason } from "../api/events";
 import type { AreaView, PermitView } from "../api/queries";
-import { hazardWords, phraseReasons, type PhraseContext } from "./phrases";
+import { familyOf, hazardWords, phraseReasons, REASON_FAMILIES, type PhraseContext } from "./phrases";
 
 const r = (
   code: string,
@@ -163,5 +163,27 @@ describe("phraseReasons", () => {
   });
   it("hazardWords", () => {
     expect(hazardWords("flammable-atmosphere")).toBe("flammable atmosphere");
+  });
+});
+
+describe("reason families", () => {
+  it("maps wire codes to families", () => {
+    expect(familyOf("hazard:hot-work")).toBe("hazard");
+    expect(familyOf("matrix:forbidden")).toBe("matrix-forbidden");
+    expect(familyOf("system-locked-out:LV-2:ISO-1")).toBe("system-locked-out");
+    expect(familyOf("no-level-data")).toBe("no-level-data");
+    expect(familyOf("brand-new-code")).toBeUndefined();
+    expect(REASON_FAMILIES.length).toBe(13);
+  });
+
+  it("tags each line with a help key", () => {
+    expect(phraseReasons([r("area-closed", ["EVAC-1"])], ctx)[0]?.helpKey).toBe("area-closed");
+    expect(phraseReasons([r("brand-new-code")], ctx)[0]?.helpKey).toBe("generic");
+    const grouped = phraseReasons(
+      [r("hazard:a", ["permit:GAS-1"]), r("hazard:b", ["permit:GAS-1"])],
+      ctx,
+    );
+    expect(grouped).toHaveLength(1);
+    expect(grouped[0]?.helpKey).toBe("hazard");
   });
 });

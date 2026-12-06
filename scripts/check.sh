@@ -38,6 +38,8 @@ else
 fi
 scripts/trace.sh --self-test
 scripts/trace.sh
+# The help's list of outcome error names must match the server's.
+scripts/error-names.sh --check
 # Web UI: lint, strict typecheck and unit tests (lockfile must be current).
 if [ -d web ]; then
   pnpm -C web install --frozen-lockfile

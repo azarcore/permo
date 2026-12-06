@@ -17,6 +17,52 @@ export interface ReasonLine {
   text: string;
   reasons: Reason[];
   permit?: string;
+  /** Help key of the line's first reason: its family, or "generic". */
+  helpKey: string;
+}
+
+export type ReasonFamily =
+  | "invalid-input"
+  | "unknown-work-type"
+  | "unknown-hazard"
+  | "no-level-data"
+  | "hazard"
+  | "matrix-forbidden"
+  | "matrix-conditional"
+  | "area-closed"
+  | "constraint-failure"
+  | "control-missing"
+  | "control-expired"
+  | "system-locked-out"
+  | "atmosphere-unsafe";
+
+// Wire code (exact) or code prefix (ending in ":") for each family.
+const FAMILY_CODES: readonly (readonly [string, ReasonFamily])[] = [
+  ["invalid-input", "invalid-input"],
+  ["unknown-work-type", "unknown-work-type"],
+  ["unknown-hazard", "unknown-hazard"],
+  ["no-level-data", "no-level-data"],
+  ["hazard:", "hazard"],
+  ["matrix:forbidden", "matrix-forbidden"],
+  ["matrix:conditional", "matrix-conditional"],
+  ["area-closed", "area-closed"],
+  ["constraint-failure:", "constraint-failure"],
+  ["control-missing:", "control-missing"],
+  ["control-expired:", "control-expired"],
+  ["system-locked-out:", "system-locked-out"],
+  ["atmosphere-unsafe:", "atmosphere-unsafe"],
+];
+
+export const REASON_FAMILIES: readonly ReasonFamily[] = FAMILY_CODES.map(([, f]) => f);
+
+/** The family of a reason wire code; undefined for a code this client has not seen. */
+export function familyOf(code: string): ReasonFamily | undefined {
+  return FAMILY_CODES.find(([k]) => (k.endsWith(":") ? code.startsWith(k) : code === k))?.[1];
+}
+
+function helpKeyOf(reasons: readonly Reason[]): string {
+  const first = reasons[0];
+  return (first === undefined ? undefined : familyOf(first.code)) ?? "generic";
 }
 
 const INPUT_ERRORS = new Set(["invalid-input", "unknown-work-type", "unknown-hazard", "no-level-data"]);
@@ -54,11 +100,11 @@ function upperFirst(s: string): string {
 function hazardLine(reasons: Reason[], permitId: string | undefined, ctx: PhraseContext): ReasonLine {
   const tags = reasons.map((r) => hazardWords(r.code.slice("hazard:".length))).join(", ");
   if (permitId === undefined) {
-    return { text: copy.reasons.hazardOnly(tags), reasons };
+    return { text: copy.reasons.hazardOnly(tags), reasons, helpKey: "hazard" };
   }
   const work = workTypeOf(permitId, ctx);
   const head = work === undefined ? copy.reasons.underWayId(permitId) : copy.reasons.underWay(work, permitId);
-  return { text: `${head} ${copy.reasons.hazards(tags)}`, reasons, permit: permitId };
+  return { text: `${head} ${copy.reasons.hazards(tags)}`, reasons, permit: permitId, helpKey: "hazard" };
 }
 
 function splitOnce(s: string): [string, string] {
@@ -66,7 +112,7 @@ function splitOnce(s: string): [string, string] {
   return i < 0 ? [s, ""] : [s.slice(0, i), s.slice(i + 1)];
 }
 
-function single(reason: Reason, ctx: PhraseContext): ReasonLine {
+function singleText(reason: Reason, ctx: PhraseContext): Omit<ReasonLine, "helpKey"> {
   const { code } = reason;
   const c = copy.reasons;
   if (code === "matrix:forbidden" || code === "matrix:conditional") {
@@ -108,6 +154,10 @@ function single(reason: Reason, ctx: PhraseContext): ReasonLine {
     return { text: c.cannotCheck(reason.message), reasons: [reason] };
   }
   return { text: reason.message, reasons: [reason] };
+}
+
+function single(reason: Reason, ctx: PhraseContext): ReasonLine {
+  return { ...singleText(reason, ctx), helpKey: helpKeyOf([reason]) };
 }
 
 export function phraseReasons(reasons: readonly Reason[], ctx: PhraseContext): ReasonLine[] {

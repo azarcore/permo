@@ -3,8 +3,8 @@
 Notes for whoever runs `permo serve`. Design and rules:
 `docs/design/2026-11-24-permo-multi-instance-design.md`. Safety
 requirements: SR-SRV-013 to SR-SRV-017, SR-ENG-011 to SR-ENG-013 in `docs/safety/requirements.md`.
-Isolations (lockout/tagout) and gas tests are at the end: [Isolations](#isolations),
-[Gas tests](#gas-tests).
+Isolations (lockout/tagout), gas tests and training are at the end:
+[Isolations](#isolations), [Gas tests](#gas-tests), [Training](#training).
 
 ## Running several instances
 
@@ -261,8 +261,10 @@ routes are under `/api/sites/{site}/` (see `GET /api/openapi.json`).
 
 Grant the pack role `isolation-authority` ("Isolation authority") to the people
 who define systems and plan, lock, verify and remove isolations
-(`POST /roles`). Site admins may do the same. Reporting an isolation lost needs
-only a role at the site.
+(`POST /roles`). Site admins may do the same. Under facility-maintenance 0.5.0
+both need current Isolation authorisation training to do so (see
+[Training](#training)). Reporting an isolation lost needs only a role at the
+site, current training or not, and so does leaving one.
 
 ### Defining systems
 
@@ -364,7 +366,7 @@ isolation itself, and work that never named the system is not suspended.
 ## Gas tests
 
 Design: `docs/design/2026-12-05-permo-gas-tests-design.md`.
-Safety requirements SR-GAS-001 to SR-GAS-012, hazards H26 to H29 (with their
+Safety requirements SR-GAS-001 to SR-GAS-013, hazards H26 to H29 (with their
 residual risks) in `docs/safety/`. Recording a test and reporting gas are both
 signed (a fresh signing ticket and the statement shown) and recorded, refusals
 included. The web app's Gas tests screen does all of it, and "Check here"
@@ -372,11 +374,13 @@ offers "Report gas" in the chosen space; the HTTP routes are under
 `/api/sites/{site}/` (see `GET /api/openapi.json`).
 
 Grant the pack role `gas-tester` ("Gas tester") to the people who test the air
-(`POST /roles`); site admins may test too. Reporting gas needs only a role at
-the site.
+(`POST /roles`); site admins may test too. Under facility-maintenance 0.5.0 a
+passing test needs current Gas testing training (the admin's too, see
+[Training](#training)); a failing or incomplete test does not. Reporting gas
+needs only a role at the site, current training or not.
 
 The gases, their limits and how long a pass counts come from the active rule
-pack (facility-maintenance 0.4.0: oxygen at least 19.5 and at most 23.5 % vol,
+pack (facility-maintenance 0.4.0 and 0.5.0: oxygen at least 19.5 and at most 23.5 % vol,
 flammable gas below 10 % LEL, hydrogen sulphide below 5 ppm, carbon monoxide
 below 20 ppm; a pass counts for 120 minutes). Permo applies them exactly; a
 competent person must check that they suit the site before the pack is
@@ -386,7 +390,8 @@ the tester signs that it was calibrated.
 ### Recording a test
 
 `POST /gas-tests` (gas tester): the space (a room: a leaf space of the site
-model; a level or the site is refused, `UnknownSpace`), the instrument, and
+model; a level or the site only under a pack that marks floors, see
+[Reporting gas](#reporting-gas), otherwise `UnknownSpace`), the instrument, and
 what it read for each gas, as decimal strings with at most three decimals
 ("19.5", "0", "14.25"; anything else is `400`). The server records the time
 and the id (`GT-1`, `GT-2`, ...): the tester cannot enter either, so a pass
@@ -461,12 +466,19 @@ authority.
 
 A report may name a level or the whole site: every room beneath it becomes
 unsafe, each to be cleared by its own test. A reported gas raises the hazards
-of both its limits (a report of oxygen raises deficiency and enrichment). Only
-the rooms are marked: parts of the level the model does not map as rooms
-(corridors, open floor) are not, so work there is not stopped by a reported
-lack of oxygen (which reaches only the room itself), and a toxic or flammable
-report reaches only as far as the rooms' reach (H27 residual). Report on the
-nearest room, or have the area mapped as a room.
+of both its limits (a report of oxygen raises deficiency and enrichment).
+Under facility-maintenance 0.5.0 (the gas pack sets `[gas_test] mark_floor`)
+the level or site itself is marked too, over its whole shape, so corridors and
+open floor the model does not map as rooms are covered (SR-GAS-013); a site
+report marks the site and its rooms, not the levels between. The floor marking
+clears only with a complete passing test of that same level or site: the Gas
+tests screen offers "Floors (levels and the site)" in its space list. Test the
+rooms and the floor: until the floor passes, sensitive work anywhere on it,
+rooms included, stays Red even when every room has its own pass. A floor pass
+is never evidence for a permit; each room of the work still needs its own.
+Under packs without `mark_floor` (0.4.0 and older) only the rooms are marked
+and a level cannot be tested, except one already carrying a marking from an
+earlier `mark_floor` pack, which stays testable so it can be cleared.
 
 ### Unsafe air
 
@@ -512,3 +524,107 @@ pass it had. Unsafe air never clears with time, and closing and reopening an
 area does not touch it. While any room is unsafe, packs without the gases or
 the gas statements cannot be activated (`GasStatementsRequired`), so the
 clearing test stays recordable.
+
+## Training
+
+Design: `docs/design/2026-12-06-permo-competency-design.md`.
+Safety requirements SR-CMP-001 to SR-CMP-010, hazards H30 to H32 (with their
+residual risks) in `docs/safety/`. Recording and withdrawing training are
+signed (a fresh signing ticket and the statement shown) and recorded, refusals
+included. The web app's People screen does both; the HTTP routes are under
+`/api/sites/{site}/` (see `GET /api/openapi.json`).
+
+The rule pack says which training each role needs and for how long it counts.
+facility-maintenance 0.5.0:
+
+| Course | Needed by | Counts for |
+|--------|-----------|------------|
+| Permit issuer authorisation (`permit-issuer`) | role `issuer` | 24 months |
+| Gas testing (`gas-testing`) | role `gas-tester` | 36 months |
+| Isolation authorisation (`isolation-authorisation`) | role `isolation-authority` | 36 months |
+| Fire watch (`fire-watch`) | role `fire-watch` | 36 months |
+| Hot work (`hot-work`) | the holder of a hot-work permit | 36 months |
+| Confined space entry (`confined-space-entry`) | the holder of a confined-space entry | 36 months |
+
+These periods are typical, not a regulator's: a competent person should
+confirm them for the site before the pack is activated. Packs without courses
+(0.4.0 and older) require no training, and a site running one behaves exactly
+as before.
+
+Grant the pack role `competency-assessor` ("Competency assessor") to the
+people who record training (`POST /roles`); it needs no training itself. Site
+admins may record training too. Nobody records or withdraws their own
+training, the admin included (`SelfRecording`): a site whose only admin is also
+its only gas tester grants `competency-assessor` to a second person, who then
+records the admin's training. Only the people who sign in Permo are checked;
+crews who never sign anything are not. Records are entered by hand: there is no
+link to an HR or learning system.
+
+### Recording and withdrawing
+
+`POST /training` (competency assessor or site admin): the person, the course,
+the day it was passed (`YYYY-MM-DD`, not in the future), the certificate
+reference (not blank, at most 200 characters) and, optionally, the last day it
+counts. Without one, the record counts through the pass day plus the course's
+months, less a day (passed 10 April 2026, Gas testing: through 9 April 2029);
+an earlier last day is allowed, a later one is refused (`BadTrainingDates`).
+The server gives the record its id (`TR-1`, `TR-2`, ...) and records who
+recorded it and when. A record is never edited or deleted: a mistake is
+withdrawn and recorded again. A renewal is a new record; any current record of
+a course counts.
+
+`POST /training/{record}/withdraw`: a reason (not blank). Use it after an
+incident, a revoked certificate or a mistake; it is never refused except for
+an unknown or already withdrawn record, or the trainee withdrawing their own.
+Withdrawing is risk-reducing.
+
+The certificate reference and the reason often identify a person, so they are
+kept out of the log: the event carries only a salted SHA-256 of each, and the
+text is kept in an erasable table, shown only to the record's subject,
+competency assessors and site admins. Erasing a person blanks their texts and
+keeps the record.
+
+`GET /people` (anyone with a role at the site) lists each person's roles,
+whether each can be used and the courses missing for it, and their records:
+current, expiring (within 30 days), expired or withdrawn. The People screen
+shows the same, newest first, and Me shows your own training.
+
+### What a lapse stops
+
+A record counts from its pass day through the whole of its last day (UTC).
+When a person's training for a role is not current (expired, withdrawn or
+never recorded) they keep the role, but they cannot use it for anything that
+starts or continues risk: issuing, resuming, approving, confirming a control,
+passing a gas test, planning, locking, verifying or removing an isolation, and
+so on. The refusal names the course (`TrainingNotCurrent`, "Your gas testing
+training expired on 9 November 2026. Needed for the gas tester role."), and the
+step is not offered.
+
+A lapse never stops anyone stopping work. With training lapsed, a person can
+still suspend, cancel, reject, complete or close a permit, close an area, leave
+an isolation, report an isolation lost, report gas, record a failing or
+incomplete gas test, and withdraw training.
+
+The site admin's own actions (activating packs, granting and revoking roles,
+recording and withdrawing training for others) need no training, so a site
+can always get started. When the admin does a pack role's job (a passing gas
+test, an isolation step, issuing), they need that role's training like anyone
+else, and the log records them in that role.
+
+A permit's holder needs the training its type lists (hot work, confined-space
+entry) at Request, Issue, Resume, when a handover is accepted (the new holder),
+and for an emergency override (`HolderTrainingNotCurrent`). Which courses is
+fixed when the permit is created, from the pack it is created under.
+
+A lapse does not touch work already running or already signed: an Active
+permit whose holder's or issuer's training runs out keeps running, and a gas
+test, lock or approval made while the signer was current stays valid. Once
+such work stops (suspended for any reason) it cannot be resumed or handed back
+to an untrained holder. Plan renewals before they run out: the People screen
+and Me show "Expires in n days" for the last 30 days.
+
+Activating a pack that adds course requirements is allowed. Before activating
+one, ask the server who would lose the use of a role:
+`POST /packs/activate/preview` (site admins) with the packs to activate. The
+web app has no activation screen, so this is API only. Record the training
+first, then activate.

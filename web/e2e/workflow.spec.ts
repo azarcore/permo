@@ -5,8 +5,12 @@
 // passing gas tests of the plant room and the level 3 roof access, CSE-1
 // (confined-space entry) active at the roof access on that evidence, and a
 // failed test of the level 1 plant room (flammable gas 14 % LEL: its air is
-// unsafe). Tests run in this order and share the site; each makes its own
-// permits.
+// unsafe). The pack requires training: the seed has cara (competency
+// assessor) record every signer's courses and alice's holder courses
+// (current), and fiona's fire watch expired last month, so her fire-watch
+// role can't be used (she still reports gas and lost isolations, which need
+// no training). Tests run in this order and share the site; each makes its
+// own permits.
 
 import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
@@ -513,6 +517,8 @@ test("event_bodies_match_types", async () => {
     "isolation_joined",
     // The seed's gas tests (two passes, one fail).
     "gas_test_recorded",
+    // The seed's training records (cara).
+    "training_recorded",
   ]) {
     expect(kinds, `the run produced ${k}`).toContain(k);
   }
@@ -787,7 +793,8 @@ test("isolation_lockout_join_issue_and_report_lost", async ({ browser }) => {
   await alice.context.close();
 
   // A fire watch at the roof access finds a breaker closed: two steps from
-  // "check here" to the signature. The report suspends ELEC-1.
+  // "check here" to the signature. The report suspends ELEC-1. (fiona's fire
+  // watch training has expired: reporting a lost isolation needs none.)
   const fiona = await contextAs(browser, "fiona", {
     viewport: { width: 375, height: 812 },
     isMobile: true,
@@ -899,6 +906,15 @@ test("gas_report_suspends_and_test_clears_for_issue", async ({ browser }) => {
     axe.violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => `gas tests: ${v.id}`),
   ).toEqual([]);
 
+  // fiona's fire watch training expired last month (the seed), so her one
+  // role can't be used; reporting gas makes the site safer and needs no
+  // training, so she still reports below (SR-CMP-003).
+  const fionaApi = await apiAs("fiona");
+  const fionaView = await fionaApi.people(SITE);
+  const fionaRow = fionaView.people.find((p: { actor: string }) => p.actor === fionaApi.actor);
+  expect(fionaRow.roles).toEqual([{ role: "fire-watch", usable: false, missing: ["fire-watch"] }]);
+  await fionaApi.signOut();
+
   // A fire watch at the roof access on a phone: the answer first, "Air here"
   // below it, and "Report gas" two steps from the signature.
   const fiona = await contextAs(browser, "fiona", {
@@ -986,4 +1002,109 @@ test("gas_report_suspends_and_test_clears_for_issue", async ({ browser }) => {
   // The pass cleared the roof access's marking.
   await expect(alice.page.locator('g.plan__unsafe[data-space="L3-roof-access"]')).toHaveCount(0);
   await alice.context.close();
+});
+
+// Training, end to end (competency design §5.2, §5.3, §7): cara's People
+// screen shows fiona's expired fire watch (her role can't be used, the
+// course named); cara withdraws gary's gas testing there; gary, lapsed, is
+// refused a passing gas test with the reason in plain words naming the
+// course; cara records his renewed training on the People screen and his
+// pass goes through. Last: it leaves gary with a renewed record.
+test("training_recorded_on_people_screen_and_lapse_refused", async ({ browser }) => {
+  test.setTimeout(150_000);
+  /** Clicks `button`, signs `statement` and closes the dialog on its outcome. */
+  async function signed(p: Page, button: ReturnType<Page["getByRole"]>, statement: string, outcome = "Done") {
+    await button.click();
+    const dialog = await signInDialog(p, statement);
+    await expect(dialog).toContainText(outcome);
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(p.getByRole("dialog")).toHaveCount(0);
+  }
+
+  // cara's People screen: every person's roles and training.
+  const cara = await contextAs(browser, "cara");
+  const cp = cara.page;
+  await waitLive(cp);
+  await cp.getByRole("navigation", { name: "Site sections" }).getByRole("link", { name: "People" }).click();
+  await expect(cp).toHaveURL(new RegExp(`/sites/${SITE}/people`));
+  const card = (name: string) => cp.getByRole("region", { name, exact: true });
+  // fiona's fire watch expired on the 9th of last month (the seed).
+  const fiona = card("Fiona (fire watch)");
+  await expect(fiona).toContainText("fire watch (can't be used)");
+  await expect(fiona).toContainText("Missing for fire watch: Fire watch");
+  await expect(fiona).toContainText(/Expired on 9 [A-Z][a-z]+ \d{4}/);
+  const gary = card("Gary (gas tester)");
+  await expect(gary).toContainText(/Current until \d{1,2} [A-Z][a-z]+ \d{4}/);
+  const axe = await new AxeBuilder({ page: cp }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+  expect(
+    axe.violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => `people: ${v.id}`),
+  ).toEqual([]);
+
+  // cara withdraws gary's gas testing (a reason, then the signature).
+  await gary.getByRole("button", { name: /^Withdraw training TR-\d+$/ }).click();
+  const withdraw = cp.getByRole("form", { name: "Withdraw training", exact: true });
+  await withdraw.getByLabel("Why is it withdrawn?").fill("Detector misread at the last bump test; retraining booked");
+  await signed(
+    cp,
+    withdraw.getByRole("button", { name: "Continue to sign" }),
+    "I withdraw this training record",
+  );
+  await expect(gary).toContainText(/Withdrawn on \d{1,2} [A-Z][a-z]+ \d{4}/);
+  await expect(gary).toContainText("gas tester (can't be used)");
+  await expect(gary).toContainText("Missing for gas tester: Gas testing");
+
+  // gary (two sites since the axe test: the picker first) records a passing
+  // test of the level 2 office: refused, the course named in plain words.
+  const garyContext = await browser.newContext({ baseURL: baseUrl() });
+  const gp = await garyContext.newPage();
+  await gp.goto("/sign-in");
+  await gp.getByLabel("Username").fill("gary");
+  await gp.getByLabel("Password", { exact: true }).fill(DEMO_PASSWORD);
+  await gp.getByRole("button", { name: "Sign in" }).click();
+  await expect(gp.getByRole("heading", { name: "Your sites" })).toBeVisible();
+  await gp.goto(`/sites/${SITE}/gas`);
+  await waitLive(gp);
+  const form = gp.getByRole("form", { name: "Record gas test" });
+  async function passOfTheOffice() {
+    await form.getByLabel("Space").selectOption({ label: "Level 2 office" });
+    await form.getByLabel("Instrument").fill("Detector GD-7, serial 4411");
+    await form.getByLabel("Oxygen (% vol)").fill("20.9");
+    await form.getByLabel("Flammable gas (% LEL)").fill("0");
+    await form.getByLabel("Hydrogen sulphide (ppm)").fill("0");
+    await form.getByLabel("Carbon monoxide (ppm)").fill("0");
+    await form.getByRole("button", { name: "Continue to sign" }).click();
+    return signInDialog(gp, "I tested the air in these spaces myself with a calibrated instrument");
+  }
+  const refused = await passOfTheOffice();
+  await expect(refused).toContainText("Not allowed: your training for this role is not current.");
+  await expect(refused).toContainText(/Your gas testing training was withdrawn on \d{1,2} [A-Z][a-z]+ \d{4}/);
+  await expect(refused).toContainText("Needed for the gas tester role.");
+  await expect(refused).toContainText("This refusal is recorded in the site log.");
+  await refused.getByRole("button", { name: "Close" }).click();
+  await expect(gp.getByRole("dialog")).toHaveCount(0);
+
+  // cara records gary's renewed gas testing on the People screen: passed
+  // today, the last day defaulting to the course's 36 months.
+  const record = cp.getByRole("form", { name: "Record training", exact: true });
+  await record.getByLabel("Person").selectOption({ label: "Gary (gas tester)" });
+  await record.getByLabel("Course").selectOption({ label: "Gas testing" });
+  await expect(record).toContainText(/The course allows up to \d{1,2} [A-Z][a-z]+ \d{4}\./);
+  await record.getByLabel("Certificate reference").fill("GT-2026-0977");
+  await signed(
+    cp,
+    record.getByRole("button", { name: "Continue to sign" }),
+    "I confirm this person passed this course on the date shown",
+  );
+  await expect(gary.getByRole("listitem").filter({ hasText: "Certificate GT-2026-0977" })).toContainText(
+    /Current until \d{1,2} [A-Z][a-z]+ \d{4}/,
+  );
+  await expect(gary).not.toContainText("can't be used");
+  await cara.context.close();
+
+  // Now gary's pass goes through.
+  const ok = await passOfTheOffice();
+  await expect(ok).toContainText("Done");
+  await ok.getByRole("button", { name: "Close" }).click();
+  await expect(gp.getByText(/^GT-\d+: Pass$/)).toBeVisible();
+  await garyContext.close();
 });

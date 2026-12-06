@@ -11,7 +11,7 @@
 #
 # Default database: postgres://postgres:permo@localhost:55432/permo_demo (the
 # scripts/test-db.sh container); it is created if absent and reused on a
-# re-run. Demo accounts (root, alice, bob, ivan, olga, fiona, gary) share one
+# re-run. Demo accounts (root, alice, bob, ivan, olga, fiona, gary, iris, cara) share one
 # TEST-ONLY password, recorded in scripts/demo-seed.mjs (DEMO_PASSWORD).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -116,7 +116,7 @@ fi
 cat <<EOF
 Sign in as alice (requester), bob (area authority), ivan (issuer),
 olga (override authority), fiona (fire watch), gary (gas tester),
-iris (isolation authority) or root (site admin). Password: see DEMO_PASSWORD in scripts/demo-seed.mjs
+iris (isolation authority), cara (competency assessor) or root (site admin). Password: see DEMO_PASSWORD in scripts/demo-seed.mjs
 (test-only). Ctrl-C stops the server(s).
 EOF
 # Stay until Ctrl-C, but notice any instance dying (not only the first).

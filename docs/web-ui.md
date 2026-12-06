@@ -284,6 +284,38 @@ each room in it) with "Report gas", two steps from the signature. The order on
 the page is fixed: the answer first, then "Air here", then "Locked out here",
 so on a phone the verdict is on screen without scrolling.
 
+**People** is its own screen, `/sites/<site>/people`, in the sidebar for
+everyone with a role at the site. One card per person: their roles (a role
+whose courses are not all current reads "gas tester (can't be used)", with
+"Missing for gas tester: Gas testing" in ink with a bar, never a verdict
+colour) and their training, newest first: the course, "Current until <day>",
+"Expires in <n> days" (the last 30 days, in weight), "Expired on <day>" or
+"Withdrawn on <day>", the day passed, the certificate, who recorded it and who
+withdrew it and why. Certificate and reason texts are shown only to the
+person, competency assessors and site admins. States are re-read against the
+device's clock, so a record is never shown current past its last day, and a
+role whose course ran out since the server answered is shown as being
+rechecked, not usable. Competency assessors and site admins also get "Record
+training" (person, course, date passed, the last day it counts, defaulting to
+the course's validity, and the certificate reference; yourself is not offered)
+and "Withdraw training" on other people's records (a reason, then the
+signature). **Me** shows your own training and what expires soon.
+
+A **training refusal** is said in plain words wherever the outcome of a signed
+step is shown: "Your gas testing training expired on 3 March 2026" (or "was
+withdrawn on ...", or "You have no ... training on record"), then "Needed for
+the gas tester role."; for the holder, "The permit holder has no current hot
+work training". The permit view also tells an override authority when the
+holder's training blocks an override.
+
+**Floor markings.** Under a pack that marks floors (facility-maintenance 0.5.0),
+a gas report on a level or the site marks the floor itself. The Gas tests
+screen lists such a level as "Floor marking" with its air, and "Record gas
+test" offers "Floors (levels and the site)" besides the rooms, with the note
+that a floor test clears the floor marking only, each room still needs its own
+pass, and it is never evidence for a permit. Check here's "Air here" shows an
+unsafe floor marking of the level or site above the chosen room.
+
 **On a phone** (under 768 px) the sidebar is a sheet and a bottom tab bar
 offers Map, Check here, Permits (with the count of permits that are not closed,
 rejected or cancelled) and Me. "Check here" answers with one full-width word,
@@ -323,10 +355,19 @@ these people:
 | `fiona`  | fire watch |
 | `gary`   | gas tester |
 | `iris`   | isolation authority |
+| `cara`   | competency assessor |
 
 All demo and end-to-end accounts share **one test-only password**:
 `DEMO_PASSWORD` in `scripts/demo-seed.mjs`. It is not a secret; never use it
 for a real account or site.
+
+Training first: cara records the courses the pack requires (permit issuer
+authorisation for ivan, gas testing for gary, isolation authorisation for iris,
+hot work and confined space entry for alice as holder), each passed some months
+ago and current. fiona's fire watch was passed 37 months ago and expired on the
+9th of last month, so her fire-watch role can't be used (People shows "fire
+watch (can't be used)" and "Expired on ..."); she can still report gas or a
+lost isolation, which need no training. bob, olga and root need none.
 
 Starting scenario: two systems are defined, `LV-2` "LV board 2" (electrical,
 serving the level 2 office, the level 2 plant room and the level 3 roof access;
@@ -378,6 +419,17 @@ record a gas test of the roof access with every reading within limits (type
 14 for flammable gas first to see it flagged); the roof access is clear again
 and ivan can issue the permit (and resume CSE-1). To clear the level 1 plant
 room, gary records a passing test there.
+
+A training walk-through: as cara open People: fiona's fire watch has expired,
+so her role can't be used. Withdraw gary's gas testing ("Withdraw training" on
+his record, a reason, the signature): his gas-tester role now can't be used. As
+gary record a passing gas test: the signing dialog says it is refused, "Your
+gas testing training was withdrawn on ...", and that it is needed for the gas
+tester role (a failing test or a gas report would still be recorded). As cara
+record gary's gas testing again with "Record training" (the last day it counts
+fills in from the course); gary's pass now goes through. A permit holder
+without hot work training (create a hot-work permit with ivan as holder, say)
+cannot even request it.
 
 ## Development
 
@@ -458,7 +510,7 @@ holder joins `ISO-2`, Issue then goes through, the map names and marks the
 office locked out, and fiona on a phone reports `ISO-2` lost from check here,
 which suspends the permit by the system; checking work there afterwards still
 shows the verdict on screen first. It starts by asserting LV board 2 is not
-yet locked out, so a reorder fails loudly. Last, a gas flow (after the
+yet locked out, so a reorder fails loudly. Then a gas flow (after the
 isolation flow, whose labels assume no unsafe air at the roof access): the map
 names and marks the seed's unsafe air in the level 1 plant room (still
 "Allowed" for general maintenance: never a verdict colour), gary's Gas tests
@@ -473,7 +525,16 @@ goes through. The seed's isolation also shows in the first test (the plant
 room is "Not allowed, locked out"), and its unsafe air in closing an area (the
 level 1 plant room is "Not allowed, unsafe air" while closed). The emergency
 override test overrides hot work on level 3 above the plant room: blocked by
-GAS-1, out of reach of the unsafe air (which no override covers).
+GAS-1, out of reach of the unsafe air (which no override covers). Every flow
+runs under the pack's training requirements, on the seed's training; fiona's
+fire watch has expired, and the gas flow first asserts her role can't be used
+before she reports gas (and the isolation flow has her report a lost
+isolation). Last, a training flow: cara's People screen (axe-scanned) shows
+fiona's expired fire watch and the course missing for her role; cara withdraws
+gary's gas testing there; gary's passing test is refused, the dialog naming
+the course in plain words ("Your gas testing training was withdrawn on ...",
+"Needed for the gas tester role."); cara records his renewed training with
+"Record training" and his pass goes through.
 
 ## Screenshots
 
@@ -488,5 +549,7 @@ isolation authority, with ISO-1 and a verified ISO-2 over LV board 2) and
 supply serve marked locked out), `gas-desktop.png` (the Gas tests screen as a
 gas tester, with the seed's two passes and the failed test of the level 1 plant
 room) and `map-3d-unsafe-air.png` (the 3D cutaway on the hot work question, the
-level 1 plant room selected and marked unsafe air) (`scripts/e2e.sh
+level 1 plant room selected and marked unsafe air) and `people-desktop.png`
+(the People screen as the competency assessor, with the seed's training,
+fiona's expired fire watch and the Record training form) (`scripts/e2e.sh
 --screenshots` refreshes them).

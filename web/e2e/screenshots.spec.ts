@@ -157,6 +157,20 @@ async function gasScreens(browser: Browser) {
   await context.close();
 }
 
+/**
+ * The People screen as the competency assessor (with Record training and
+ * the Withdraw buttons): the seed's training, fiona's fire watch expired.
+ */
+async function peopleScreens(browser: Browser) {
+  const { context, page } = await contextAs(browser, "cara", SIZES.desktop);
+  await waitLive(page);
+  await page.goto(`/sites/${SITE}/people`);
+  await expect(page.getByRole("region", { name: "Fiona (fire watch)", exact: true })).toContainText("Expired on");
+  await expect(page.getByRole("form", { name: "Record training", exact: true })).toBeVisible();
+  await shot(page, "people", "desktop");
+  await context.close();
+}
+
 test("screenshots", async ({ browser }) => {
   test.setTimeout(400_000);
   const alice = await apiAs("alice");
@@ -186,4 +200,5 @@ test("screenshots", async ({ browser }) => {
 
   await gasScreens(browser);
   await isolationScreens(browser);
+  await peopleScreens(browser);
 });

@@ -11,7 +11,11 @@
 //       (no server needed) applies migrations, publishes the facility pack,
 //       and creates the people's actors and login accounts unless they exist.
 //   node scripts/demo-seed.mjs scenario --permo <bin> --db <url> --base <http://host:port>
-//       (server running) creates the demo site, grants roles, defines the
+//       (server running) creates the demo site, grants roles; cara
+//       (competency assessor) records the training the pack requires (every
+//       signer's role courses and alice's holder courses, current; fiona's
+//       fire watch expired last month, so her role can't be used, though she
+//       can still report gas or a lost isolation); defines the
 //       systems LV-2 and GAS-L2, locks and verifies isolation ISO-1 on
 //       GAS-L2 and walks GAS-1 (gas-line work, level 2 plant room, joined
 //       to ISO-1, after gary's passing gas test there) to Active; gary tests
@@ -50,7 +54,32 @@ export const PEOPLE = {
   fiona: { name: "Fiona (fire watch)", roles: ["fire-watch"] },
   gary: { name: "Gary (gas tester)", roles: ["gas-tester"] },
   iris: { name: "Iris (isolation authority)", roles: ["isolation-authority"] },
+  cara: { name: "Cara (competency assessor)", roles: ["competency-assessor"] },
 };
+
+/**
+ * The demo's training, recorded by cara: passed on the 10th of the month
+ * `monthsAgo` months back (UTC), lasting the course's full validity. Every
+ * signer's role courses and alice's holder courses (hot work, confined-space
+ * entry) are current. fiona's fire watch (valid 36 months) was passed 37
+ * months ago, so it expired on the 9th of last month and her fire-watch role
+ * can't be used. root needs none: the seed has the site admin do no pack
+ * role's job.
+ */
+export const TRAINING = [
+  { person: "ivan", course: "permit-issuer", monthsAgo: 5, certificate: "PI-2026-0412" },
+  { person: "gary", course: "gas-testing", monthsAgo: 8, certificate: "GT-2026-0141" },
+  { person: "iris", course: "isolation-authorisation", monthsAgo: 14, certificate: "IA-2025-0907" },
+  { person: "alice", course: "hot-work", monthsAgo: 4, certificate: "HW-2026-0533" },
+  { person: "alice", course: "confined-space-entry", monthsAgo: 4, certificate: "CSE-2026-0534" },
+  { person: "fiona", course: "fire-watch", monthsAgo: 37, certificate: "FW-2023-1102" },
+];
+
+/** The 10th of the month `monthsAgo` months before `now` (UTC), as `YYYY-MM-DD`. */
+export function tenthOfMonthsAgo(monthsAgo, now = Date.now()) {
+  const today = new Date(now);
+  return new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() - monthsAgo, 10)).toISOString().slice(0, 10);
+}
 
 /** The demo's systems, as a define request names them. */
 export const SYSTEMS = [
@@ -257,6 +286,26 @@ export class PermoApi {
     return this.signedOk(site, "record_gas_test", "/gas-tests", { space, readings, instrument });
   }
 
+  /** Everyone at the site, their roles' usability and their training. */
+  people(site) {
+    return this.get(`/api/sites/${site}/people`);
+  }
+
+  /**
+   * Records `actor` passing `course` on `passedOn` (`YYYY-MM-DD`), signed by
+   * this person (a competency assessor or site admin, never the trainee);
+   * without `expiresOn` the record lasts the course's full validity.
+   */
+  recordTraining(site, { actor, course, passedOn, expiresOn, certificate }) {
+    return this.signedOk(site, "record_training", "/training", {
+      actor,
+      course,
+      passed_on: passedOn,
+      ...(expiresOn === undefined ? {} : { expires_on: expiresOn }),
+      certificate,
+    });
+  }
+
   /** The site's systems and isolation certificates. */
   isolations(site) {
     return this.get(`/api/sites/${site}/isolations`);
@@ -311,7 +360,7 @@ function accounts(bin, db) {
   }
 }
 
-/** Phase 2 (server running): site, roles, GAS-1 and CSE-1 active, unsafe air. */
+/** Phase 2 (server running): site, roles, training, GAS-1 and CSE-1 active, unsafe air. */
 async function scenario(bin, db, base) {
   const ids = {};
   const apis = {};
@@ -348,6 +397,24 @@ async function scenario(bin, db, base) {
         PermoApi.expectOk(recorded, `grant ${role} to ${username}`);
         console.log(`role ${role}: granted to ${username}`);
       }
+    }
+
+    // Training (cara, competency assessor), before anyone does a pack
+    // role's job: each person's course recorded once.
+    const trained = (await apis.cara.people(SITE)).people;
+    for (const t of TRAINING) {
+      const records = trained.find((p) => p.actor === ids[t.person])?.training ?? [];
+      if (records.some((r) => r.course === t.course)) {
+        console.log(`training ${t.course}: exists for ${t.person}`);
+        continue;
+      }
+      await apis.cara.recordTraining(SITE, {
+        actor: ids[t.person],
+        course: t.course,
+        passedOn: tenthOfMonthsAgo(t.monthsAgo),
+        certificate: t.certificate,
+      });
+      console.log(`training ${t.course}: recorded for ${t.person}`);
     }
 
     // Systems (iris, isolation authority): each defined once.

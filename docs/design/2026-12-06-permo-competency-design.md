@@ -115,10 +115,10 @@ TrainingRecord { id, actor: ActorId, course: CourseId, passed_on: Date, expires_
 ### 5.4 Floor-wide gas reports (folded in, from the gas tests residual H27 (aa))
 
 Owner decision (2026-12-06): **mark the floor itself.**
-- A gas report on a level or the site, recorded under engine 0.6.0 or later, marks that space's **own shape** Unsafe as well as every room under it, so open floor and corridors not drawn as rooms are covered.
+- A gas report on a level or the site, recorded while the active gas pack sets `[gas_test] mark_floor = true` (facility-maintenance 0.5.0), marks that space's **own shape** Unsafe as well as every room under it, so open floor and corridors not drawn as rooms are covered.
 - Gas tests may now also be recorded for a **level or the site** (not only rooms). The floor-wide marking clears only with a complete passing test of that same space. Each room still needs its own pass. A level with no rooms is cleared by its own test like any other.
 - A floor test is evidence only for the floor-wide marking; it is not evidence for permits (they still need a pass of every room they work in).
-- Reports recorded before 0.6.0 replay exactly as they did (rooms only), so 0.5.0 segments stay `Exact`. The behaviour switches on by the engine version that recorded the report.
+- Reports recorded under a pack without `mark_floor` (0.4.0 and older, so every 0.5.0-engine segment) replay exactly as they did (rooms only), so 0.5.0 segments stay `Exact`. The behaviour switches on by the active gas pack's `mark_floor`, not by the engine version (ruling C7). A floor already marked stays testable after a downgrade to a pack without it (ruling C8).
 - This amends the gas spec §5.2 ("tests are for leaf spaces") for floor tests only. Hazard H27 residual (aa) is closed by this.
 
 ## 6. Pack and site changes

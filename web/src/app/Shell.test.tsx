@@ -367,6 +367,8 @@ describe("shell", () => {
     expect(link(/^Map$/)).toHaveAttribute("href", "/sites/s1/map");
     expect(link(/^Permits/)).toHaveAttribute("href", "/sites/s1/permits");
     expect(link(/^Check here$/)).toHaveAttribute("href", "/sites/s1/check");
+    // Help is for everyone, whatever their roles.
+    expect(link(/^Help$/)).toHaveAttribute("href", "/sites/s1/help");
     // The current section is marked; Overview is not "current" for every page.
     expect(link(/^Permits/)).toHaveAttribute("aria-current", "page");
     expect(link(/^Overview$/)).not.toHaveAttribute("aria-current");

@@ -10,6 +10,7 @@ import {
   FenceIcon,
   FileTextIcon,
   LayoutDashboardIcon,
+  LifeBuoyIcon,
   LockIcon,
   MapIcon,
   MapPinIcon,
@@ -138,6 +139,9 @@ export function SidebarContent({
               </Item>
             </>
           )}
+          <Item to={paths.help(site)} icon={LifeBuoyIcon} onNavigate={onNavigate}>
+            {copy.shell.help}
+          </Item>
         </ul>
       </nav>
       <div className="mt-auto grid gap-0.5 rounded-[14px] bg-card p-3 text-[0.8125rem] shadow-xs">

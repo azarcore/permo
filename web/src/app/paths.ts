@@ -17,6 +17,8 @@ export const paths = {
   isolations: (site: string) => `/sites/${seg(site)}/isolations`,
   gas: (site: string) => `/sites/${seg(site)}/gas`,
   people: (site: string) => `/sites/${seg(site)}/people`,
+  help: (site: string) => `/sites/${seg(site)}/help`,
+  helpArticle: (site: string, article: string) => `/sites/${seg(site)}/help/${seg(article)}`,
 };
 
 /** Navigation state the map reads with `?space=`: a fresh pick re-selects its room. */

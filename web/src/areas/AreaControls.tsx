@@ -164,7 +164,7 @@ function AreaPanel({ site }: { site: string }) {
   // areas__list, areas__confirm and areas__form stay as hooks (the e2e).
   return (
     <section className="grid gap-6" aria-labelledby={titleId}>
-      <PageHeader titleId={titleId} eyebrow={siteName} title={copy.areas.title} subtitle={copy.areas.intro} />
+      <PageHeader help="areas" titleId={titleId} eyebrow={siteName} title={copy.areas.title} subtitle={copy.areas.intro} />
 
       {areas.isPending && <p className="text-sm text-muted-foreground">{copy.areas.loading}</p>}
       {areas.isError && <ErrorNotice message={userMessage(areas.error)} onRetry={() => void areas.refetch()} />}

@@ -47,7 +47,7 @@ export function Me() {
 
   return (
     <section className="mx-auto grid max-w-md gap-4" aria-labelledby="me-title">
-      <PageHeader titleId="me-title" title={copy.me.title} />
+      <PageHeader help="me" titleId="me-title" title={copy.me.title} />
       <Card className={SOFT_CARD}>
         <CardContent>
           {/* me__name / me__site are test hooks, not styles. */}

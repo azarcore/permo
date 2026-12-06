@@ -41,6 +41,7 @@ export function OverridesReport() {
   return (
     <section className="grid gap-6" aria-labelledby="overrides-title">
       <PageHeader
+        help="overrides"
         titleId="overrides-title"
         eyebrow={siteName}
         title={copy.overrides.title}

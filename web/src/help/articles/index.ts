@@ -1,4 +1,4 @@
-import type { Article } from "../model";
+import type { Article, ScreenId } from "../model";
 import { approvingAndIssuing } from "./approving-and-issuing";
 import { areas } from "./areas";
 import { checkHere } from "./check-here";
@@ -35,6 +35,11 @@ export const ARTICLES: readonly Article[] = [...GUIDE, ...FAQ];
 
 export function articleById(id: string): Article | undefined {
   return ARTICLES.find((a) => a.id === id);
+}
+
+/** The guide article that is a screen's help. */
+export function articleForScreen(screen: ScreenId): Article | undefined {
+  return ARTICLES.find((a) => a.kind === "guide" && a.screens?.includes(screen));
 }
 
 /** The FAQ for a help key; an unknown key gets the generic answer. */

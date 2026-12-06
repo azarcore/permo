@@ -3,8 +3,29 @@
 // right (wrapping under on a phone).
 
 import type { ReactNode } from "react";
+import { Link, useParams } from "react-router";
 
 import { cn } from "@/lib/utils";
+
+import { copy } from "../copy";
+import { articleForScreen } from "../help/articles";
+import type { ScreenId } from "../help/model";
+import { paths } from "./paths";
+
+/** A small, quiet link to the guide article for this screen (ink, never a verdict colour). */
+function HelpLink({ screen }: { screen: ScreenId }) {
+  const { site } = useParams();
+  const article = articleForScreen(screen);
+  if (site === undefined || article === undefined) return null;
+  return (
+    <Link
+      to={paths.helpArticle(site, article.id)}
+      className="help-link inline-flex min-h-11 items-center rounded-md px-1.5 text-sm font-semibold text-muted-foreground underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-[3px] focus-visible:ring-ring md:min-h-8"
+    >
+      {copy.help.link}
+    </Link>
+  );
+}
 
 export function PageHeader({
   title,
@@ -12,6 +33,7 @@ export function PageHeader({
   actions,
   eyebrow,
   titleId,
+  help,
   className,
 }: {
   /** The h1's content (text, or a sentence with controls, as on the map). */
@@ -20,6 +42,8 @@ export function PageHeader({
   actions?: ReactNode;
   eyebrow?: ReactNode;
   titleId?: string;
+  /** The screen whose guide article the header links to (inside a site only). */
+  help?: ScreenId;
   className?: string;
 }) {
   return (
@@ -36,7 +60,12 @@ export function PageHeader({
         </h1>
         {subtitle !== undefined && <p className="text-sm text-muted-foreground">{subtitle}</p>}
       </div>
-      {actions !== undefined && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+      {(actions !== undefined || help !== undefined) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {actions}
+          {help !== undefined && <HelpLink screen={help} />}
+        </div>
+      )}
     </header>
   );
 }

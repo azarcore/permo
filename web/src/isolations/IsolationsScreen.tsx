@@ -55,7 +55,7 @@ export function IsolationsScreen() {
 
   return (
     <section className="grid gap-6" aria-labelledby="isolations-title">
-      <PageHeader titleId="isolations-title" eyebrow={siteName} title={copy.isolations.title} subtitle={copy.isolations.intro} />
+      <PageHeader help="isolations" titleId="isolations-title" eyebrow={siteName} title={copy.isolations.title} subtitle={copy.isolations.intro} />
       {isolations.isPending && <p className="text-sm text-muted-foreground">{copy.isolations.loading}</p>}
       {isolations.isError && (
         <ErrorNotice message={userMessage(isolations.error)} onRetry={() => void isolations.refetch()} />

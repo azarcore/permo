@@ -384,6 +384,7 @@ export function MapScreen() {
     <section className="grid gap-6" aria-label={copy.map.title}>
       {ready && workType !== undefined ? (
         <PageHeader
+          help="map"
           titleId="map-title"
           eyebrow={model.data.name}
           title={
@@ -414,7 +415,7 @@ export function MapScreen() {
           }
         />
       ) : (
-        <PageHeader titleId="map-title" title={copy.map.title} />
+        <PageHeader help="map" titleId="map-title" title={copy.map.title} />
       )}
       {(model.isPending || catalog.isPending) && <p className="text-sm text-muted-foreground">{copy.map.loading}</p>}
       {model.isError && <Failed error={model.error} retry={() => void model.refetch()} />}

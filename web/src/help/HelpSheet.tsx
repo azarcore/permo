@@ -10,6 +10,7 @@ import { Link } from "react-router";
 import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 
+import { paths } from "../app/paths";
 import { PHONE, useMediaQuery } from "../app/useMediaQuery";
 import { copy } from "../copy";
 import { ArticleBody } from "./ArticleBody";
@@ -22,8 +23,6 @@ export interface HelpSheetProps {
   helpKey: string;
   /** The lines the screen shows for this case, verbatim. */
   facts: readonly string[];
-  /** Where an article lives, once the help pages have routes ("Open in Help" shows only with it). */
-  articleHref?: (id: string) => string;
 }
 
 /** The sheet, opened by `children` (its trigger). */
@@ -48,10 +47,11 @@ export function HelpSheet({ children, ...props }: HelpSheetProps & { children: R
 }
 
 /** Mounted only while open: the site's names are read then, from queries the app already makes. */
-function HelpSheetBody({ site, helpKey, facts, articleHref }: HelpSheetProps) {
+function HelpSheetBody({ site, helpKey, facts }: HelpSheetProps) {
   const ctx = useHelpContext(site);
   const article = answerFor(helpKey);
   const factsId = useId();
+  const articleHref = (id: string) => paths.helpArticle(site, id);
   return (
     <>
       <div className="flex items-center justify-between gap-2 border-b border-hairline py-1 pr-1 pl-4">
@@ -80,14 +80,12 @@ function HelpSheetBody({ site, helpKey, facts, articleHref }: HelpSheetProps) {
         )}
         <h3 className="text-base leading-snug font-extrabold tracking-[-0.01em]">{article.title}</h3>
         <ArticleBody article={article} ctx={ctx} articleHref={articleHref} />
-        {articleHref !== undefined && (
-          <Link
-            to={articleHref(article.id)}
-            className="justify-self-start rounded-md text-sm font-semibold text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring"
-          >
-            {copy.help.openInHelp}
-          </Link>
-        )}
+        <Link
+          to={articleHref(article.id)}
+          className="justify-self-start rounded-md text-sm font-semibold text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring"
+        >
+          {copy.help.openInHelp}
+        </Link>
       </div>
     </>
   );

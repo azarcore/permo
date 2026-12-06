@@ -46,7 +46,7 @@ export function GasScreen() {
 
   return (
     <section className="grid gap-6" aria-labelledby="gas-title">
-      <PageHeader titleId="gas-title" eyebrow={siteName} title={copy.gas.title} subtitle={copy.gas.intro} />
+      <PageHeader help="gas" titleId="gas-title" eyebrow={siteName} title={copy.gas.title} subtitle={copy.gas.intro} />
       {gas.isPending && <p className="text-sm text-muted-foreground">{copy.gas.loading}</p>}
       {gas.isError && (
         <ErrorNotice message={`${copy.gas.loadFailed} ${userMessage(gas.error)}`} onRetry={() => void gas.refetch()} />

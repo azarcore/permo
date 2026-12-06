@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { MemoryRouter, Route, Routes } from "react-router";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TOKEN_KEY } from "../api/auth";
@@ -13,7 +13,7 @@ import { mockFetch } from "../test/harness";
 import { answerFor } from "./articles";
 import { WhyLink } from "./WhyLink";
 
-function inSite(node: ReactNode) {
+function inSite(node: ReactNode, outside?: ReactNode) {
   const client = makeQueryClient();
   client.setDefaultOptions({ queries: { retry: false } });
   return render(
@@ -22,6 +22,7 @@ function inSite(node: ReactNode) {
         <Routes>
           <Route path="/sites/:site/x" element={node} />
         </Routes>
+        {outside}
       </AppProviders>
     </MemoryRouter>,
   );
@@ -122,5 +123,17 @@ describe("Why? links", () => {
     await user.click(within(again).getByRole("button", { name: copy.help.close }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(why).toHaveFocus();
+  });
+
+  it("open_in_help_goes_to_the_article_url", async () => {
+    const user = userEvent.setup();
+    function Where() {
+      return <output data-testid="where">{useLocation().pathname}</output>;
+    }
+    inSite(<WhyLink site="s1" helpKey="hazard" facts={["One."]} />, <Where />);
+    await user.click(screen.getByRole("button", { name: copy.help.why }));
+    const sheet = await screen.findByRole("dialog");
+    await user.click(within(sheet).getByRole("link", { name: copy.help.openInHelp }));
+    expect(screen.getByTestId("where")).toHaveTextContent(`/sites/s1/help/${answerFor("hazard").id}`);
   });
 });

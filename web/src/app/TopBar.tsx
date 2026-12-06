@@ -18,6 +18,7 @@ import { useMembers } from "../api/queries";
 import { useSite } from "../api/sites";
 import { copy, roleLabel } from "../copy";
 import { LiveIndicator } from "../live/LiveIndicator";
+import { articleById } from "../help/articles";
 import { actorLabel } from "../people/ActorName";
 import { initials } from "../screens/overviewText";
 import { BrandMark } from "./BrandMark";
@@ -33,6 +34,7 @@ const SECTIONS: Record<string, string> = {
   isolations: copy.shell.isolations,
   gas: copy.shell.gas,
   people: copy.shell.people,
+  help: copy.shell.help,
 };
 
 interface Crumb {
@@ -58,6 +60,11 @@ export function crumbsFor(pathname: string): Crumb[] {
   if (section === undefined) return [site, { label: copy.shell.overview }];
   const name = SECTIONS[section] ?? decode(section);
   if (item === undefined) return [site, { label: name }];
+  if (section === "help") {
+    // An article is named by its title, never its id; an unknown one by the section alone.
+    const title = articleById(decode(item))?.title;
+    return title === undefined ? [site, { label: name }] : [site, { label: name, to: `${base}/help` }, { label: title }];
+  }
   return [site, { label: name, to: `${base}/${section}` }, { label: decode(item) }];
 }
 

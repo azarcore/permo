@@ -208,6 +208,7 @@ export function CheckHere() {
   return (
     <section className="mx-auto grid w-full max-w-xl gap-6" aria-labelledby="check-title">
       <PageHeader
+        help="check"
         titleId="check-title"
         eyebrow={siteName}
         title={copy.check.title}

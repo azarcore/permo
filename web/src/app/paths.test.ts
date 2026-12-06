@@ -59,3 +59,11 @@ describe("paths", () => {
     );
   });
 });
+
+describe("help paths", () => {
+  it("builds_site_scoped_help_urls", () => {
+    expect(paths.help("s1")).toBe("/sites/s1/help");
+    expect(paths.helpArticle("s1", "unsafe-floor")).toBe("/sites/s1/help/unsafe-floor");
+    expect(paths.helpArticle("a b", "x/y")).toBe("/sites/a%20b/help/x%2Fy");
+  });
+});

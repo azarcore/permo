@@ -61,7 +61,7 @@ export function PeopleScreen() {
 
   return (
     <section className="grid gap-6" aria-labelledby="people-title">
-      <PageHeader titleId="people-title" eyebrow={siteName} title={copy.people.title} subtitle={copy.people.intro} />
+      <PageHeader help="people" titleId="people-title" eyebrow={siteName} title={copy.people.title} subtitle={copy.people.intro} />
       {people.isPending && <p className="text-sm text-muted-foreground">{copy.people.loading}</p>}
       {/* Old data after a failed refetch: kept, with the failure shown. */}
       {people.isError && (

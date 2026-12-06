@@ -48,6 +48,7 @@ export function PermitsWorkspace() {
   return (
     <section className="grid gap-6" aria-labelledby="permits-title">
       <PageHeader
+        help={permit === undefined ? "permits" : "permit"}
         titleId="permits-title"
         title={copy.permits.title}
         subtitle={copy.permits.intro}

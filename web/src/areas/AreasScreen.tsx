@@ -19,7 +19,7 @@ export function AreasScreen() {
   return (
     // Not a "Closed areas" region: only the controls are (tests tell them apart).
     <div className="grid gap-6">
-      <PageHeader eyebrow={siteName} title={copy.areas.title} />
+      <PageHeader help="areas" eyebrow={siteName} title={copy.areas.title} />
       <Notice>{copy.areas.notAllowed}</Notice>
     </div>
   );

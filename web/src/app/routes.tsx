@@ -6,6 +6,7 @@ import { AreasScreen } from "../areas/AreasScreen";
 import { CheckHere } from "../check/CheckHere";
 import { GasScreen } from "../gas/GasScreen";
 import { IsolationsScreen } from "../isolations/IsolationsScreen";
+import { HelpScreen } from "../help/HelpScreen";
 import { MapScreen } from "../map/MapScreen";
 import { OverridesReport } from "../override/OverridesReport";
 import { PeopleScreen } from "../people/PeopleScreen";
@@ -60,6 +61,8 @@ export function AppRoutes() {
         <Route path="isolations" element={<IsolationsScreen />} />
         <Route path="gas" element={<GasScreen />} />
         <Route path="people" element={<PeopleScreen />} />
+        <Route path="help" element={<HelpScreen />} />
+        <Route path="help/:article" element={<HelpScreen />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

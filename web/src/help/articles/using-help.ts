@@ -18,7 +18,7 @@ export const usingHelp: Article = {
   body: [
     {
       kind: "p",
-      text: "Help is in the menu on every screen. Search it in plain words, such as \"cant issue\", \"expired\" or \"unsafe floor\". The search runs on your device and answers as you type.",
+      text: "Help is in the menu on every screen of a site. Search it in plain words, such as \"cant issue\", \"expired\" or \"unsafe floor\". The search runs on your device and answers as you type.",
     },
     {
       kind: "p",
@@ -26,7 +26,7 @@ export const usingHelp: Article = {
     },
     {
       kind: "p",
-      text: "Each screen has a small Help link in its header that opens the guide for that screen. Beside a refused step, a reason on the map, a blocked step on a permit or a Check here answer, Why? opens the answer over the screen: the facts of your case first, then what it means, who can fix it and what to do next.",
+      text: "Each screen has a small Help link in its header that opens the guide for that screen. Beside a refused step, a reason on the map, a blocked step on a permit or a Check here answer, Why? opens the answer over the screen: the facts of your case first, then what it means, who can fix it and what to do next. Open in Help, at the bottom of that answer, opens the same answer as a full page.",
     },
     {
       kind: "note",

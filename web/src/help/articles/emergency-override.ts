@@ -10,7 +10,12 @@
 // covers unsafe air", nor a missing gas test), SR-CMP-005 (holder training:
 // an override never covers an untrained holder), SR-ISO-001 (never a missing
 // isolation), SR-ISO-009 (never live work on a locked-out system),
-// SR-CMP-004 (the admin needs a grant of override authority); permo-server
+// SR-CMP-004 (the admin needs a grant of override authority); SR-OVR-001
+// (an overridden permit is not suspended by red re-checks before expiry),
+// SR-GAS-006/SR-GAS-009 (overridden work is still suspended for unsafe air
+// or gas evidence), SR-ISO-002 (and for a lost isolation it joined),
+// SR-ISO-009 (and for a lockout of a system it needs live); book.rs
+// `is_valid` (Suspend is allowed from ActiveOverridden); permo-server
 // `overrides` route (report for site admins and area authorities);
 // web/src/copy.ts copy.override, copy.overrides.
 
@@ -48,7 +53,11 @@ export const emergencyOverride: Article = {
     },
     {
       kind: "p",
-      text: "When the time is up, the override ends by itself and the permit goes back to the step it came from, never straight to active. The normal steps must then be finished before work continues. An override of a requested permit is not an approval: an area authority must still approve it. If the overridden work becomes unsafe, for example the air turns unsafe or a gas test runs out, it is suspended like any other work.",
+      text: "When the time is up, the override ends by itself and the permit goes back to the step it came from, never straight to active. The normal steps must then be finished before work continues. An override of a requested permit is not an approval: an area authority must still approve it.",
+    },
+    {
+      kind: "p",
+      text: "While the override runs, a new clash or a closed area does not suspend the overridden work, not even an evacuation closure. Permo still suspends it by itself for the causes an override never covers: unsafe air, a gas test that no longer counts, an isolation it joined reported lost, or a lockout of a system it needs live. Anyone who may suspend the permit can still suspend it at any time, and in an evacuation they should.",
     },
     {
       kind: "p",

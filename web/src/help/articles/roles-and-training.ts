@@ -45,7 +45,7 @@ export const rolesAndTraining: Article = {
     },
     {
       kind: "p",
-      text: "A site admin grants roles and records training for others without needing a course. The admin also stands in for three jobs only: recording gas tests, the isolation steps, and closing and reopening areas. For those, the admin needs the same current training as anyone in that role. Every other role, such as issuer, fire watch, override authority or requester, needs a real grant, the admin's included.",
+      text: "A site admin grants roles and records training for others without needing a course. The admin also stands in for three jobs only: recording gas tests, the isolation steps, and closing and reopening areas. For a passing gas test, the isolation steps and reopening an area, the admin needs the same current training as anyone in that role. Closing an area and a failing or incomplete gas test never need training. Every other role, such as issuer, fire watch, override authority or requester, needs a real grant, the admin's included.",
     },
     {
       kind: "who",

@@ -14,7 +14,9 @@
 // pass is never evidence for a permit), SR-CMP-001/003 (a passing test needs
 // current gas testing training; a failing or incomplete one does not),
 // SR-CMP-004 (the admin stands in for the gas tester); docs/operations.md
-// "Gas tests" through "Clearing unsafe air"; docs/web-ui.md "Gas tests",
+// "Gas tests" through "Clearing unsafe air"; book.rs `is_valid` (cancel
+// only from draft or approved; reject from requested; suspended work expires
+// and is closed); docs/web-ui.md "Gas tests",
 // "Unsafe-air marking on the map", "Floor markings".
 
 import type { Article } from "../model";
@@ -67,7 +69,7 @@ export const gasTests: Article = {
     },
     {
       kind: "p",
-      text: "Some work needs a gas test before it can be issued, such as a confined space entry. Every room the work overlaps needs a pass that still counts. The permit lists the rooms covered and the rooms not covered. When a pass runs out, work relying on it is suspended, so plan retests before then. A floor pass never counts for a permit. Work drawn partly outside the mapped rooms can never be covered: cancel the permit and create it again inside the rooms.",
+      text: "Some work needs a gas test before it can be issued, such as a confined space entry. Every room the work overlaps needs a pass that still counts. The permit lists the rooms covered and the rooms not covered. When a pass runs out, work relying on it is suspended, so plan retests before then. A floor pass never counts for a permit. Work drawn partly outside the mapped rooms can never be covered. Create a new permit drawn inside the rooms, and end the old one: cancel it if it is a draft or approved, or ask an area authority to reject it if it is requested. If it had already started, it is suspended, can't be resumed, and is closed once its time ends.",
     },
     {
       kind: "note",

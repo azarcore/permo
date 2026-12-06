@@ -53,6 +53,11 @@ export const approvingAndIssuing: Article = {
       text: "Issue an approved permit. The issuer's own training must be current.",
     },
     {
+      kind: "who",
+      roles: ["fire-watch"],
+      text: "Confirm the fire watch control. The fire watch's own training must be current.",
+    },
+    {
       kind: "note",
       text: "A site admin can't approve or issue without being granted that role, whatever training the admin has.",
     },

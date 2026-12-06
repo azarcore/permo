@@ -106,10 +106,19 @@ describe("guide articles", () => {
 
   it("states what an emergency override never covers", () => {
     const text = bodyText(guide("emergency-override")).toLowerCase();
-    expect(text).toContain("unsafe air");
-    expect(text).toContain("training");
-    expect(text).toContain("recorded");
-    expect(text).toContain("report");
+    expect(text).toMatch(/an override never covers unsafe air[^.]*training is not current/);
+    expect(text).toMatch(/every override is signed, recorded in the site log, and listed in the overrides report/);
+  });
+
+  it("does_not_overstate_override_protection", () => {
+    // SR-OVR-001: red re-checks (a clash, a closed area) do not suspend overridden work.
+    for (const id of ["emergency-override", "running-work"]) {
+      const text = bodyText(guide(id)).toLowerCase();
+      expect(text, id).toMatch(/a new clash or a closed area does not suspend/);
+      expect(text, id).toMatch(/unsafe air, a gas test that no longer counts, (an isolation it joined reported lost|a lost isolation),? or a lockout of a system it needs live/);
+      expect(text, id).not.toMatch(/suspended like any other work/);
+    }
+    expect(bodyText(guide("emergency-override")).toLowerCase()).toMatch(/can still suspend it/);
   });
 
   it("says stopping work never needs current training", () => {

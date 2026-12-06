@@ -9,7 +9,10 @@
 // completed permit keeps blocking until closed), SR-PMT-008 (handover takes
 // both parties; offer, accept, withdraw), SR-OVR-001 (a permit suspended
 // under an override from Requested must be approved before resume),
-// SR-ISO-002 (Resume refused while joined to a lost isolation), SR-ISO-004
+// SR-OVR-001 (overridden work is not suspended by red re-checks before
+// expiry), SR-GAS-006 and SR-ISO-009 (unsafe air, gas evidence and a live
+// lockout still suspend it), SR-ISO-002 (a lost isolation suspends joined
+// work, overridden too; Resume refused while joined to a lost isolation), SR-ISO-004
 // (an expired permit keeps its isolations; closed, cancelled or rejected
 // leaves them), SR-GAS-009 (a pass running out suspends the work),
 // SR-CMP-003 (stopping work never needs training), SR-CMP-005/006 (holder
@@ -37,7 +40,7 @@ export const runningWork: Article = {
     },
     {
       kind: "p",
-      text: "Permo also suspends work by itself when the work is no longer safe: a new clash, a closed area, unsafe air nearby, a lost isolation, a control or gas test that ran out. The step bar says \"suspended by the system\" and the last decision says why. It never resumes by itself, even once the cause is gone.",
+      text: "Permo also suspends work by itself when the work is no longer safe: a new clash, a closed area, unsafe air nearby, a lost isolation, a control or gas test that ran out. The step bar says \"suspended by the system\" and the last decision says why. It never resumes by itself, even once the cause is gone. Work under an emergency override is the exception: a new clash or a closed area does not suspend it, so suspend it by hand if it must stop. Unsafe air, a gas test that no longer counts, a lost isolation or a lockout of a system it needs live still suspend it.",
     },
     {
       kind: "p",

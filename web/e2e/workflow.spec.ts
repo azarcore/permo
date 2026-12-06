@@ -1114,3 +1114,109 @@ test("training_recorded_on_people_screen_and_lapse_refused", async ({ browser })
   await expect(gp.getByText(/^GT-\d+: Pass$/)).toBeVisible();
   await garyContext.close();
 });
+
+// Help in the browser (help design §7.5). fiona's fire-watch course expired
+// last month (the seed), so the server refuses her confirmation of a fire
+// watch, but it never offers her that button (it lists only what usable roles
+// allow). The permit view she is shown is therefore given the button here
+// (the one thing faked); the refusal is the real server's, from the real
+// signing flow. Last in the file: it adds HOT-HELP, over the roof access.
+async function axeClean(page: Page, name: string) {
+  const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]).analyze();
+  expect(
+    results.violations
+      .filter((v) => v.impact === "serious" || v.impact === "critical")
+      .map((v) => `${name}: ${v.id} ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`),
+  ).toEqual([]);
+}
+
+/** Opens HOT-HELP as fiona, confirms the fire watch and returns the refusal's dialog. */
+async function fionaRefused(page: Page) {
+  await page.route(
+    (url) => url.pathname === `/api/sites/${SITE}/permits/HOT-HELP`,
+    async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const response = await route.fetch();
+      const body = await response.json();
+      await route.fulfill({ response, json: { ...body, can_confirm: ["fire-watch"] } });
+    },
+  );
+  await page.goto(`/sites/${SITE}/permits/HOT-HELP`);
+  await waitLive(page);
+  await page.getByRole("button", { name: "Confirm fire-watch" }).click();
+  const dialog = await signInDialog(page, "I have checked in person that this control is in place and working.");
+  await expect(dialog).toContainText("Not allowed: your training for this role is not current.");
+  return dialog;
+}
+
+test("help_why_sheet_for_refused_fire_watch_and_search", async ({ browser }) => {
+  test.setTimeout(150_000);
+  const alice = await apiAs("alice");
+  await hotWorkPermit(alice, "HOT-HELP", await spaceShape(alice, "L3-roof-access"));
+  await alice.transitionOk(SITE, "HOT-HELP", "request");
+  await alice.signOut();
+  const bob = await apiAs("bob");
+  await bob.transitionOk(SITE, "HOT-HELP", "approve");
+  await bob.signOut();
+
+  // The refusal, then Why?: the sheet's lines, the answer, "Open in Help".
+  const fiona = await contextAs(browser, "fiona");
+  const fp = fiona.page;
+  const refused = await fionaRefused(fp);
+  const why = refused.getByRole("button", { name: "Why?" });
+  await why.click();
+  const sheet = fp.getByRole("dialog", { name: "Help" });
+  await expect(sheet).toBeVisible();
+  const facts = sheet.getByRole("region", { name: "What this screen says" });
+  await expect(facts).toContainText(/fire watch training expired on 9 [A-Z][a-z]+ \d{4}/i);
+  await expect(sheet.getByRole("heading", { name: /training is not current/ })).toBeVisible();
+  await expect(sheet).toContainText("You can still suspend work, report gas or a lost isolation");
+  await expect(sheet).toContainText("never sign under someone else's name");
+  await expect(sheet.getByRole("link", { name: "Open in Help" })).toBeVisible();
+  await axeClean(fp, "why sheet, desktop");
+
+  // Escape closes only the help sheet: the refusal stays, and focus is back on Why?.
+  await fp.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await expect(refused).toBeVisible();
+  await expect(refused).toContainText("Not allowed: your training for this role is not current.");
+  await expect(why).toBeFocused();
+
+  // "Open in Help" goes to the full answer.
+  await why.click();
+  await fp.getByRole("dialog", { name: "Help" }).getByRole("link", { name: "Open in Help" }).click();
+  await expect(fp).toHaveURL(new RegExp(`/sites/${SITE}/help/training-not-current$`));
+  await fiona.context.close();
+
+  // The same sheet on a phone.
+  const phone = await contextAs(browser, "fiona", {
+    viewport: { width: 375, height: 812 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  const refusedOnPhone = await fionaRefused(phone.page);
+  await refusedOnPhone.getByRole("button", { name: "Why?" }).click();
+  await expect(phone.page.getByRole("dialog", { name: "Help" })).toBeVisible();
+  await axeClean(phone.page, "why sheet, 375 px");
+  await phone.context.close();
+
+  // Search finds the gas article; the Help screen is axe-clean at both widths.
+  const ivan = await contextAs(browser, "ivan");
+  const ip = ivan.page;
+  await ip.getByRole("navigation", { name: "Site sections" }).getByRole("link", { name: "Help" }).click();
+  await expect(ip).toHaveURL(new RegExp(`/sites/${SITE}/help$`));
+  await axeClean(ip, "help, desktop");
+  await ip.getByLabel("Search help").fill("unsafe floor");
+  const results = ip.getByRole("list", { name: "Search results" });
+  await results.getByRole("link").first().click();
+  await expect(ip).toHaveURL(new RegExp(`/sites/${SITE}/help/unsafe-floor$`));
+  await expect(ip.getByRole("heading", { level: 1 })).toBeVisible();
+  await axeClean(ip, "help article, desktop");
+  await ivan.context.close();
+
+  const small = await contextAs(browser, "ivan", { viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true });
+  await small.page.goto(`/sites/${SITE}/help`);
+  await expect(small.page.getByLabel("Search help")).toBeVisible();
+  await axeClean(small.page, "help, 375 px");
+  await small.context.close();
+});

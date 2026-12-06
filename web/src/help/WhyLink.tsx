@@ -13,7 +13,7 @@ export function WhyLink({ className, ...props }: HelpSheetProps & { className?: 
       <button
         type="button"
         className={cn(
-          "why-link inline-flex min-h-11 shrink-0 items-center rounded-md px-1.5 text-sm font-semibold text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring md:min-h-8",
+          "why-link inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-md px-1.5 text-sm font-semibold text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring md:min-h-8 md:min-w-0",
           className,
         )}
       >

@@ -20,7 +20,7 @@ function HelpLink({ screen }: { screen: ScreenId }) {
   return (
     <Link
       to={paths.helpArticle(site, article.id)}
-      className="help-link inline-flex min-h-11 items-center rounded-md px-1.5 text-sm font-semibold text-muted-foreground underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-[3px] focus-visible:ring-ring md:min-h-8"
+      className="help-link inline-flex min-h-11 min-w-11 items-center justify-center rounded-md px-1.5 text-sm font-semibold text-muted-foreground underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-[3px] focus-visible:ring-ring md:min-h-8 md:min-w-0"
     >
       {copy.help.link}
     </Link>

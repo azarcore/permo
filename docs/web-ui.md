@@ -323,6 +323,53 @@ rejected or cancelled) and Me. "Check here" answers with one full-width word,
 (`/sites/<site>/me`) shows who is signed in, the site and the roles, with links
 to Overrides and Areas for safety managers, and sign out.
 
+## Help
+
+In-app help is a guide (one article per job) and a FAQ (the stuck moments,
+every refusal and every reason), all in `web/src/help/`. It restates the
+safety requirements and the specs; it adds no behaviour and never suggests a
+way around a check (no override for unsafe air or training, never signing
+under someone else's name). It needs no role.
+
+**Where it appears.**
+- The Help screen, `/sites/<site>/help` (sidebar item "Help"), with a search
+  box ("Search help"), "Your jobs" (the guide articles for the roles you hold,
+  lapsed training included), the guide and the questions people ask.
+  `/sites/<site>/help/<article>` is one article.
+- A "Help" link in every screen's header, to that screen's guide article.
+- A small "Why?" button beside a refusal, a blocked step or a reason line. It
+  opens a help sheet (a dialog) with the lines the screen already shows, then
+  the answer, then "Open in Help". Escape closes only the sheet (also when the
+  refusal itself is in the signing dialog) and focus returns to "Why?". An
+  unknown code opens the `generic` answer.
+
+**Add an article.** Articles are typed data (`web/src/help/model.ts`): `id`,
+`kind` (`guide` or `faq`), `title`, `summary`, `keywords`, `audience` (role ids
+or everyone), blocks of text, and for a FAQ the help keys it `answers`. Names
+of roles, courses and controls are written as functions of the `HelpContext`
+(`articles/faq/words.ts`) so they use the site's own words and fall back to
+generic ones while data loads. Put the file under `web/src/help/articles/`,
+add it to `articles/index.ts` (or `articles/faq/index.ts`), and cite in a
+source comment the SR ids and spec sections it restates. All strings of the
+screens around it stay in `web/src/copy.ts` (`copy.help`).
+
+**Coverage rules** (`web/src/help/coverage.test.ts`, `help.guard.test.ts`):
+- every outcome error name the server can record has an answer, and so does
+  every reason family (`REASON_FAMILIES` in `web/src/outcome/phrases.ts`) and
+  the fixed keys `blocked-step`, `override-blocked` and `generic`;
+- every screen with a page header has a guide article, and every article
+  link resolves;
+- no article suggests a bypass (an override for unsafe air or training) and
+  every article has a title, summary and keywords.
+
+**`scripts/error-names.sh`** prints the error names the server can record
+(`error_name` in `permo-events/src/dto.rs`, every `error("...")` in
+`permo-events` and `permo-service`, and the short list of names recorded
+elsewhere, kept in the script). `--check` (run by `scripts/check.sh`) compares
+them with `web/src/help/errorNames.json` and fails on any difference. When it
+fails, regenerate the file (`scripts/error-names.sh > web/src/help/errorNames.json`)
+and write the missing answers.
+
 ## Run the demo
 
 Needs PostgreSQL (the test container: `scripts/test-db.sh up`), Rust, Node 20
@@ -535,6 +582,15 @@ gary's gas testing there; gary's passing test is refused, the dialog naming
 the course in plain words ("Your gas testing training was withdrawn on ...",
 "Needed for the gas tester role."); cara records his renewed training with
 "Record training" and his pass goes through.
+
+The last test is help: fiona's confirmation of a fire watch is refused for her
+expired course (the server never offers her that button, so the one thing the
+test fakes is the permit view that shows it; the refusal is the real server's),
+"Why?" opens the help sheet with her expired fire watch in its lines and the
+training answer, Escape closes only the sheet (the refusal stays and focus is
+back on "Why?"), "Open in Help" goes to the full answer; searching "unsafe
+floor" opens that article; the sheet and the Help screen are axe-scanned at
+desktop width and at 375 px.
 
 ## Screenshots
 

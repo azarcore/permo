@@ -490,6 +490,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sites/{site}/packs/activate/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview an activation: who would lose the use of a role (site admins)
+         * @description Site admins only (403 forbidden otherwise). The same body as POST /packs/activate; the signing fields are optional and ignored, nothing is consumed or recorded. Lists each role someone may use now that they could no longer use under the new packs, with the courses the new packs require of it that they have no current record of. Activation itself is not refused for this. A pack that is not published, or a set that does not load, is 422.
+         */
+        post: operations["preview_activation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sites/{site}/people": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * People: everyone's roles and training records
+         * @description Any site member. The courses of the active packs; then everyone holding a role or with a training record, in actor-id order: the display name (null when none or erased), each granted role with whether it is usable now (every course it requires is current; the site admin role always is) and the courses missing for it, and each training record with its state now (current; expiring: its last day within 30 days; expired; withdrawn), its certificate reference and any withdrawal reason (null once the person was erased: the record and its hash stay).
+         */
+        get: operations["people"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sites/{site}/permits": {
         parameters: {
             query?: never;
@@ -750,6 +790,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sites/{site}/training": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record training (signed: consumes signing_ticket)
+         * @description Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing; so is a blank certificate or one over 200 characters. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). Competency assessor or site admin, never the trainee (SelfRecording). The runtime assigns the id TR-<n>. expires_on defaults to the course's validity and may not be later. The certificate reference is personal data: the server keeps it in the erasable store, with a random salt, and the event carries only sha256(salt || certificate); it is kept only when the command is accepted. Refusals are recorded as error outcomes (Forbidden, SelfRecording, UnknownCourse, BadTrainingDates); an unknown or erased trainee is 422 unknown_actor.
+         */
+        post: operations["record_training"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sites/{site}/training/{record}/withdraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Withdraw training (signed: consumes signing_ticket)
+         * @description Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing; so is a blank reason or one over 1000 characters. The ticket is then consumed before anything runs. A competency assessor or site admin holding the role, training current or not, never the record's subject. The reason is kept like a certificate (erasable store, salted hash in the event). Refusals are recorded as error outcomes (Forbidden, SelfRecording, UnknownTrainingRecord, AlreadyWithdrawn).
+         */
+        post: operations["withdraw_training"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sites/{site}/verdict-map": {
         parameters: {
             query?: never;
@@ -817,6 +897,27 @@ export interface components {
              *     `StatementMismatch` (the ticket is consumed).
              */
             statement_hash: string;
+        };
+        /**
+         * @description `POST /api/sites/{site}/packs/activate/preview`: the body of an
+         *     activation. Only `packs` is read: the signing fields may be sent (the
+         *     same body as the activation) and are ignored, nothing is consumed.
+         */
+        ActivationPreviewRequest: {
+            packs: components["schemas"]["PackPin"][];
+            /** @description Ignored (never consumed). */
+            signing_ticket?: string | null;
+            /** @description Ignored. */
+            statement_hash?: string | null;
+        };
+        /** @description What activating packs would change for people. */
+        ActivationPreviewView: {
+            /**
+             * @description Each role someone may use now and would no longer be able to use
+             *     under the new packs, because they lack courses the new packs
+             *     require of it; by actor, then role.
+             */
+            lose_roles: components["schemas"]["LostRoleView"][];
         };
         /** @description One row of `GET /api/sites/{site}/areas`: an area currently closed. */
         AreaView: {
@@ -928,6 +1029,16 @@ export interface components {
             kind: string;
             /** Format: date-time */
             valid_until?: string | null;
+        };
+        /** @description A course of the active packs. */
+        CourseView: {
+            id: string;
+            name: string;
+            /**
+             * Format: int32
+             * @description How long a pass lasts; null when each record names its expiry.
+             */
+            valid_for_months?: number | null;
         };
         /** @description A leaf space covered by a passing gas test. */
         CoveredSpaceView: {
@@ -1138,6 +1249,16 @@ export interface components {
             statement_hash: string;
             system: string;
         };
+        /** @description A role someone would lose the use of. */
+        LostRoleView: {
+            actor: string;
+            /**
+             * @description The courses the new packs require of the role that the actor has
+             *     no current record of, in id order.
+             */
+            courses: string[];
+            role: string;
+        };
         /** @description The report that made a certificate Lost. */
         LostView: {
             /** Format: date-time */
@@ -1240,6 +1361,15 @@ export interface components {
             offered_by: string;
             to: string;
         };
+        /**
+         * @description `GET /api/sites/{site}/people`: the courses of the active packs and
+         *     every person with a role at the site or a training record there.
+         */
+        PeopleView: {
+            courses: components["schemas"]["CourseView"][];
+            /** @description In actor-id order. */
+            people: components["schemas"]["PersonView"][];
+        };
         /** @description One system a permit names, with its isolation status. */
         PermitSystemView: {
             /**
@@ -1340,11 +1470,12 @@ export interface components {
             override?: null | components["schemas"]["OverrideView"];
             /**
              * @description Why the caller, who holds the override role, still cannot override
-             *     the permit now: a plain-language reason from the isolation, gas or
-             *     lockout rules ("The isolation is not verified", "No passing gas test covers Level 2 office", "The air in
-             *     Level 2 plant room is unsafe", "LV board 2 is locked out"); null
-             *     when the caller can override, lacks the role or is refused for
-             *     another reason.
+             *     the permit now: a plain-language reason from the holder's training
+             *     or the isolation, gas or lockout rules ("The holder's training is
+             *     not current: Hot work", "The isolation is not verified", "No passing
+             *     gas test covers Level 2 office", "The air in Level 2 plant room is
+             *     unsafe", "LV board 2 is locked out"); null when the caller can
+             *     override, lacks the role or is refused for another reason.
              */
             override_blocked?: string | null;
             pending_handover?: null | components["schemas"]["PendingHandoverView"];
@@ -1360,6 +1491,30 @@ export interface components {
             volume: Record<string, never>;
             window: components["schemas"]["Window"];
             work_type: string;
+        };
+        /** @description A granted role and whether its training is current. */
+        PersonRoleView: {
+            /** @description The required courses that are not current, in id order. */
+            missing: string[];
+            role: string;
+            /**
+             * @description Every course the role requires is current (always true for the
+             *     site admin and a role with no requirements).
+             */
+            usable: boolean;
+        };
+        /**
+         * @description One person: their roles (usable or not, and why not) and their
+         *     training records.
+         */
+        PersonView: {
+            actor: string;
+            /** @description The display name; null when it has none or was erased. */
+            name?: string | null;
+            /** @description Every role granted, in id order. */
+            roles: components["schemas"]["PersonRoleView"][];
+            /** @description Every training record of the person, in record order. */
+            training: components["schemas"]["TrainingView"][];
         };
         /**
          * @description `POST /api/sites/{site}/certificates`: plans a Draft isolation
@@ -1440,6 +1595,37 @@ export interface components {
              */
             statement_hash: string;
         };
+        /**
+         * @description `POST /api/sites/{site}/training`: records `actor` passing `course`.
+         *     Competency assessor or site admin, never the trainee. The certificate
+         *     reference is personal data: it is kept in the erasable store and the
+         *     event carries only its salted hash. No `Debug`: it carries that text.
+         */
+        RecordTrainingRequest: {
+            actor: string;
+            /** @description The certificate reference (not blank, at most 200 characters). */
+            certificate: string;
+            course: string;
+            /**
+             * Format: date
+             * @description The last day the training counts (`YYYY-MM-DD`); omitted or null
+             *     for the course's validity (the pass day plus its months, less a
+             *     day). A later day than that is refused (`BadTrainingDates`).
+             */
+            expires_on?: string | null;
+            /**
+             * Format: date
+             * @description The day the course was passed (`YYYY-MM-DD`), not after today.
+             */
+            passed_on: string;
+            /** @description From `POST /api/auth/signing-ticket`; consumed by this request. */
+            signing_ticket: string;
+            /**
+             * @description The `hash` (from `GET /statements`) of the statement the signer was
+             *     shown for this action: 64 lowercase hex characters.
+             */
+            statement_hash: string;
+        };
         /** @description The `201` body of every recorded command. */
         RecordedResponse: {
             /**
@@ -1447,8 +1633,24 @@ export interface components {
              *     rejected or failed command is still recorded; read `outcome`.
              */
             event: Record<string, never>;
+            refusal?: null | components["schemas"]["RefusalView"];
             /** Format: int64 */
             seq: number;
+        };
+        /**
+         * @description The details of a refused command's training refusal, added to its
+         *     `201` body as `refusal` (the event's outcome names only the error).
+         */
+        RefusalView: {
+            /** @description The courses not current, in id order. */
+            courses: string[];
+            /**
+             * @description `TrainingNotCurrent` (the signer's role) or
+             *     `HolderTrainingNotCurrent` (the permit holder).
+             */
+            error: string;
+            /** @description For `TrainingNotCurrent`: the role whose courses are not current. */
+            role?: string | null;
         };
         /**
          * @description `POST /api/sites/{site}/gas-reports`: reports gas in any space (a
@@ -1669,6 +1871,34 @@ export interface components {
             token: string;
             token_id: string;
         };
+        /**
+         * @description The state of a training record now.
+         * @enum {string}
+         */
+        TrainingStateView: "current" | "expiring" | "expired" | "withdrawn";
+        /** @description One training record. */
+        TrainingView: {
+            /**
+             * @description The certificate reference; null once the person was erased (the
+             *     record and its hash stay).
+             */
+            certificate?: string | null;
+            course: string;
+            /**
+             * Format: date
+             * @description The last day the training counts.
+             */
+            expires_on: string;
+            /** @description `TR-<n>`. */
+            id: string;
+            /** Format: date */
+            passed_on: string;
+            /** Format: date-time */
+            recorded_at: string;
+            recorded_by: string;
+            state: components["schemas"]["TrainingStateView"];
+            withdrawn?: null | components["schemas"]["WithdrawalView"];
+        };
         /** @description `POST /api/sites/{site}/permits/{permit}/transitions`. */
         TransitionRequest: {
             /** @description From `POST /api/auth/signing-ticket`; consumed by this request. */
@@ -1714,6 +1944,31 @@ export interface components {
             end?: string | null;
             /** Format: date-time */
             start: string;
+        };
+        /**
+         * @description `POST /api/sites/{site}/training/{record}/withdraw`: withdraws a
+         *     training record. A competency assessor or site admin holding the role
+         *     (training current or not), never its subject. The reason is personal
+         *     data, kept like a certificate. No `Debug`: it carries that text.
+         */
+        WithdrawTrainingRequest: {
+            /** @description Why (not blank, at most 1000 characters). */
+            reason: string;
+            /** @description From `POST /api/auth/signing-ticket`; consumed by this request. */
+            signing_ticket: string;
+            /**
+             * @description The `hash` (from `GET /statements`) of the statement the signer was
+             *     shown for this action: 64 lowercase hex characters.
+             */
+            statement_hash: string;
+        };
+        /** @description A record's withdrawal. */
+        WithdrawalView: {
+            /** Format: date-time */
+            at: string;
+            by: string;
+            /** @description Why; null once the person was erased. */
+            reason?: string | null;
         };
         /** @description A work type of the catalog. */
         WorkTypeView: {
@@ -4313,6 +4568,210 @@ export interface operations {
             };
         };
     };
+    preview_activation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Site id */
+                site: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActivationPreviewRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivationPreviewView"];
+                };
+            };
+            /** @description bad_request (a request the server cannot parse, e.g. a malformed Permo-Min-Seq header) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description forbidden (not a site admin) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found (also for a site the caller is not a member of) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description method_not_allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input (unsupported media type: JSON bodies need `Content-Type: application/json`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input; beyond_head for a Permo-Min-Seq (or stream from) beyond the site's last recorded event (a client drops its stale seq and reads again) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description internal */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description busy, site_stopped, timeout, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready) or shutting_down */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    people: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Highest event seq the client has seen (a non-negative integer). When this instance is behind it, it catches up from the log before answering, so the read includes a write another instance acknowledged. 400 when malformed; 422 when the log does not reach it. */
+                "Permo-Min-Seq"?: number | null;
+            };
+            path: {
+                /** @description Site id */
+                site: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PeopleView"];
+                };
+            };
+            /** @description bad_request (a request the server cannot parse, e.g. a malformed Permo-Min-Seq header) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found (also for a site the caller is not a member of) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description method_not_allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input (unsupported media type: JSON bodies need `Content-Type: application/json`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input; beyond_head for a Permo-Min-Seq (or stream from) beyond the site's last recorded event (a client drops its stale seq and reads again) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description internal */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description busy, site_stopped, timeout, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready) or shutting_down */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     list_permits: {
         parameters: {
             query?: never;
@@ -5662,7 +6121,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Server-sent events. Each message has `id: <seq>`, `event: <kind>` and `data: <EventBody JSON>` (an `engine_upgraded` event is sent as a summary: from, to, now and rechecks, never its checkpoint). Event names are the event kinds: site_created, packs_activated, role_granted, role_revoked, area_closed, area_reopened, permit_created, permit_transitioned, control_confirmed, permit_overridden, ticked, check_recorded, engine_upgraded, system_defined, system_retired, isolation_planned, point_locked, isolation_verified, isolation_joined, isolation_left, isolation_removed, isolation_lost, gas_test_recorded, gas_reported; `resync` (data {missed, last_seq}) after which the stream closes; `unavailable` (data {reason: "quarantined", last_seq}) when the site is quarantined, or (data {reason: "upgraded", last_seq}) when the site was upgraded past this server instance's engine (reconnect to a newer instance), after which the stream closes; `revoked` (data {last_seq}) when the subscriber loses access, after which the stream closes: after a role_revoked event leaves the subscriber with no role at the site, or when the stream's token no longer authenticates (revoked token, disabled account, erased actor; re-checked every stream_reauth_secs, default 15 s); and `unavailable` (data {reason: "auth_check_failed", last_seq}) when that access check cannot be completed (fail-closed), after which the stream closes. After `revoked`, reconnecting is refused (401 or 404) until access is restored. On ANY disconnect (resync, unavailable, revoked, server shutdown, network error) the client must reconnect with from=<last received id>; the Last-Event-ID header is not honoured. The stream holds one of the server's live-stream slots (max_streams, separate from the request slots) while open; when every stream slot is taken the stream is refused at once with 503 too_many_streams. */
+            /** @description Server-sent events. Each message has `id: <seq>`, `event: <kind>` and `data: <EventBody JSON>` (an `engine_upgraded` event is sent as a summary: from, to, now and rechecks, never its checkpoint). Event names are the event kinds: site_created, packs_activated, role_granted, role_revoked, area_closed, area_reopened, permit_created, permit_transitioned, control_confirmed, permit_overridden, ticked, check_recorded, engine_upgraded, system_defined, system_retired, isolation_planned, point_locked, isolation_verified, isolation_joined, isolation_left, isolation_removed, isolation_lost, gas_test_recorded, gas_reported, training_recorded, training_withdrawn; `resync` (data {missed, last_seq}) after which the stream closes; `unavailable` (data {reason: "quarantined", last_seq}) when the site is quarantined, or (data {reason: "upgraded", last_seq}) when the site was upgraded past this server instance's engine (reconnect to a newer instance), after which the stream closes; `revoked` (data {last_seq}) when the subscriber loses access, after which the stream closes: after a role_revoked event leaves the subscriber with no role at the site, or when the stream's token no longer authenticates (revoked token, disabled account, erased actor; re-checked every stream_reauth_secs, default 15 s); and `unavailable` (data {reason: "auth_check_failed", last_seq}) when that access check cannot be completed (fail-closed), after which the stream closes. After `revoked`, reconnecting is refused (401 or 404) until access is restored. On ANY disconnect (resync, unavailable, revoked, server shutdown, network error) the client must reconnect with from=<last received id>; the Last-Event-ID header is not honoured. The stream holds one of the server's live-stream slots (max_streams, separate from the request slots) while open; when every stream slot is taken the stream is refused at once with 503 too_many_streams. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -5877,6 +6336,242 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["SignedRequest"];
+            };
+        };
+        responses: {
+            /** @description Recorded command; the outcome is in event.outcome */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordedResponse"];
+                };
+            };
+            /** @description bad_request (a request the server cannot parse) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unauthorized, or reauthentication_required (signed requests — transitions, controls, override, packs/activate — whose signing_ticket is unknown, expired, already used or another actor's; nothing is executed or recorded) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found (also for a site the caller is not a member of) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description method_not_allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description last_live_admin or conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description payload_too_large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input (unsupported media type: JSON bodies need `Content-Type: application/json`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input and the other rejected-command codes */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description internal */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready), shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    record_training: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Site id */
+                site: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecordTrainingRequest"];
+            };
+        };
+        responses: {
+            /** @description Recorded command; the outcome is in event.outcome */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordedResponse"];
+                };
+            };
+            /** @description bad_request (a request the server cannot parse) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description unauthorized, or reauthentication_required (signed requests — transitions, controls, override, packs/activate — whose signing_ticket is unknown, expired, already used or another actor's; nothing is executed or recorded) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description not_found (also for a site the caller is not a member of) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description method_not_allowed */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description last_live_admin or conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description payload_too_large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input (unsupported media type: JSON bodies need `Content-Type: application/json`) */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description invalid_input and the other rejected-command codes */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description internal */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description busy (the site's command queue is full, or another instance held the site's write lock past the 4 s lock timeout: nothing was recorded), site_stopped, timeout, outcome_unknown, quarantined, upgraded (the site was upgraded past this server instance's engine: use a newer instance; see /api/ready), shutting_down or fenced (this instance lost the database's instance lock to an old single-instance server and refuses writes: use another instance); for site_stopped, timeout and outcome_unknown the command may or may not have been recorded (read the site's events before retrying). A signed request's signing_ticket is consumed before the command runs: after any 503 it is burned even when no event was recorded, so get a new ticket before retrying */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    withdraw_training: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Site id */
+                site: string;
+                /** @description Training record id, TR-<n> */
+                record: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WithdrawTrainingRequest"];
             };
         };
         responses: {

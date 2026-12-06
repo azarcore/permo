@@ -9,7 +9,8 @@
 )]
 
 //! PostgreSQL store: the append-only, hash-chained event log per site,
-//! immutable published packs, and the (only mutable, erasable) actor table.
+//! immutable published packs, and the (only mutable, erasable) actor table
+//! with the erasable training texts.
 //!
 //! Only runtime query functions are used, so building never needs a database.
 
@@ -20,6 +21,7 @@ pub mod instances;
 pub mod packs;
 pub mod signing;
 pub mod throttle;
+pub mod training;
 pub mod verify;
 pub mod views;
 pub mod write;
@@ -29,6 +31,7 @@ pub use actors::ActorRecord;
 pub use events::{NewEvent, StoredEvent};
 pub use instances::{InstanceRow, peer_may_run};
 pub use signing::Reauth;
+pub use training::{SaltedText, TrainingText, TrainingTexts};
 pub use verify::{ChainError, VerifyReport, verify_content, verify_link};
 pub use write::{EVENTS_CHANNEL, SiteWrite, parse_notification};
 

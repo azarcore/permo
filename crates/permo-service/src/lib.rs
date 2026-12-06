@@ -50,12 +50,13 @@ use chrono::TimeDelta;
 use permo_core::{ActorId, Clock, SiteId, Timestamp};
 use permo_events::{
     Command, CommandEnvelope, CommandRejected, ENGINE_VERSION, EventBody, MemoryResolver,
-    OutcomeDto, PackPin, ReplayError, SITE_ADMIN, SiteState, decode, engine_newer_than_running,
-    replay,
+    OutcomeDto, PackPin, ReplayError, SITE_ADMIN, SiteState, TrainingRefusal, decode,
+    engine_newer_than_running, replay,
 };
 use permo_mod_permits::{Permit, PermitBook, Transition};
 use permo_store::{
-    ChainError, NewEvent, SiteWrite, Store, StoreError, StoredEvent, verify_content, verify_link,
+    ChainError, NewEvent, SaltedText, SiteWrite, Store, StoreError, StoredEvent, TrainingText,
+    verify_content, verify_link,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -226,6 +227,86 @@ struct Evaluated {
     resolver: MemoryResolver,
     body: EventBody,
     guard_objection: Option<String>,
+    refusal: Option<TrainingRefusal>,
+    /// The training text to keep with the event (accepted commands only).
+    text: Option<TextRow>,
+}
+
+/// A training text row written in the event's transaction.
+enum TextRow {
+    Certificate {
+        record: String,
+        actor: ActorId,
+        text: SaltedText,
+    },
+    Withdrawal {
+        record: String,
+        actor: ActorId,
+        text: SaltedText,
+    },
+}
+
+impl TextRow {
+    /// The row `text` makes for the event `body` (evaluated into `next`):
+    /// only an accepted `RecordTraining` or `WithdrawTraining` whose logged
+    /// hash is `text`'s keeps it. A refused command keeps no text.
+    fn of(body: &EventBody, next: &SiteState, text: Option<TrainingText>) -> Option<TextRow> {
+        match (body, text?) {
+            (
+                EventBody::TrainingRecorded {
+                    actor,
+                    certificate_sha256,
+                    record: Some(record),
+                    outcome: OutcomeDto::Ok,
+                    ..
+                },
+                TrainingText::Certificate(text),
+            ) if *certificate_sha256 == text.sha256 => Some(TextRow::Certificate {
+                record: record.clone(),
+                actor: ActorId::new(actor.as_str()),
+                text,
+            }),
+            (
+                EventBody::TrainingWithdrawn {
+                    record,
+                    reason_sha256,
+                    outcome: OutcomeDto::Ok,
+                    ..
+                },
+                TrainingText::WithdrawalReason(text),
+            ) if *reason_sha256 == text.sha256 => {
+                let subject = next
+                    .runtime
+                    .competency
+                    .records()
+                    .iter()
+                    .find(|r| r.id.as_str() == record)?
+                    .actor
+                    .clone();
+                Some(TextRow::Withdrawal {
+                    record: record.clone(),
+                    actor: subject,
+                    text,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    async fn write(&self, write: &mut SiteWrite) -> Result<(), StoreError> {
+        match self {
+            TextRow::Certificate {
+                record,
+                actor,
+                text,
+            } => write.put_training_certificate(record, actor, text).await,
+            TextRow::Withdrawal {
+                record,
+                actor,
+                text,
+            } => write.put_training_withdrawal(record, actor, text).await,
+        }
+    }
 }
 
 /// What one write recorded.
@@ -241,6 +322,9 @@ pub struct Executed {
     /// it is repaired; operators must be told (the server logs it at error
     /// level).
     pub guard_objection: Option<String>,
+    /// The details of a training refusal (role and courses), when the
+    /// event's outcome is `TrainingNotCurrent` or `HolderTrainingNotCurrent`.
+    pub refusal: Option<TrainingRefusal>,
 }
 
 /// An event recorded by another instance, applied by catch-up.
@@ -375,8 +459,21 @@ impl SiteService {
     /// Rejected commands write nothing. See the module docs for conflicts
     /// and ambiguous appends.
     pub async fn execute(&mut self, env: CommandEnvelope) -> Result<Executed, ServiceError> {
+        self.execute_with(env, None).await
+    }
+
+    /// [`SiteService::execute`] keeping `text` (the certificate of a
+    /// `RecordTraining`, the reason of a `WithdrawTraining`, whose hash the
+    /// command carries) in the erasable `training_texts` table, in the
+    /// transaction that appends the event, when the command is accepted. A
+    /// refused command, or one whose hash is not `text`'s, keeps nothing.
+    pub async fn execute_with(
+        &mut self,
+        env: CommandEnvelope,
+        text: Option<TrainingText>,
+    ) -> Result<Executed, ServiceError> {
         let (mut write, now) = self.lock_and_catch_up().await?;
-        let evaluated = self.evaluate(&mut write, now, env).await?;
+        let evaluated = self.evaluate(&mut write, now, env, text).await?;
         self.commit(write, evaluated, now).await
     }
 
@@ -387,13 +484,24 @@ impl SiteService {
         actor: Option<ActorId>,
         command: Command,
     ) -> Result<Executed, ServiceError> {
+        self.execute_now_with(actor, command, None).await
+    }
+
+    /// [`SiteService::execute_now`] keeping `text` as
+    /// [`SiteService::execute_with`] does.
+    pub async fn execute_now_with(
+        &mut self,
+        actor: Option<ActorId>,
+        command: Command,
+        text: Option<TrainingText>,
+    ) -> Result<Executed, ServiceError> {
         let (mut write, now) = self.lock_and_catch_up().await?;
         let env = CommandEnvelope {
             actor,
             now,
             command,
         };
-        let evaluated = self.evaluate(&mut write, now, env).await?;
+        let evaluated = self.evaluate(&mut write, now, env, text).await?;
         self.commit(write, evaluated, now).await
     }
 
@@ -432,7 +540,7 @@ impl SiteService {
             now: at.unwrap_or(now),
             command: Command::Tick,
         };
-        let evaluated = self.evaluate(&mut write, now, env).await?;
+        let evaluated = self.evaluate(&mut write, now, env, None).await?;
         if let EventBody::Ticked {
             changed, outcome, ..
         } = &evaluated.body
@@ -470,6 +578,8 @@ impl SiteService {
             resolver: self.resolver.clone(),
             body,
             guard_objection: None,
+            refusal: None,
+            text: None,
         };
         Ok(Some(self.commit(write, evaluated, now).await?))
     }
@@ -580,6 +690,7 @@ impl SiteService {
         write: &mut SiteWrite,
         now: Timestamp,
         env: CommandEnvelope,
+        text: Option<TrainingText>,
     ) -> Result<Evaluated, ServiceError> {
         if env.now > now + MAX_CLOCK_LEAD {
             return Err(CommandRejected::FutureTime {
@@ -611,12 +722,15 @@ impl SiteService {
             }
         }
         let mut next = self.state.clone();
-        let (body, guard_objection) = next.execute_guarded(env, &resolver)?;
+        let explained = next.execute_explained(env, &resolver)?;
+        let text = TextRow::of(&explained.body, &next, text);
         Ok(Evaluated {
             next,
             resolver,
-            body,
-            guard_objection,
+            body: explained.body,
+            guard_objection: explained.guard_objection,
+            refusal: explained.refusal,
+            text,
         })
     }
 
@@ -638,6 +752,8 @@ impl SiteService {
             resolver,
             body,
             guard_objection,
+            refusal,
+            text,
         } = evaluated;
         let event = NewEvent {
             body: body.clone(),
@@ -657,7 +773,17 @@ impl SiteService {
             .append(self.state.seq, std::slice::from_ref(&event))
             .await
         {
-            Ok(stored) => write.commit().await.map(|()| stored),
+            Ok(stored) => {
+                // The training text goes in with its event, or neither does.
+                if let Some(row) = &text
+                    && let Err(e) = row.write(&mut write).await
+                {
+                    // Not committed: rolled back, nothing recorded.
+                    drop(write);
+                    return Err(e.into());
+                }
+                write.commit().await.map(|()| stored)
+            }
             Err(e) => {
                 drop(write);
                 Err(e)
@@ -676,6 +802,7 @@ impl SiteService {
                     body,
                     caught_up: std::mem::take(&mut self.unreported),
                     guard_objection,
+                    refusal,
                 })
             }
             Err(StoreError::SeqConflict { .. }) => {

@@ -95,7 +95,8 @@ impl Store {
     }
 
     /// Clears the actor's name and contact and records `erased_at` (the first
-    /// erasure time is kept on repeat). In the same transaction the actor's
+    /// erasure time is kept on repeat). In the same transaction the texts
+    /// (and salts) of the actor's training records are nulled, the actor's
     /// account is disabled and all its tokens revoked. Unknown id →
     /// `ActorNotFound`.
     pub async fn erase_actor(&self, id: &ActorId, now: Timestamp) -> Result<(), StoreError> {
@@ -112,6 +113,15 @@ impl Store {
         if done.rows_affected() == 0 {
             return Err(StoreError::ActorNotFound);
         }
+        // The texts of the actor's training records, and their salts: the
+        // logged hashes can no longer be checked against a guess.
+        sqlx::query(
+            "UPDATE training_texts SET certificate = NULL, certificate_salt = NULL, \
+             withdrawal_reason = NULL, reason_salt = NULL WHERE actor_id = $1",
+        )
+        .bind(id.as_str())
+        .execute(&mut *tx)
+        .await?;
         sqlx::query(
             "UPDATE accounts SET disabled_at = COALESCE(disabled_at, $2) WHERE actor_id = $1",
         )

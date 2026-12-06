@@ -23,6 +23,7 @@ engine-variant-tests = ["permo-events/test-engine-variant"]
 chrono = { workspace = true }
 permo-core = { path = "../permo-core" }
 permo-events = { path = "../permo-events" }
+permo-mod-competency = { path = "../../modules/permo-mod-competency" }
 permo-mod-gas-tests = { path = "../../modules/permo-mod-gas-tests" }
 permo-mod-isolations = { path = "../../modules/permo-mod-isolations" }
 permo-mod-permits = { path = "../../modules/permo-mod-permits" }

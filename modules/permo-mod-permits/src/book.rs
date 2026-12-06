@@ -416,9 +416,21 @@ impl PermitBook {
         now: Timestamp,
         training: MissingTraining<'_>,
     ) -> bool {
-        self.permits
-            .get(id)
-            .is_some_and(|p| override_admissible(p, actor, now, training).is_ok())
+        self.override_check(actor, id, now, training).is_ok()
+    }
+
+    /// Why [`PermitBook::can_override`] says no, as the override itself
+    /// would be refused: role, state, window, then the holder's training
+    /// (`HolderTrainingNotCurrent`, the last check).
+    pub fn override_check(
+        &self,
+        actor: &ActorContext,
+        id: &PermitId,
+        now: Timestamp,
+        training: MissingTraining<'_>,
+    ) -> Result<(), PermitError> {
+        let permit = self.permits.get(id).ok_or(PermitError::UnknownPermit)?;
+        override_admissible(permit, actor, now, training).map(|_| ())
     }
 
     /// The control kinds the permit's last decision requires that `actor`

@@ -21,15 +21,17 @@ use axum::{Json, Router};
 use futures::{FutureExt, StreamExt};
 use permo_core::{
     ActivityId, ActorId, CertificateId, Clock, PermitId, RoleId, SiteId, SystemClock, SystemId,
-    Timestamp,
+    Timestamp, TrainingRecordId,
 };
 use permo_events::WindowDto;
 use permo_events::dto::DecisionDto;
-use permo_events::{AREA_AUTHORITY, Command, RoleBook, SITE_ADMIN, SignatureInput, decode};
+use permo_events::{
+    AREA_AUTHORITY, Command, MemoryResolver, RoleBook, SITE_ADMIN, SignatureInput, decode,
+};
 use permo_mod_permits::{ActorContext, Permit, evidence_linked};
 use permo_service::SiteService;
 use permo_store::throttle::{LoginAttempt, UNKNOWN_IP};
-use permo_store::{Principal, Store, StoreError, StoreOptions};
+use permo_store::{Principal, Store, StoreError, StoreOptions, TrainingText};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -51,6 +53,10 @@ use crate::views::{
     GrantRoleRequest, MemberView, OverrideReportRow, OverrideRequest, PermitView, SiteListItem,
     SiteModelView, SiteView, SpaceVerdict, SpaceView, StatementView, TransitionRequest,
     VerdictMapQuery, VerifyView, event_json, override_report, recorded_view,
+};
+use crate::views::{
+    ActivationPreviewRequest, ActivationPreviewView, LostRoleView, PeopleView,
+    RecordTrainingRequest, WithdrawTrainingRequest,
 };
 use crate::views::{
     DefineSystemRequest, GasView, IsolationsView, JoinIsolationRequest, LockPointRequest,
@@ -400,6 +406,22 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/api/sites/{site}/gas-reports",
     },
+    Route {
+        method: "GET",
+        path: "/api/sites/{site}/people",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sites/{site}/training",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sites/{site}/training/{record}/withdraw",
+    },
+    Route {
+        method: "POST",
+        path: "/api/sites/{site}/packs/activate/preview",
+    },
 ];
 
 /// Whether `route` executes a command (records an event). A timed-out
@@ -413,6 +435,7 @@ pub fn records_command(route: &Route) -> bool {
                 | "/api/auth/signing-ticket"
                 | "/api/auth/sign-out"
                 | "/api/sites/{site}/release"
+                | "/api/sites/{site}/packs/activate/preview"
         )
 }
 
@@ -470,6 +493,10 @@ pub fn handler_of(route: &Route) -> Option<MethodRouter<AppState>> {
         ("GET", "/api/sites/{site}/gas") => get(gas),
         ("POST", "/api/sites/{site}/gas-tests") => post(record_gas_test),
         ("POST", "/api/sites/{site}/gas-reports") => post(report_gas),
+        ("GET", "/api/sites/{site}/people") => get(people),
+        ("POST", "/api/sites/{site}/training") => post(record_training),
+        ("POST", "/api/sites/{site}/training/{record}/withdraw") => post(withdraw_training),
+        ("POST", "/api/sites/{site}/packs/activate/preview") => post(preview_activation),
         _ => return None,
     })
 }
@@ -963,6 +990,18 @@ async fn execute(
     principal: Principal,
     command: Command,
 ) -> Result<Response, ApiError> {
+    execute_with(state, site, principal, command, None).await
+}
+
+/// [`execute`], keeping `text` with the event, in its transaction, when the
+/// command is accepted (a refused command keeps nothing).
+async fn execute_with(
+    state: &AppState,
+    site: &SiteId,
+    principal: Principal,
+    command: Command,
+    text: Option<TrainingText>,
+) -> Result<Response, ApiError> {
     // Members only (any role, including site-admin): an outsider cannot
     // tell the site exists, read decisions or append events. A member
     // lacking the command's role still reaches it and is recorded
@@ -970,7 +1009,9 @@ async fn execute(
     // still enforced by the site state itself.
     readable(state, site, &principal).await?;
     let handle = state.registry.get(site).await?;
-    let recorded = handle.execute(Some(principal.actor), command).await?;
+    let recorded = handle
+        .execute_with(Some(principal.actor), command, text)
+        .await?;
     Ok((StatusCode::CREATED, Json(recorded_view(&recorded)?)).into_response())
 }
 
@@ -993,7 +1034,18 @@ async fn execute_signed(
     state: &AppState,
     site: &SiteId,
     principal: Principal,
+    signed: (Command, Signing),
+) -> Result<Response, ApiError> {
+    execute_signed_with(state, site, principal, signed, None).await
+}
+
+/// [`execute_signed`], keeping `text` as [`execute_with`] does.
+async fn execute_signed_with(
+    state: &AppState,
+    site: &SiteId,
+    principal: Principal,
     (mut command, signing): (Command, Signing),
+    text: Option<TrainingText>,
 ) -> Result<Response, ApiError> {
     let hash = &signing.statement_hash;
     if hash.len() != 64 || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
@@ -1031,7 +1083,7 @@ async fn execute_signed(
         Some(signature) => *signature = sig,
         None => return Err(ApiError::Internal("command is not signable".into())),
     }
-    execute(state, site, principal, command).await
+    execute_with(state, site, principal, command, text).await
 }
 
 async fn create_permit(
@@ -1241,6 +1293,77 @@ async fn report_gas(
     execute_signed(&state, &site, principal, req.into_command()).await
 }
 
+/// `POST /training`: the certificate text is kept in the erasable store
+/// with the event (accepted commands only); the event carries its salted
+/// hash.
+async fn record_training(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path(site): Path<SiteId>,
+    StrictJson(req): StrictJson<RecordTrainingRequest>,
+) -> Result<Response, ApiError> {
+    let (command, signing, text) = req.into_command()?;
+    execute_signed_with(&state, &site, principal, (command, signing), Some(text)).await
+}
+
+/// `POST /training/{record}/withdraw`: the reason is kept like a
+/// certificate.
+async fn withdraw_training(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path((site, record)): Path<(SiteId, TrainingRecordId)>,
+    StrictJson(req): StrictJson<WithdrawTrainingRequest>,
+) -> Result<Response, ApiError> {
+    let (command, signing, text) = req.into_command(record)?;
+    execute_signed_with(&state, &site, principal, (command, signing), Some(text)).await
+}
+
+/// `POST /packs/activate/preview` (site admins): who would lose the use of
+/// a role if the packs were activated. Nothing is signed, consumed or
+/// recorded. A pack that is not published is `422`, as is a set that does
+/// not load.
+async fn preview_activation(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    Path(site): Path<SiteId>,
+    StrictJson(req): StrictJson<ActivationPreviewRequest>,
+) -> Result<Json<ActivationPreviewView>, ApiError> {
+    let snapshot = readable(&state, &site, &principal).await?;
+    if !snapshot.state.roles.has(&principal.actor, SITE_ADMIN) {
+        return Err(ApiError::Forbidden);
+    }
+    let mut sources = BTreeMap::new();
+    for pin in &req.packs {
+        match state.store.pack_sources(pin).await {
+            Ok(found) => {
+                sources.insert(pin.clone(), found);
+            }
+            Err(StoreError::PackNotFound { id, version }) => {
+                return Err(ApiError::InvalidInput(format!(
+                    "pack {id}@{version} is not published"
+                )));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let next = snapshot
+        .state
+        .pack_set_of(&req.packs, &MemoryResolver(sources))
+        .map_err(|e| ApiError::InvalidInput(format!("the packs do not load: {e}")))?;
+    let lose_roles = snapshot
+        .state
+        .runtime
+        .roles_lost_under(&next, snapshot.state.roles.members(), state.clock.now())
+        .into_iter()
+        .map(|(actor, role, courses)| LostRoleView {
+            actor,
+            role,
+            courses,
+        })
+        .collect();
+    Ok(Json(ActivationPreviewView { lose_roles }))
+}
+
 async fn check(
     State(state): State<AppState>,
     Authenticated(principal): Authenticated,
@@ -1404,6 +1527,30 @@ async fn gas(
         runtime.gas(),
         &runtime.model,
         runtime.site.packs(),
+        state.clock.now(),
+    )))
+}
+
+/// `GET /people`: the courses of the active packs and everyone with a role
+/// or a training record, with their roles' usability and their records
+/// (texts from the erasable store; null once erased). Names never come
+/// from, nor go into, the event log.
+async fn people(
+    State(state): State<AppState>,
+    Authenticated(principal): Authenticated,
+    min_seq: MinSeq,
+    Path(site): Path<SiteId>,
+) -> Result<Json<PeopleView>, ApiError> {
+    let snapshot = readable_at(&state, &site, &principal, min_seq).await?;
+    let names = state
+        .store
+        .actor_names(&PeopleView::actors(&snapshot.state))
+        .await?;
+    let texts = state.store.training_texts(&site).await?;
+    Ok(Json(PeopleView::new(
+        &snapshot.state,
+        &names,
+        &texts,
         state.clock.now(),
     )))
 }

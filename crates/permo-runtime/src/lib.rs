@@ -659,22 +659,76 @@ impl SiteRuntime {
     }
 
     /// Why an actor who may otherwise override permit `id` (role, state and
-    /// window pass, [`PermitBook::can_override`]) is still refused by the
-    /// isolation, lockout or gas rules, in plain language: "The isolation
-    /// is not verified", "{system} is locked out",
-    /// "No passing gas test covers {spaces}" or "The air in {spaces} is
-    /// unsafe". `None` when the actor cannot override for other reasons, or
-    /// the rules allow it. Uses the same checks as [`Self::can_override`].
+    /// window pass) is still refused by the holder's training or the
+    /// isolation, lockout or gas rules, in plain language: "The holder's
+    /// training is not current: {courses}", "The isolation is not
+    /// verified", "{system} is locked out", "No passing gas test covers
+    /// {spaces}" or "The air in {spaces} is unsafe". `None` when the actor
+    /// cannot override for other reasons, or the rules allow it. Uses the
+    /// same checks as [`Self::can_override`].
     pub fn override_blocked(
         &self,
         actor: &ActorContext,
         id: &PermitId,
         now: Timestamp,
     ) -> Option<String> {
-        if !self.may_override(actor, id, now) {
-            return None;
+        let training = |a: &ActorId, c: &BTreeSet<CourseId>| self.competency.missing(a, c, now);
+        match self.permits.override_check(actor, id, now, &training) {
+            Ok(()) => self.override_blocker(id, now),
+            // The holder gate is the override's last check: the caller may
+            // override but for the holder's training.
+            Err(PermitError::HolderTrainingNotCurrent { courses }) => Some(format!(
+                "The holder's training is not current: {}",
+                self.course_names(&courses)
+            )),
+            Err(_) => None,
         }
-        self.override_blocker(id, now)
+    }
+
+    /// The names of `courses` in the active packs (the id for a course
+    /// they do not define), comma-separated, in id order.
+    pub fn course_names(&self, courses: &BTreeSet<CourseId>) -> String {
+        let packs = self.site.packs();
+        courses
+            .iter()
+            .map(|c| {
+                packs
+                    .course(c)
+                    .map_or_else(|| c.to_string(), |d| d.name.clone())
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// Who would lose the use of a granted role if `next` replaced the
+    /// active packs, at `now` (competency design §5.3: activating packs
+    /// that add course requirements is allowed, after this warning): each
+    /// `(actor, role, courses)` where the role is usable now and `next`
+    /// requires the `courses` the actor has no current record of. The site
+    /// admin role is always usable and is never listed.
+    pub fn roles_lost_under<'a>(
+        &self,
+        next: &PackSet,
+        members: impl IntoIterator<Item = (&'a ActorId, &'a BTreeSet<RoleId>)>,
+        now: Timestamp,
+    ) -> Vec<(ActorId, RoleId, BTreeSet<CourseId>)> {
+        let packs = self.site.packs();
+        let mut lost = Vec::new();
+        for (actor, granted) in members {
+            for role in granted.iter().filter(|r| r.as_str() != SITE_ADMIN) {
+                let usable_now = self
+                    .competency
+                    .missing(actor, &packs.role_requires(role), now)
+                    .is_empty();
+                let missing = self
+                    .competency
+                    .missing(actor, &next.role_requires(role), now);
+                if usable_now && !missing.is_empty() {
+                    lost.push((actor.clone(), role.clone(), missing));
+                }
+            }
+        }
+        lost
     }
 
     /// [`PermitBook::can_override`] with the holder gate read from the

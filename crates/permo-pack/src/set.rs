@@ -376,6 +376,16 @@ impl PackSet {
             .find(|c| &c.id == id)
     }
 
+    /// Every course's definition, in id order: the one
+    /// [`PackSet::course`] returns for it.
+    pub fn courses(&self) -> Vec<&CourseDef> {
+        let mut by_id: BTreeMap<&CourseId, &CourseDef> = BTreeMap::new();
+        for c in self.packs.iter().flat_map(|p| p.courses.iter()) {
+            by_id.entry(&c.id).or_insert(c);
+        }
+        by_id.into_values().collect()
+    }
+
     /// Every role the active packs define, in id order.
     pub fn role_ids(&self) -> BTreeSet<RoleId> {
         self.packs

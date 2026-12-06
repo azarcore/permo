@@ -685,7 +685,8 @@ struct World {
     /// The app's store (clones share the test fault hook).
     store: Store,
     registry: SiteRegistry,
-    /// The competency assessor recording the staff's training (no login).
+    /// The competency assessor recording the staff's training over the
+    /// training API (token `assessor`; not in `actors`).
     assessor: ActorId,
 }
 
@@ -820,24 +821,43 @@ impl World {
         }
     }
 
-    /// [`World::site`], then the staff's training (`common::train_staff`);
-    /// the site's seq after it.
+    /// [`World::site`], then the staff's training
+    /// (`common::staff_training`), over the training API; the site's seq
+    /// after it.
     async fn trained_site(&self, site: &str) -> i64 {
         self.site(site).await;
         let grants: Vec<(ActorId, &str)> = STAFF
             .iter()
             .map(|&(who, role)| (self.actor(who).clone(), role))
             .collect();
-        let clock: Arc<dyn Clock> = self.clock.clone();
-        common::train_staff(
-            &self.store,
-            clock,
-            site,
-            self.actor("root"),
-            &self.assessor,
-            &grants,
-        )
-        .await;
+        for (who, courses) in common::staff_training(self.actor("root"), &grants) {
+            let clock: Arc<dyn Clock> = self.clock.clone();
+            let requests = common::training_requests(
+                &self.store,
+                clock,
+                site,
+                self.actor("root"),
+                &self.assessor,
+                &who,
+                courses,
+            )
+            .await;
+            for request in requests {
+                let (status, resp) = if request.signed {
+                    self.post_signed(request.who, &request.path, &request.body)
+                        .await
+                } else {
+                    self.post(request.who, &request.path, &request.body).await
+                };
+                assert_eq!(status, StatusCode::CREATED, "{}: {resp}", request.path);
+                assert_eq!(
+                    resp["event"]["outcome"],
+                    json!({"result": "ok"}),
+                    "{}: {resp}",
+                    request.path
+                );
+            }
+        }
         self.store
             .head(&permo_core::SiteId::new(site))
             .await
@@ -877,6 +897,12 @@ async fn world(pool: PgPool, mut cfg: ActorConfig) -> World {
         .create_actor(Some(common::support::ASSESSOR), None, at(6, 0))
         .await
         .unwrap();
+    let account = store
+        .create_account(&assessor, common::support::ASSESSOR, PASSWORD, at(6, 0))
+        .await
+        .unwrap();
+    let (_, token) = store.issue_token(&account, "test", at(6, 0)).await.unwrap();
+    tokens.insert(common::support::ASSESSOR, token);
     let clock = Arc::new(ManualClock::new(at(7, 0)));
     let dyn_clock: Arc<dyn Clock> = clock.clone();
     cfg.tick_interval = Duration::from_secs(3600);

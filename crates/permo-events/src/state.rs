@@ -385,8 +385,79 @@ fn error(name: &str) -> OutcomeDto {
 fn outcome<T>(r: &Result<T, RuntimeError>) -> OutcomeDto {
     match r {
         Ok(_) => OutcomeDto::Ok,
-        Err(e) => error(error_name(e)),
+        Err(e) => refused(e),
     }
+}
+
+/// The error outcome of a runtime refusal. A training refusal's details
+/// (which the outcome, by its recorded format, does not carry) are noted
+/// for [`SiteState::execute_explained`].
+fn refused(e: &RuntimeError) -> OutcomeDto {
+    if let Some(detail) = TrainingRefusal::of(e) {
+        TRAINING_REFUSAL.with(|noted| *noted.borrow_mut() = Some(detail));
+    }
+    error(error_name(e))
+}
+
+thread_local! {
+    /// The last training refusal of the command being executed on this
+    /// thread. Execution is synchronous: [`SiteState::execute_explained`]
+    /// clears it before the command and takes it right after, on the same
+    /// thread.
+    static TRAINING_REFUSAL: std::cell::RefCell<Option<TrainingRefusal>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// What a training refusal names (competency design §6: a refusal names
+/// the course), for the caller of a refused command. Not recorded: the
+/// event's outcome carries only the error's name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TrainingRefusal {
+    /// The signer holds `role`, but these of its courses are not current.
+    TrainingNotCurrent {
+        role: RoleId,
+        courses: BTreeSet<CourseId>,
+    },
+    /// The (new) holder lacks these courses the permit type requires.
+    HolderTrainingNotCurrent { courses: BTreeSet<CourseId> },
+}
+
+impl TrainingRefusal {
+    fn of(e: &RuntimeError) -> Option<TrainingRefusal> {
+        match e {
+            RuntimeError::Permit(PermitError::TrainingNotCurrent { role, courses }) => {
+                Some(TrainingRefusal::TrainingNotCurrent {
+                    role: role.clone(),
+                    courses: courses.clone(),
+                })
+            }
+            RuntimeError::Permit(PermitError::HolderTrainingNotCurrent { courses }) => {
+                Some(TrainingRefusal::HolderTrainingNotCurrent {
+                    courses: courses.clone(),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// The outcome error name it explains.
+    pub fn error(&self) -> &'static str {
+        match self {
+            TrainingRefusal::TrainingNotCurrent { .. } => "TrainingNotCurrent",
+            TrainingRefusal::HolderTrainingNotCurrent { .. } => "HolderTrainingNotCurrent",
+        }
+    }
+}
+
+/// What [`SiteState::execute_explained`] returns.
+#[derive(Clone, Debug)]
+pub struct Explained {
+    pub body: EventBody,
+    /// The effects guard's objection to a risk-reducing command recorded
+    /// despite it (see [`SiteState::execute_guarded`]).
+    pub guard_objection: Option<String>,
+    /// The details of a training refusal, when the body's outcome is one.
+    pub refusal: Option<TrainingRefusal>,
 }
 
 fn window_of(seq: i64, w: &WindowDto) -> Result<TimeWindow, ReplayError> {
@@ -1418,6 +1489,39 @@ impl SiteState {
         env: CommandEnvelope,
         resolver: &dyn SourceResolver,
     ) -> Result<(EventBody, Option<String>), CommandRejected> {
+        self.execute_explained(env, resolver)
+            .map(|e| (e.body, e.guard_objection))
+    }
+
+    /// [`SiteState::execute_guarded`], also returning the details of a
+    /// training refusal (`TrainingNotCurrent` names the role and its
+    /// courses, `HolderTrainingNotCurrent` the courses), which the recorded
+    /// outcome names only.
+    pub fn execute_explained(
+        &mut self,
+        env: CommandEnvelope,
+        resolver: &dyn SourceResolver,
+    ) -> Result<Explained, CommandRejected> {
+        TRAINING_REFUSAL.with(|noted| noted.borrow_mut().take());
+        let result = self.execute_checked(env, resolver);
+        let noted = TRAINING_REFUSAL.with(|noted| noted.borrow_mut().take());
+        let (body, guard_objection) = result?;
+        // Only the refusal the outcome names (a command may meet several).
+        let refusal = noted.filter(|r| {
+            matches!(effects::outcome_of(&body), Some(OutcomeDto::Error { error }) if error == r.error())
+        });
+        Ok(Explained {
+            body,
+            guard_objection,
+            refusal,
+        })
+    }
+
+    fn execute_checked(
+        &mut self,
+        env: CommandEnvelope,
+        resolver: &dyn SourceResolver,
+    ) -> Result<(EventBody, Option<String>), CommandRejected> {
         if self.needs_upgrade() {
             // A site never takes a write from a newer engine than the one
             // its last segment names: it must be upgraded first (replay
@@ -1732,6 +1836,20 @@ impl SiteState {
         self.runtime.actor_context(by, self.roles.roles_of(by), now)
     }
 
+    /// The pack set activating `pins` would install, loaded and checked as
+    /// an activation loads it (for previews; nothing changes).
+    pub fn pack_set_of(
+        &self,
+        pins: &[PackPin],
+        resolver: &dyn SourceResolver,
+    ) -> Result<PackSet, ReplayError> {
+        let packs = pins
+            .iter()
+            .map(|pin| load_pinned(pin, resolver, self.seq))
+            .collect::<Result<Vec<_>, _>>()?;
+        pack_set(packs, &self.vocabulary)
+    }
+
     fn tick(&mut self, now: Timestamp) -> EventBody {
         let r = self.runtime.tick(now);
         let changed = match &r {
@@ -1851,7 +1969,7 @@ impl SiteState {
             } => {
                 let ctx = self.ctx(&by, now);
                 let outcome = if let Err(e) = self.runtime.may_close_area(&ctx) {
-                    error(error_name(&e))
+                    refused(&e)
                 } else {
                     outcome(&self.runtime.close_area(
                         area.clone(),
@@ -1877,7 +1995,7 @@ impl SiteState {
                 let ctx = self.ctx(&by, now);
                 let outcome = match self.runtime.may_reopen_area(&ctx) {
                     Ok(()) => outcome(&self.runtime.reopen_area(&area, now)),
-                    Err(e) => error(error_name(&e)),
+                    Err(e) => refused(&e),
                 };
                 EventBody::AreaReopened {
                     by: by_name,
@@ -1969,7 +2087,7 @@ impl SiteState {
                     Ok(state) => OutcomeDto::State {
                         state: state_name(state).to_string(),
                     },
-                    Err(e) => error(error_name(e)),
+                    Err(e) => refused(e),
                 };
                 EventBody::PermitTransitioned {
                     by: by_name,
@@ -2026,7 +2144,7 @@ impl SiteState {
                             Ok(state) => OutcomeDto::State {
                                 state: state_name(&state).to_string(),
                             },
-                            Err(e) => error(error_name(&e)),
+                            Err(e) => refused(&e),
                         }
                     }
                 };
@@ -2088,7 +2206,7 @@ impl SiteState {
                                 instrument.clone(),
                                 now,
                             )
-                            .map_err(|e| error(error_name(&e)))
+                            .map_err(|e| refused(&e))
                     }
                 };
                 let (outcome, test) = match r {
@@ -2120,7 +2238,7 @@ impl SiteState {
                         let ctx = self.ctx(&by, now);
                         self.runtime
                             .report_gas(&ctx, &space, gases.clone(), note.clone(), now)
-                            .map_err(|e| error(error_name(&e)))
+                            .map_err(|e| refused(&e))
                     }
                 };
                 let (outcome, report) = match r {
@@ -2162,7 +2280,7 @@ impl SiteState {
                                 certificate_sha256.clone(),
                                 now,
                             )
-                            .map_err(|e| error(error_name(&e)))
+                            .map_err(|e| refused(&e))
                     }
                 };
                 let (outcome, record) = match r {

@@ -152,6 +152,17 @@ impl SiteWrite {
         &self.head_hash
     }
 
+    /// The site this write locks.
+    pub fn site(&self) -> &SiteId {
+        &self.site
+    }
+
+    /// The transaction's connection, for side rows written with the events
+    /// (see `training`).
+    pub(crate) fn conn(&mut self) -> &mut sqlx::PgConnection {
+        &mut self.tx
+    }
+
     /// Events of this site with `seq > seq`, read in the transaction.
     pub async fn events_after(&mut self, seq: i64) -> Result<Vec<StoredEvent>, StoreError> {
         fetch_events_after(&mut *self.tx, &self.site, seq).await

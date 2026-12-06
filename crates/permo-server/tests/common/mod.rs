@@ -22,7 +22,7 @@ use chrono::{TimeZone, Utc};
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use permo_core::{ActorId, Clock, CourseId, ManualClock, SiteId, Timestamp};
-use permo_events::{CommandEnvelope, SiteState, truncate_micros};
+use permo_events::{Command, SiteState, truncate_micros};
 use permo_server::{EventTime, ServerConfig, serve_on_with};
 use permo_service::SiteService;
 use permo_store::Store;
@@ -322,8 +322,9 @@ pub fn window(from: u32, to: u32) -> Value {
 pub struct World {
     pub store: Store,
     pub actors: BTreeMap<&'static str, ActorId>,
-    /// The competency assessor who records every test's training (no
-    /// account: training is recorded out of band, see [`World::train`]).
+    /// The competency assessor who records every test's training over the
+    /// training API (its token is the client's `assessor`; it is not in
+    /// `actors`), see [`World::train_staff`].
     pub assessor: ActorId,
     pub pin: Value,
     pub cfg: ServerConfig,
@@ -376,6 +377,12 @@ impl World {
             .create_actor(Some(support::ASSESSOR), None, at(6, 0))
             .await
             .unwrap();
+        let account = store
+            .create_account(&assessor, support::ASSESSOR, PASSWORD, at(6, 0))
+            .await
+            .unwrap();
+        let (_, token) = store.issue_token(&account, "test", at(6, 0)).await.unwrap();
+        tokens.insert(support::ASSESSOR, token);
         World {
             store,
             actors,
@@ -442,99 +449,148 @@ impl World {
         grants: &[(&'static str, &'static str)],
     ) -> i64 {
         self.demo_site(server, grants).await;
-        self.train_staff(grants).await
+        self.train_staff(server, grants).await
     }
 
     /// Records the training of site `demo`'s staff, granted `grants`
-    /// ([`train_staff`], `root` as admin); the site's seq after it.
-    pub async fn train_staff(&self, grants: &[(&'static str, &'static str)]) -> i64 {
+    /// ([`staff_training`], `root` as admin), over the training API; the
+    /// site's seq after it.
+    pub async fn train_staff(
+        &self,
+        server: &Server,
+        grants: &[(&'static str, &'static str)],
+    ) -> i64 {
         let grants: Vec<(ActorId, &str)> = grants
             .iter()
             .map(|&(who, role)| (self.actors[who].clone(), role))
             .collect();
-        train_staff(
-            &self.store,
-            self.dyn_clock(),
-            "demo",
-            &self.actors["root"],
-            &self.assessor,
-            &grants,
-        )
-        .await;
+        for (who, courses) in staff_training(&self.actors["root"], &grants) {
+            let requests = training_requests(
+                &self.store,
+                self.dyn_clock(),
+                "demo",
+                &self.actors["root"],
+                &self.assessor,
+                &who,
+                courses,
+            )
+            .await;
+            for request in requests {
+                let (status, body) = if request.signed {
+                    self.client
+                        .post_signed(server, request.who, &request.path, &request.body)
+                        .await
+                } else {
+                    self.client
+                        .post(server, request.who, &request.path, &request.body)
+                        .await
+                };
+                assert_eq!(status, StatusCode::CREATED, "{}: {body}", request.path);
+                assert_eq!(
+                    body["event"]["outcome"],
+                    json!({"result": "ok"}),
+                    "{}: {body}",
+                    request.path
+                );
+            }
+        }
         self.store.head(&SiteId::new("demo")).await.unwrap().0
     }
 }
 
-/// Records, in site `site`, current training for `who` in the courses
-/// `courses` picks from the site's state: passed 30 days before the
-/// command, recorded by `assessor`, whom site admin `admin` makes competency
-/// assessor first (see `support::training_by`). The training API is not
-/// served yet, so this writes out of band as another instance would: a
-/// service on the store, which the server's site actor catches up with
-/// before its next command. The command time is `clock`'s, or the log's
-/// last if later (a server stamping database time runs ahead of a test
-/// clock).
-pub async fn train(
+/// Which courses picks the training of one person from the site's state.
+pub type Courses = Box<dyn FnOnce(&SiteState) -> BTreeSet<CourseId>>;
+
+/// One request of [`training_requests`]: `who` (`root` or the assessor)
+/// posts `body` to `path`, signed or not.
+pub struct TrainingRequest {
+    pub who: &'static str,
+    pub path: String,
+    pub body: Value,
+    pub signed: bool,
+}
+
+/// The requests giving `who`, in site `site`, current training in the
+/// courses `courses` picks from the site's state (read from the log):
+/// passed 30 days before now, recorded by `assessor`, whom site admin
+/// `admin` (`root`) makes competency assessor first (see
+/// `support::training_by`). Now is `clock`'s, or the log's last command
+/// time if later (a server stamping database time runs ahead of a test
+/// clock). Post them in order, each after the last is recorded.
+pub async fn training_requests(
     store: &Store,
     clock: Arc<dyn Clock>,
     site: &str,
     admin: &ActorId,
     assessor: &ActorId,
     who: &ActorId,
-    courses: impl FnOnce(&SiteState) -> BTreeSet<CourseId>,
-) {
-    let mut svc = SiteService::open(store.clone(), clock.clone(), SiteId::new(site))
+    courses: Courses,
+) -> Vec<TrainingRequest> {
+    let svc = SiteService::open(store.clone(), clock.clone(), SiteId::new(site))
         .await
         .unwrap();
     let now = truncate_micros(clock.now()).max(svc.state().last_now.unwrap_or_default());
     let wanted = courses(svc.state());
-    let commands = support::training_by(svc.state(), admin, assessor, who, &wanted, now);
-    for (actor, command) in commands {
-        let command = support::signed(svc.state(), command, now);
-        svc.execute(CommandEnvelope {
-            actor: Some(actor),
-            now,
-            command,
+    support::training_by(svc.state(), admin, assessor, who, &wanted, now)
+        .into_iter()
+        .map(|(actor, command)| match command {
+            Command::GrantRole {
+                actor: grantee,
+                role,
+            } => {
+                assert_eq!(&actor, admin);
+                TrainingRequest {
+                    who: "root",
+                    path: format!("/api/sites/{site}/roles"),
+                    body: json!({"actor": grantee, "role": role}),
+                    signed: false,
+                }
+            }
+            Command::RecordTraining {
+                actor: person,
+                course,
+                passed_on,
+                expires_on,
+                ..
+            } => {
+                assert_eq!(&actor, assessor);
+                TrainingRequest {
+                    who: support::ASSESSOR,
+                    path: format!("/api/sites/{site}/training"),
+                    body: json!({
+                        "actor": person,
+                        "course": course,
+                        "passed_on": passed_on,
+                        "expires_on": expires_on,
+                        "certificate": format!("{course}-{person}"),
+                    }),
+                    signed: true,
+                }
+            }
+            other => panic!("not a training command: {other:?}"),
         })
-        .await
-        .unwrap();
-    }
+        .collect()
 }
 
-/// The training a test's staff needs under packs with requirements
-/// ([`train`]): the site admin `admin` in every pack role's courses (it acts
-/// in any pack role), each grantee in its role's, and each requester (who
-/// holds the permits) as a holder of every permit type.
-pub async fn train_staff(
-    store: &Store,
-    clock: Arc<dyn Clock>,
-    site: &str,
-    admin: &ActorId,
-    assessor: &ActorId,
-    grants: &[(ActorId, &str)],
-) {
-    let every_role = |state: &SiteState| -> BTreeSet<CourseId> {
+/// The training a test's staff needs under packs with requirements, as
+/// `(person, courses)` for [`training_requests`]: the site admin `admin`
+/// in every pack role's courses (it acts in any pack role), each grantee
+/// in its role's, and each requester (who holds the permits) as a holder
+/// of every permit type.
+pub fn staff_training(admin: &ActorId, grants: &[(ActorId, &str)]) -> Vec<(ActorId, Courses)> {
+    let every_role: Courses = Box::new(|state: &SiteState| -> BTreeSet<CourseId> {
         let packs = state.runtime.site.packs();
         packs
             .role_ids()
             .iter()
             .flat_map(|r| packs.role_requires(r))
             .collect()
-    };
-    train(
-        store,
-        clock.clone(),
-        site,
-        admin,
-        assessor,
-        admin,
-        every_role,
-    )
-    .await;
+    });
+    let mut out = vec![(admin.clone(), every_role)];
     for (who, role) in grants {
-        let role = *role;
-        train(store, clock.clone(), site, admin, assessor, who, |state| {
-            let mut courses = support::role_courses(state, role);
+        let role = role.to_string();
+        let courses: Courses = Box::new(move |state: &SiteState| {
+            let mut courses = support::role_courses(state, &role);
             if role == "requester" {
                 courses.extend(
                     state
@@ -547,9 +603,10 @@ pub async fn train_staff(
                 );
             }
             courses
-        })
-        .await;
+        });
+        out.push((who.clone(), courses));
     }
+    out
 }
 
 /// The action a signed request to `path` with `body` signs.
@@ -585,6 +642,8 @@ pub fn isolation_action(path: &str) -> Option<&'static str> {
         ["permits", _, "isolations", _] => "leave_isolation",
         ["gas-tests"] => "record_gas_test",
         ["gas-reports"] => "report_gas",
+        ["training"] => "record_training",
+        ["training", _, "withdraw"] => "withdraw_training",
         _ => return None,
     })
 }

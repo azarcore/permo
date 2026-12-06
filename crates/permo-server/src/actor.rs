@@ -65,11 +65,11 @@ use std::time::Duration;
 
 use futures::FutureExt;
 use permo_core::{ActorId, Clock, SiteId};
-use permo_events::{Command, EventBody, SiteState, decode};
+use permo_events::{Command, EventBody, SiteState, TrainingRefusal, decode};
 #[cfg(feature = "test-seams")]
 use permo_events::{CommandEnvelope, truncate_micros};
 use permo_service::{CaughtUp, Executed, ServiceError, SiteService};
-use permo_store::StoreError;
+use permo_store::{StoreError, TrainingText};
 use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior};
@@ -83,6 +83,9 @@ pub enum SiteRequest {
     Execute {
         actor: Option<ActorId>,
         command: Command,
+        /// The training text kept with the event, if the command is
+        /// accepted ([`SiteService::execute_with`]).
+        text: Option<Box<TrainingText>>,
         reply: oneshot::Sender<Result<Recorded, ActorError>>,
     },
     /// A copy of the current state. When `min_seq` is ahead of the actor's
@@ -116,6 +119,8 @@ impl StopToken {
 pub struct Recorded {
     pub seq: i64,
     pub body: EventBody,
+    /// The details of a training refusal (see `Executed::refusal`).
+    pub refusal: Option<TrainingRefusal>,
 }
 
 /// A copy of a site's state, for read endpoints.
@@ -292,10 +297,23 @@ impl SiteHandle {
         actor: Option<ActorId>,
         command: Command,
     ) -> Result<Recorded, HandleError> {
+        self.execute_with(actor, command, None).await
+    }
+
+    /// [`SiteHandle::execute`], keeping `text` with the event when the
+    /// command is accepted, in the same transaction
+    /// ([`SiteService::execute_with`]).
+    pub async fn execute_with(
+        &self,
+        actor: Option<ActorId>,
+        command: Command,
+        text: Option<TrainingText>,
+    ) -> Result<Recorded, HandleError> {
         let (reply, rx) = oneshot::channel();
         self.send(SiteRequest::Execute {
             actor,
             command,
+            text: text.map(Box::new),
             reply,
         })?;
         Self::wait(rx).await?.map_err(HandleError::Actor)
@@ -609,9 +627,10 @@ impl Actor {
             SiteRequest::Execute {
                 actor,
                 command,
+                text,
                 reply,
             } => {
-                let outcome = AssertUnwindSafe(self.execute(actor, command))
+                let outcome = AssertUnwindSafe(self.execute(actor, command, text.map(|t| *t)))
                     .catch_unwind()
                     .await;
                 match outcome {
@@ -721,6 +740,7 @@ impl Actor {
         &mut self,
         actor: Option<ActorId>,
         command: Command,
+        text: Option<TrainingText>,
     ) -> Result<Recorded, ServiceError> {
         if let Some(hook) = &self.hook {
             match hook(&command) {
@@ -736,7 +756,9 @@ impl Actor {
         // A site still on an older engine is upgraded before it serves.
         self.upgrade_if_needed().await?;
         let before = self.service.state().seq;
-        let first = self.run_command(actor.clone(), command.clone()).await;
+        let first = self
+            .run_command(actor.clone(), command.clone(), text.clone())
+            .await;
         match self.settle(before, first).await {
             // The service was stale — an earlier ambiguous append whose
             // reload failed, or another writer that slipped past the lock
@@ -744,7 +766,7 @@ impl Actor {
             // once.
             Err(ServiceError::Conflict) => {
                 let before = self.service.state().seq;
-                let retry = self.run_command(actor, command).await;
+                let retry = self.run_command(actor, command, text).await;
                 self.settle(before, retry).await
             }
             result => result,
@@ -756,6 +778,7 @@ impl Actor {
         &mut self,
         actor: Option<ActorId>,
         command: Command,
+        text: Option<TrainingText>,
     ) -> Result<Executed, ServiceError> {
         self.check_fence()?;
         let event_time = self.event_time;
@@ -764,7 +787,7 @@ impl Actor {
         let service = &mut self.service;
         let write = async move {
             match event_time {
-                EventTime::Database => service.execute_now(actor, command).await,
+                EventTime::Database => service.execute_now_with(actor, command, text).await,
                 #[cfg(feature = "test-seams")]
                 EventTime::Injected => {
                     let env = CommandEnvelope {
@@ -772,7 +795,7 @@ impl Actor {
                         now,
                         command,
                     };
-                    service.execute(env).await
+                    service.execute_with(env, text).await
                 }
             }
         };
@@ -799,6 +822,7 @@ impl Actor {
                 Ok(Recorded {
                     seq: executed.seq,
                     body: executed.body,
+                    refusal: executed.refusal,
                 })
             }
             Err(error) => {

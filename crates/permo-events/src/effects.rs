@@ -1313,7 +1313,7 @@ impl Before {
     }
 }
 
-fn outcome_of(body: &EventBody) -> Option<&OutcomeDto> {
+pub(crate) fn outcome_of(body: &EventBody) -> Option<&OutcomeDto> {
     match body {
         EventBody::PacksActivated { outcome, .. }
         | EventBody::RoleGranted { outcome, .. }

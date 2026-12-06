@@ -40,8 +40,9 @@ pub use encode::{EncodeError, decode, encode};
 pub use hash::{chain_hash, content_hash, text_hash, truncate_micros};
 pub use roles::RoleBook;
 pub use state::{
-    ChangedEvent, MemoryResolver, NO_EFFECTS, PlannedSegment, RecheckReport, ReplayError,
-    ReplayPlan, ResolveError, SegmentMode, SiteState, SourceResolver, recheck, replay, replay_plan,
+    ChangedEvent, Explained, MemoryResolver, NO_EFFECTS, PlannedSegment, RecheckReport,
+    ReplayError, ReplayPlan, ResolveError, SegmentMode, SiteState, SourceResolver, TrainingRefusal,
+    recheck, replay, replay_plan,
 };
 
 pub const SCHEMA_VERSION: i32 = 1;

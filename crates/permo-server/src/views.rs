@@ -5,17 +5,19 @@
 //! (taken from its token), nor roles, nor the time (the site actor's
 //! clock). Such a field is an unknown field → `422 invalid_input`.
 
+use chrono::NaiveDate;
 use permo_core::WorkTypeId;
 use permo_core::{
-    ActivityId, ActorId, CertificateId, ControlKindId, GasId, Need, OUTSIDE_ROOMS, PackRef,
-    PermitId, PointId, Reading, ReasonCode, RoleId, SiteId, SpaceId, SystemId, SystemNeed,
-    TimeWindow, Timestamp,
+    ActivityId, ActorId, CertificateId, ControlKindId, CourseId, GasId, Need, OUTSIDE_ROOMS,
+    PackRef, PermitId, PointId, Reading, ReasonCode, RoleId, SiteId, SpaceId, SystemId, SystemNeed,
+    TimeWindow, Timestamp, TrainingRecordId,
 };
 use permo_events::dto::state_name;
 use permo_events::{
-    Command, DecisionDto, EventBody, PackPin, ReplayError, ReplayPlan, SegmentMode, SystemDto,
-    TransitionDto, WindowDto,
+    Command, DecisionDto, EventBody, PackPin, ReplayError, ReplayPlan, SegmentMode, SiteState,
+    SystemDto, TrainingRefusal, TransitionDto, WindowDto,
 };
+use permo_mod_competency::TrainingRecord;
 use permo_mod_gas_tests::{Atmosphere, Evidence, GasBook, GasReport, GasTest, Outcome};
 use permo_mod_isolations::{
     Certificate, CertificateState, IsolationBook, System, locked_out_message,
@@ -29,7 +31,7 @@ use permo_pack::{
     StatementDef, TransitionName, WorkTypeDef, statement_hash,
 };
 use permo_spatial::Shape;
-use permo_store::VerifyReport;
+use permo_store::{SaltedText, TrainingText, TrainingTexts, VerifyReport};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -572,7 +574,15 @@ pub fn event_json(body: &EventBody) -> Result<Value, serde_json::Error> {
 pub fn recorded_view(recorded: &Recorded) -> Result<Value, ApiError> {
     let event = event_json(&recorded.body)
         .map_err(|e| ApiError::Internal(format!("event serialization: {e}")))?;
-    Ok(json!({"seq": recorded.seq, "event": event}))
+    let mut view = serde_json::Map::new();
+    view.insert("seq".into(), json!(recorded.seq));
+    view.insert("event".into(), event);
+    if let Some(refusal) = &recorded.refusal {
+        let refusal = serde_json::to_value(RefusalView::from(refusal))
+            .map_err(|e| ApiError::Internal(format!("refusal serialization: {e}")))?;
+        view.insert("refusal".into(), refusal);
+    }
+    Ok(Value::Object(view))
 }
 
 /// One control of a permit with its confirmation evidence.
@@ -698,11 +708,12 @@ pub struct PermitView {
     #[schema(value_type = Vec<String>)]
     pub can_leave: Vec<CertificateId>,
     /// Why the caller, who holds the override role, still cannot override
-    /// the permit now: a plain-language reason from the isolation, gas or
-    /// lockout rules ("The isolation is not verified", "No passing gas test covers Level 2 office", "The air in
-    /// Level 2 plant room is unsafe", "LV board 2 is locked out"); null
-    /// when the caller can override, lacks the role or is refused for
-    /// another reason.
+    /// the permit now: a plain-language reason from the holder's training
+    /// or the isolation, gas or lockout rules ("The holder's training is
+    /// not current: Hot work", "The isolation is not verified", "No passing
+    /// gas test covers Level 2 office", "The air in Level 2 plant room is
+    /// unsafe", "LV board 2 is locked out"); null when the caller can
+    /// override, lacks the role or is refused for another reason.
     pub override_blocked: Option<String>,
 }
 
@@ -1749,5 +1760,383 @@ impl From<&GasReport> for GasReportView {
             leaves: r.leaves.clone(),
             raised: r.raised.iter().map(|g| g.as_str().to_string()).collect(),
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Competency: people, training records and pack activation previews
+// ---------------------------------------------------------------------------
+
+/// Longest certificate reference a request may carry, in characters.
+pub const MAX_CERTIFICATE_CHARS: usize = 200;
+/// Longest withdrawal reason a request may carry, in characters.
+pub const MAX_REASON_CHARS: usize = 1000;
+
+/// `text` trimmed, if it is not blank and at most `max` characters;
+/// otherwise `422 invalid_input` naming `field`.
+fn bounded_text(field: &str, text: &str, max: usize) -> Result<String, ApiError> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(ApiError::InvalidInput(format!(
+            "`{field}` must not be blank"
+        )));
+    }
+    if text.chars().count() > max {
+        return Err(ApiError::InvalidInput(format!(
+            "`{field}` must be at most {max} characters"
+        )));
+    }
+    Ok(text.to_string())
+}
+
+/// `POST /api/sites/{site}/training`: records `actor` passing `course`.
+/// Competency assessor or site admin, never the trainee. The certificate
+/// reference is personal data: it is kept in the erasable store and the
+/// event carries only its salted hash. No `Debug`: it carries that text.
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecordTrainingRequest {
+    #[schema(value_type = String)]
+    pub actor: ActorId,
+    #[schema(value_type = String)]
+    pub course: CourseId,
+    /// The day the course was passed (`YYYY-MM-DD`), not after today.
+    #[schema(value_type = String, format = Date)]
+    pub passed_on: NaiveDate,
+    /// The last day the training counts (`YYYY-MM-DD`); omitted or null
+    /// for the course's validity (the pass day plus its months, less a
+    /// day). A later day than that is refused (`BadTrainingDates`).
+    #[schema(value_type = Option<String>, format = Date)]
+    pub expires_on: Option<NaiveDate>,
+    /// The certificate reference (not blank, at most 200 characters).
+    pub certificate: String,
+    /// From `POST /api/auth/signing-ticket`; consumed by this request.
+    pub signing_ticket: String,
+    /// The `hash` (from `GET /statements`) of the statement the signer was
+    /// shown for this action: 64 lowercase hex characters.
+    pub statement_hash: String,
+}
+
+impl RecordTrainingRequest {
+    /// The command (unsigned, carrying the certificate's salted hash), the
+    /// signing fields and the certificate text to keep with the event. A
+    /// blank or over-long certificate is `422 invalid_input`.
+    pub fn into_command(self) -> Result<(Command, Signing, TrainingText), ApiError> {
+        let certificate = bounded_text("certificate", &self.certificate, MAX_CERTIFICATE_CHARS)?;
+        let salted = SaltedText::new(&certificate)?;
+        let command = Command::RecordTraining {
+            actor: self.actor,
+            course: self.course,
+            passed_on: self.passed_on,
+            expires_on: self.expires_on,
+            certificate_sha256: salted.sha256.clone(),
+            signature: None,
+        };
+        Ok((
+            command,
+            signing(self.signing_ticket, self.statement_hash),
+            TrainingText::Certificate(salted),
+        ))
+    }
+}
+
+/// `POST /api/sites/{site}/training/{record}/withdraw`: withdraws a
+/// training record. A competency assessor or site admin holding the role
+/// (training current or not), never its subject. The reason is personal
+/// data, kept like a certificate. No `Debug`: it carries that text.
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WithdrawTrainingRequest {
+    /// Why (not blank, at most 1000 characters).
+    pub reason: String,
+    /// From `POST /api/auth/signing-ticket`; consumed by this request.
+    pub signing_ticket: String,
+    /// The `hash` (from `GET /statements`) of the statement the signer was
+    /// shown for this action: 64 lowercase hex characters.
+    pub statement_hash: String,
+}
+
+impl WithdrawTrainingRequest {
+    pub fn into_command(
+        self,
+        record: TrainingRecordId,
+    ) -> Result<(Command, Signing, TrainingText), ApiError> {
+        let reason = bounded_text("reason", &self.reason, MAX_REASON_CHARS)?;
+        let salted = SaltedText::new(&reason)?;
+        let command = Command::WithdrawTraining {
+            record,
+            reason_sha256: salted.sha256.clone(),
+            signature: None,
+        };
+        Ok((
+            command,
+            signing(self.signing_ticket, self.statement_hash),
+            TrainingText::WithdrawalReason(salted),
+        ))
+    }
+}
+
+/// `POST /api/sites/{site}/packs/activate/preview`: the body of an
+/// activation. Only `packs` is read: the signing fields may be sent (the
+/// same body as the activation) and are ignored, nothing is consumed.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ActivationPreviewRequest {
+    #[schema(value_type = Vec<crate::openapi::PackPin>)]
+    pub packs: Vec<PackPin>,
+    /// Ignored (never consumed).
+    #[serde(default)]
+    pub signing_ticket: Option<String>,
+    /// Ignored.
+    #[serde(default)]
+    pub statement_hash: Option<String>,
+}
+
+/// What activating packs would change for people.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ActivationPreviewView {
+    /// Each role someone may use now and would no longer be able to use
+    /// under the new packs, because they lack courses the new packs
+    /// require of it; by actor, then role.
+    pub lose_roles: Vec<LostRoleView>,
+}
+
+/// A role someone would lose the use of.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct LostRoleView {
+    #[schema(value_type = String)]
+    pub actor: ActorId,
+    #[schema(value_type = String)]
+    pub role: RoleId,
+    /// The courses the new packs require of the role that the actor has
+    /// no current record of, in id order.
+    #[schema(value_type = Vec<String>)]
+    pub courses: BTreeSet<CourseId>,
+}
+
+/// The details of a refused command's training refusal, added to its
+/// `201` body as `refusal` (the event's outcome names only the error).
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RefusalView {
+    /// `TrainingNotCurrent` (the signer's role) or
+    /// `HolderTrainingNotCurrent` (the permit holder).
+    pub error: String,
+    /// For `TrainingNotCurrent`: the role whose courses are not current.
+    pub role: Option<String>,
+    /// The courses not current, in id order.
+    pub courses: Vec<String>,
+}
+
+impl From<&TrainingRefusal> for RefusalView {
+    fn from(r: &TrainingRefusal) -> RefusalView {
+        let names = |c: &BTreeSet<CourseId>| c.iter().map(|c| c.as_str().to_string()).collect();
+        match r {
+            TrainingRefusal::TrainingNotCurrent { role, courses } => RefusalView {
+                error: r.error().to_string(),
+                role: Some(role.as_str().to_string()),
+                courses: names(courses),
+            },
+            TrainingRefusal::HolderTrainingNotCurrent { courses } => RefusalView {
+                error: r.error().to_string(),
+                role: None,
+                courses: names(courses),
+            },
+        }
+    }
+}
+
+/// `GET /api/sites/{site}/people`: the courses of the active packs and
+/// every person with a role at the site or a training record there.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PeopleView {
+    pub courses: Vec<CourseView>,
+    /// In actor-id order.
+    pub people: Vec<PersonView>,
+}
+
+/// A course of the active packs.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CourseView {
+    #[schema(value_type = String)]
+    pub id: CourseId,
+    pub name: String,
+    /// How long a pass lasts; null when each record names its expiry.
+    pub valid_for_months: Option<u32>,
+}
+
+/// One person: their roles (usable or not, and why not) and their
+/// training records.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PersonView {
+    #[schema(value_type = String)]
+    pub actor: ActorId,
+    /// The display name; null when it has none or was erased.
+    pub name: Option<String>,
+    /// Every role granted, in id order.
+    pub roles: Vec<PersonRoleView>,
+    /// Every training record of the person, in record order.
+    pub training: Vec<TrainingView>,
+}
+
+/// A granted role and whether its training is current.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PersonRoleView {
+    #[schema(value_type = String)]
+    pub role: RoleId,
+    /// Every course the role requires is current (always true for the
+    /// site admin and a role with no requirements).
+    pub usable: bool,
+    /// The required courses that are not current, in id order.
+    #[schema(value_type = Vec<String>)]
+    pub missing: BTreeSet<CourseId>,
+}
+
+/// The state of a training record now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TrainingStateView {
+    /// Current, expiring more than 30 days from today.
+    Current,
+    /// Current, its last day within 30 days.
+    Expiring,
+    /// Past its last day.
+    Expired,
+    /// Withdrawn.
+    Withdrawn,
+}
+
+/// Days before its last day from which a current record is `expiring`.
+pub const EXPIRING_WITHIN_DAYS: i64 = 30;
+
+/// One training record.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TrainingView {
+    /// `TR-<n>`.
+    #[schema(value_type = String)]
+    pub id: TrainingRecordId,
+    #[schema(value_type = String)]
+    pub course: CourseId,
+    #[schema(value_type = String, format = Date)]
+    pub passed_on: NaiveDate,
+    /// The last day the training counts.
+    #[schema(value_type = String, format = Date)]
+    pub expires_on: NaiveDate,
+    pub state: TrainingStateView,
+    /// The certificate reference; null once the person was erased (the
+    /// record and its hash stay).
+    pub certificate: Option<String>,
+    #[schema(value_type = String)]
+    pub recorded_by: ActorId,
+    #[schema(value_type = String, format = DateTime)]
+    pub recorded_at: Timestamp,
+    pub withdrawn: Option<WithdrawalView>,
+}
+
+/// A record's withdrawal.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct WithdrawalView {
+    #[schema(value_type = String)]
+    pub by: ActorId,
+    #[schema(value_type = String, format = DateTime)]
+    pub at: Timestamp,
+    /// Why; null once the person was erased.
+    pub reason: Option<String>,
+}
+
+impl TrainingView {
+    /// `r` at `now`, with its stored texts (if any).
+    pub fn new(r: &TrainingRecord, texts: Option<&TrainingTexts>, now: Timestamp) -> TrainingView {
+        let today = now.date_naive();
+        let state = if r.withdrawn.is_some() {
+            TrainingStateView::Withdrawn
+        } else if !r.is_current(now) {
+            TrainingStateView::Expired
+        } else if (r.expires_on - today).num_days() <= EXPIRING_WITHIN_DAYS {
+            TrainingStateView::Expiring
+        } else {
+            TrainingStateView::Current
+        };
+        TrainingView {
+            id: r.id.clone(),
+            course: r.course.clone(),
+            passed_on: r.passed_on,
+            expires_on: r.expires_on,
+            state,
+            certificate: texts.and_then(|t| t.certificate.clone()),
+            recorded_by: r.recorded_by.clone(),
+            recorded_at: r.recorded_at,
+            withdrawn: r.withdrawn.as_ref().map(|w| WithdrawalView {
+                by: w.by.clone(),
+                at: w.at,
+                reason: texts.and_then(|t| t.withdrawal_reason.clone()),
+            }),
+        }
+    }
+}
+
+impl PeopleView {
+    /// Everyone holding a role in `state` or with a training record there,
+    /// at `now`, named by `names` and with the stored `texts`.
+    pub fn new(
+        state: &SiteState,
+        names: &BTreeMap<ActorId, Option<String>>,
+        texts: &BTreeMap<String, TrainingTexts>,
+        now: Timestamp,
+    ) -> PeopleView {
+        let packs = state.runtime.site.packs();
+        let records = state.runtime.competency.records();
+        let people: BTreeSet<&ActorId> = state
+            .roles
+            .members()
+            .map(|(actor, _)| actor)
+            .chain(records.iter().map(|r| &r.actor))
+            .collect();
+        PeopleView {
+            courses: packs
+                .courses()
+                .into_iter()
+                .map(|c| CourseView {
+                    id: c.id.clone(),
+                    name: c.name.clone(),
+                    valid_for_months: c.valid_for_months,
+                })
+                .collect(),
+            people: people
+                .into_iter()
+                .map(|actor| {
+                    let ctx = state.ctx(actor, now);
+                    PersonView {
+                        actor: actor.clone(),
+                        name: names.get(actor).cloned().flatten(),
+                        roles: state
+                            .roles
+                            .roles_of(actor)
+                            .into_iter()
+                            .map(|role| PersonRoleView {
+                                usable: ctx.roles.contains(&role),
+                                missing: ctx.lapsed.get(&role).cloned().unwrap_or_default(),
+                                role,
+                            })
+                            .collect(),
+                        training: records
+                            .iter()
+                            .filter(|r| &r.actor == actor)
+                            .map(|r| TrainingView::new(r, texts.get(r.id.as_str()), now))
+                            .collect(),
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    /// Every actor [`PeopleView::new`] lists, for looking up names.
+    pub fn actors(state: &SiteState) -> Vec<ActorId> {
+        let people: BTreeSet<&ActorId> = state
+            .roles
+            .members()
+            .map(|(actor, _)| actor)
+            .chain(state.runtime.competency.records().iter().map(|r| &r.actor))
+            .collect();
+        people.into_iter().cloned().collect()
     }
 }

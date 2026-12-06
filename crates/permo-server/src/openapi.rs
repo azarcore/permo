@@ -23,6 +23,11 @@ use crate::views::{
     SignedRequest, SiteListItem, SiteModelView, SiteView, SpaceAtmosphereView, SpaceVerdict,
     SpaceView, StatementView, SystemView, TransitionRequest, VerifyView, WorkTypeView,
 };
+use crate::views::{
+    ActivationPreviewRequest, ActivationPreviewView, CourseView, LostRoleView, PeopleView,
+    PersonRoleView, PersonView, RecordTrainingRequest, RefusalView, TrainingStateView,
+    TrainingView, WithdrawTrainingRequest, WithdrawalView,
+};
 
 /// A rule pack pin (`permo_events::PackPin`).
 #[derive(Serialize, ToSchema)]
@@ -184,6 +189,11 @@ pub struct RecordedResponse {
     /// rejected or failed command is still recorded; read `outcome`.
     #[schema(value_type = Object)]
     pub event: serde_json::Value,
+    /// Present only when the outcome is `TrainingNotCurrent` or
+    /// `HolderTrainingNotCurrent`: the role (for the former) and the
+    /// courses that are not current.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<RefusalView>,
 }
 
 /// The JSON error body of every error response.
@@ -363,7 +373,7 @@ impl Modify for BearerAuth {
 #[openapi(
     info(title = "Permo server", version = "0.1.0",
         description = "Permit-to-work safety interlock: real-time server core."),
-    paths(health, ready, openapi_doc, auth_token, auth_signing_ticket, auth_sign_out, whoami, list_sites, create_site, site_info, list_permits, create_permit, permit_info, transition_permit, confirm_control, override_permit, events, stream, verify, verdict_map, statements, overrides, site_model, closed_areas, members, catalog, close_area, reopen_area, grant_role, revoke_role, activate_packs, check, release_site, isolations, define_system, retire_system, plan_isolation, lock_point, verify_isolation, remove_isolation, report_isolation_lost, join_isolation, leave_isolation, gas, record_gas_test, report_gas),
+    paths(health, ready, openapi_doc, auth_token, auth_signing_ticket, auth_sign_out, whoami, list_sites, create_site, site_info, list_permits, create_permit, permit_info, transition_permit, confirm_control, override_permit, events, stream, verify, verdict_map, statements, overrides, site_model, closed_areas, members, catalog, close_area, reopen_area, grant_role, revoke_role, activate_packs, check, release_site, isolations, define_system, retire_system, plan_isolation, lock_point, verify_isolation, remove_isolation, report_isolation_lost, join_isolation, leave_isolation, gas, record_gas_test, report_gas, people, record_training, withdraw_training, preview_activation),
     components(schemas(
         PackPinSchema, WindowSchema, HealthResponse, ReadyResponse, TokenResponse, SigningTicketResponse, WhoamiResponse,
         SeqResponse, RecordedResponse, ErrorBody, ChainBrokenBody, ControlView,
@@ -380,6 +390,9 @@ impl Modify for BearerAuth {
         GasTestRuleSchema, AtmosphereStateSchema, GasView, GasDefView, LimitView, SpaceAtmosphereView, GasOutcomeView,
         GasTestView, GasReportView, PackRefView, ControlEvidenceView, CoveredSpaceView,
         RecordGasTestRequest, ReportGasRequest,
+        PeopleView, CourseView, PersonView, PersonRoleView, TrainingView, TrainingStateView, WithdrawalView,
+        RecordTrainingRequest, WithdrawTrainingRequest, RefusalView,
+        ActivationPreviewRequest, ActivationPreviewView, LostRoleView,
     )),
     modifiers(&BearerAuth),
 )]
@@ -515,7 +528,7 @@ fn events() {}
 
 #[utoipa::path(get, path = "/api/sites/{site}/stream", tag = "audit", summary = "Live event stream (server-sent events)",
     params(("site" = String, Path, description = "Site id"), ("from" = Option<i64>, Query, description = "Replay stored events with seq > from first")),
-    responses((status = 200, content_type = "text/event-stream", body = String, description = "Server-sent events. Each message has `id: <seq>`, `event: <kind>` and `data: <EventBody JSON>` (an `engine_upgraded` event is sent as a summary: from, to, now and rechecks, never its checkpoint). Event names are the event kinds: site_created, packs_activated, role_granted, role_revoked, area_closed, area_reopened, permit_created, permit_transitioned, control_confirmed, permit_overridden, ticked, check_recorded, engine_upgraded, system_defined, system_retired, isolation_planned, point_locked, isolation_verified, isolation_joined, isolation_left, isolation_removed, isolation_lost, gas_test_recorded, gas_reported; `resync` (data {missed, last_seq}) after which the stream closes; `unavailable` (data {reason: \"quarantined\", last_seq}) when the site is quarantined, or (data {reason: \"upgraded\", last_seq}) when the site was upgraded past this server instance's engine (reconnect to a newer instance), after which the stream closes; `revoked` (data {last_seq}) when the subscriber loses access, after which the stream closes: after a role_revoked event leaves the subscriber with no role at the site, or when the stream's token no longer authenticates (revoked token, disabled account, erased actor; re-checked every stream_reauth_secs, default 15 s); and `unavailable` (data {reason: \"auth_check_failed\", last_seq}) when that access check cannot be completed (fail-closed), after which the stream closes. After `revoked`, reconnecting is refused (401 or 404) until access is restored. On ANY disconnect (resync, unavailable, revoked, server shutdown, network error) the client must reconnect with from=<last received id>; the Last-Event-ID header is not honoured. The stream holds one of the server's live-stream slots (max_streams, separate from the request slots) while open; when every stream slot is taken the stream is refused at once with 503 too_many_streams."), ReadErrors),
+    responses((status = 200, content_type = "text/event-stream", body = String, description = "Server-sent events. Each message has `id: <seq>`, `event: <kind>` and `data: <EventBody JSON>` (an `engine_upgraded` event is sent as a summary: from, to, now and rechecks, never its checkpoint). Event names are the event kinds: site_created, packs_activated, role_granted, role_revoked, area_closed, area_reopened, permit_created, permit_transitioned, control_confirmed, permit_overridden, ticked, check_recorded, engine_upgraded, system_defined, system_retired, isolation_planned, point_locked, isolation_verified, isolation_joined, isolation_left, isolation_removed, isolation_lost, gas_test_recorded, gas_reported, training_recorded, training_withdrawn; `resync` (data {missed, last_seq}) after which the stream closes; `unavailable` (data {reason: \"quarantined\", last_seq}) when the site is quarantined, or (data {reason: \"upgraded\", last_seq}) when the site was upgraded past this server instance's engine (reconnect to a newer instance), after which the stream closes; `revoked` (data {last_seq}) when the subscriber loses access, after which the stream closes: after a role_revoked event leaves the subscriber with no role at the site, or when the stream's token no longer authenticates (revoked token, disabled account, erased actor; re-checked every stream_reauth_secs, default 15 s); and `unavailable` (data {reason: \"auth_check_failed\", last_seq}) when that access check cannot be completed (fail-closed), after which the stream closes. After `revoked`, reconnecting is refused (401 or 404) until access is restored. On ANY disconnect (resync, unavailable, revoked, server shutdown, network error) the client must reconnect with from=<last received id>; the Last-Event-ID header is not honoured. The stream holds one of the server's live-stream slots (max_streams, separate from the request slots) while open; when every stream slot is taken the stream is refused at once with 503 too_many_streams."), ReadErrors),
     security(("bearer" = [])))]
 #[allow(dead_code)]
 fn stream() {}
@@ -746,3 +759,38 @@ fn record_gas_test() {}
     security(("bearer" = [])))]
 #[allow(dead_code)]
 fn report_gas() {}
+
+#[utoipa::path(get, path = "/api/sites/{site}/people", tag = "competency", summary = "People: everyone's roles and training records",
+    description = "Any site member. The courses of the active packs; then everyone holding a role or with a training record, in actor-id order: the display name (null when none or erased), each granted role with whether it is usable now (every course it requires is current; the site admin role always is) and the courses missing for it, and each training record with its state now (current; expiring: its last day within 30 days; expired; withdrawn), its certificate reference and any withdrawal reason (null once the person was erased: the record and its hash stay).",
+    params(("site" = String, Path, description = "Site id"), ("Permo-Min-Seq" = Option<i64>, Header, description = "Highest event seq the client has seen (a non-negative integer). When this instance is behind it, it catches up from the log before answering, so the read includes a write another instance acknowledged. 400 when malformed; 422 when the log does not reach it.")),
+    responses((status = 200, body = PeopleView), ReadErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn people() {}
+
+#[utoipa::path(post, path = "/api/sites/{site}/training", tag = "competency", summary = "Record training (signed: consumes signing_ticket)",
+    description = "Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing; so is a blank certificate or one over 200 characters. The ticket is then consumed before anything runs; a hash that is not the site's current statement for the action is recorded as StatementMismatch (nothing changes). Competency assessor or site admin, never the trainee (SelfRecording). The runtime assigns the id TR-<n>. expires_on defaults to the course's validity and may not be later. The certificate reference is personal data: the server keeps it in the erasable store, with a random salt, and the event carries only sha256(salt || certificate); it is kept only when the command is accepted. Refusals are recorded as error outcomes (Forbidden, SelfRecording, UnknownCourse, BadTrainingDates); an unknown or erased trainee is 422 unknown_actor.",
+    params(("site" = String, Path, description = "Site id")),
+    request_body = RecordTrainingRequest,
+    responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn record_training() {}
+
+#[utoipa::path(post, path = "/api/sites/{site}/training/{record}/withdraw", tag = "competency", summary = "Withdraw training (signed: consumes signing_ticket)",
+    description = "Signed: the body carries a signing_ticket (from POST /api/auth/signing-ticket, consumed by this request) and statement_hash, the hash from GET /statements of the statement shown to the signer for this action. A malformed statement_hash is 422 and consumes nothing; so is a blank reason or one over 1000 characters. The ticket is then consumed before anything runs. A competency assessor or site admin holding the role, training current or not, never the record's subject. The reason is kept like a certificate (erasable store, salted hash in the event). Refusals are recorded as error outcomes (Forbidden, SelfRecording, UnknownTrainingRecord, AlreadyWithdrawn).",
+    params(("site" = String, Path, description = "Site id"), ("record" = String, Path, description = "Training record id, TR-<n>")),
+    request_body = WithdrawTrainingRequest,
+    responses((status = 201, description = "Recorded command; the outcome is in event.outcome", body = RecordedResponse), CommandErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn withdraw_training() {}
+
+#[utoipa::path(post, path = "/api/sites/{site}/packs/activate/preview", tag = "packs", summary = "Preview an activation: who would lose the use of a role (site admins)",
+    description = "Site admins only (403 forbidden otherwise). The same body as POST /packs/activate; the signing fields are optional and ignored, nothing is consumed or recorded. Lists each role someone may use now that they could no longer use under the new packs, with the courses the new packs require of it that they have no current record of. Activation itself is not refused for this. A pack that is not published, or a set that does not load, is 422.",
+    params(("site" = String, Path, description = "Site id")),
+    request_body = ActivationPreviewRequest,
+    responses((status = 200, body = ActivationPreviewView), (status = 403, description = "forbidden (not a site admin)", body = ErrorBody), ReadErrors),
+    security(("bearer" = [])))]
+#[allow(dead_code)]
+fn preview_activation() {}

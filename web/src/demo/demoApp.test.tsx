@@ -62,6 +62,7 @@ describe("demo mode", () => {
     const link = screen.getByRole("link", { name: copy.demo.bannerLink });
     expect(link).toHaveAttribute("href", "https://github.com/azarcore/permo");
     expect(screen.getByText(copy.demo.banner, { exact: false })).toBeInTheDocument();
+    expect(screen.getByText(copy.demo.notCertified)).toBeInTheDocument();
     await new Promise((r) => setTimeout(r, 50));
     expect(seen.some((r) => r.url.includes("/stream"))).toBe(false);
     expect(seen.every((r) => r.url === "/demo/recordings.json")).toBe(true);

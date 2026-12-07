@@ -184,6 +184,7 @@ export const copy = {
   // The demo build (sample data, read-only).
   demo: {
     banner: "Demo with sample data — nothing you do is saved",
+    notCertified: "Permo is not certified safety software",
     bannerLink: "Source code",
     readOnly: "This is a demo — nothing is saved",
     /**

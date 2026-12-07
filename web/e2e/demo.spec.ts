@@ -57,6 +57,7 @@ async function checkLevel1PlantRoom(page: Page) {
 test("fiona_reads_the_demo_and_nothing_is_saved", async ({ browser }) => {
   const page = await pageAs(browser, "fiona");
   await expect(page.getByText("Demo with sample data — nothing you do is saved")).toBeVisible();
+  await expect(page.getByText("Permo is not certified safety software")).toBeVisible();
 
   // GAS-1 from the permit list.
   await page.goto(`${BASE}/sites/${SITE}/permits`);
